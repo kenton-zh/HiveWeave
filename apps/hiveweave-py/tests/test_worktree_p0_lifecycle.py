@@ -110,21 +110,43 @@ class TestStableNaming:
         assert r["branch"] == "hw/A007/work"
 
 
-class TestIdempotentReturnsActualBranch:
-    async def test_second_create_returns_checked_out_branch(
+class TestRetaskOnExistingTree:
+    async def test_second_create_retasks_same_tree_to_new_task_branch(
         self, git_repo: Path
     ) -> None:
-        """幂等脱钩: 路径已存在时返回实际检出分支, 不按新入参重算。"""
+        """批 2 生命周期模型（1982e8e）：树跟 Agent 走 —— 同一棵树接下一个
+        任务时**原地换分支**（re-task 原语），不再「幂等返回旧分支」。
+
+        旧断言（r2 分支仍是 t-11111111）是「合并即删树」时代的幂等语义；
+        新模型下回旧分支会让下个任务把提交打在旧任务分支上（正是
+        service_create.py::P0-2 块注释点名的病灶）。脏树拒绝分支支路
+        另有 test_p0_2_worktree_lifecycle.py::test_retask_refuses_dirty。
+        legacy 无 task_id 幂等支路由下方 test_legacy_slug_branch_returned_as_is
+        保留（re-task **不删旧任务分支** —— 残余分支由 reconcile 按任务态
+        GC，见 test_reconcile_three_way；计划文本里的「branch -d 旧分支」
+        未实现，属有意偏差）。
+        """
         gwt = GitWorktreeService()
         r1 = await gwt.create(str(git_repo), "A004", task_id="11111111-aaaa")
         assert r1["branch"] == "hw/A004/t-11111111"
+        # re-task 前让 MAIN 前移一提交：起点断言才有判别力（否则旧分支
+        # 无提交时「== main」恒真，checkout -b 不带 base 也过）。
+        (git_repo / "main-moved.txt").write_text("m\n", encoding="utf-8")
+        _git(git_repo, "add", "main-moved.txt")
+        _git(git_repo, "commit", "-m", "main moved")
 
-        # 第二次传了不同的 task_id — 必须返回现有 worktree 的真实分支
         r2 = await gwt.create(str(git_repo), "A004", task_id="22222222-bbbb")
-        assert r2["success"] is True
-        assert r2["branch"] == "hw/A004/t-11111111"
-        assert "already exists" in r2["message"]
-        assert _branches(git_repo) == ["hw/A004/t-11111111"]  # 没有增生
+        assert r2["success"] is True, r2
+        assert r2["branch"] == "hw/A004/t-22222222"  # 新任务 = 新分支
+        assert r2["path"] == r1["path"]  # 同一棵树（agent 级，不重建）
+        # 第二次起点 = 移动后的 MAIN HEAD（不是旧任务分支的终点）
+        assert _git(git_repo, "rev-parse", "hw/A004/t-22222222") == _git(
+            git_repo, "rev-parse", "main"
+        )
+        # 树上当前检出的是新分支（旧分支不再被占用）
+        assert _git(
+            Path(r2["path"]), "rev-parse", "--abbrev-ref", "HEAD"
+        ) == "hw/A004/t-22222222"
 
     async def test_legacy_slug_branch_returned_as_is(
         self, git_repo: Path
@@ -160,19 +182,32 @@ class TestDeleteSafetyChain:
         assert len(pb["head"]) == 7
         assert "hw/A004/t-deadbeef" in _branches(git_repo)  # 分支仍在
 
-    async def test_merged_branch_deleted_via_merge_chain(
+    async def test_merged_branch_deleted_tree_retained(
         self, git_repo: Path
     ) -> None:
-        """merge 成功后连带删分支走 -d — 已合并必然成功。"""
-        await _create_with_commit(git_repo, "A004", "deadbeef-0002")
+        """批 2 生命周期模型（1982e8e）：merge 只释放任务分支（-d 安全链），
+        **工作树保留**给该 agent 的下一个任务。
+
+        旧断言「merge 后树目录消失」是「合并即删树」语义 —— 正是 Windows
+        句柄删不净产 husk / heal-GC 拔河的根因；树回收改由 dismiss / 长期
+        idle 屏障负责（repair-plan §第 2 批）。
+        """
+        created = await _create_with_commit(git_repo, "A004", "deadbeef-0002")
         gwt = GitWorktreeService()
 
         res = await gwt.merge(str(git_repo), "A004", task_id="deadbeef-0002")
 
         assert res["success"] is True, res
         assert res["branch"] == "hw/A004/t-deadbeef"
-        assert _branches(git_repo) == []
-        assert not (git_repo / WORKTREE_DIR / "A004").exists()
+        assert _branches(git_repo) == []  # 已合并 ⇒ -d 必删
+        assert (git_repo / WORKTREE_DIR / "A004").exists(), (
+            "merge 不得删树 —— 树是 agent 级资产，留给下一个任务 re-task"
+        )
+        # 计划验收原文：保留的树可复用 —— 下一个任务拿到新分支、同一棵树
+        r2 = await gwt.create(str(git_repo), "A004", task_id="feedface-0003")
+        assert r2["success"] is True, r2
+        assert r2["path"] == created["path"]
+        assert r2["branch"] == "hw/A004/t-feedface"
 
     async def test_merge_resolves_legacy_slug_branch(
         self, git_repo: Path
