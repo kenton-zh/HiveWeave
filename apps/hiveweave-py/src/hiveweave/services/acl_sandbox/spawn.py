@@ -144,7 +144,14 @@ def _close_many(*handles) -> None:
 
 
 class _Spawned:
-    __slots__ = ("h_proc", "pid", "job", "out_r", "err_r")
+    # P1-1（TEST_DSH_93）：disk_guard 的事实对象挂在本属性上。缺这个槽 ⇒
+    # setattr 抛 AttributeError 被 disk_guard 吞掉 ⇒ run_steps 三列恒 NULL
+    # （受限 spawn 路径，实测 0/133）。槽名必须与 disk_guard._FACTS_ATTR
+    # 一致（测试有防漂移绊线）。
+    __slots__ = (
+        "h_proc", "pid", "job", "out_r", "err_r",
+        "_hiveweave_disk_facts",
+    )
 
     def __init__(self, h_proc, pid, job, out_r, err_r):
         self.h_proc = h_proc
@@ -152,6 +159,7 @@ class _Spawned:
         self.job = job
         self.out_r = out_r
         self.err_r = err_r
+        self._hiveweave_disk_facts = None
 
     def close(self) -> None:
         _close_many(self.h_proc, self.job, self.out_r, self.err_r)

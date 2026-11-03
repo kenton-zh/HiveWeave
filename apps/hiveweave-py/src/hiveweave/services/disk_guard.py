@@ -459,11 +459,21 @@ _FACTS_ATTR = "_hiveweave_disk_facts"
 
 
 def _attach(proc: Any, facts: DiskFacts) -> None:
-    """把事实挂到进程对象上（失败不致命：某些对象可能禁止设属性）。"""
+    """把事实挂到进程对象上（失败不致命：某些对象可能禁止设属性）。
+
+    P1-1：失败从 warning 升 error —— 这一条等于「本次监控的三列必然 NULL」，
+    2026-09 实测 133 次受限 spawn 全挂在 `AttributeError: _Spawned has no
+    attribute`，而日志级别让它在告警面上消失。
+    """
     try:
         setattr(proc, _FACTS_ATTR, facts)
-    except Exception:  # noqa: BLE001
-        log.warning("disk_guard.attach_failed", proc=type(proc).__name__)
+    except Exception as e:  # noqa: BLE001
+        log.error(
+            "disk_guard.facts_lost",
+            proc=type(proc).__name__,
+            error=str(e)[:120],
+            hint="proc 缺少 __slots__ 事实槽；finish 将退回会话表兜底",
+        )
 
 
 def facts_of(proc: Any) -> DiskFacts | None:
@@ -538,10 +548,25 @@ def finish(proc: Any) -> DiskFacts | None:
     卷被清理，`bytes_written` 会被 `max(0, ·)` **归零**，静默丢掉「确实写过 N GB」。
     """
     facts = facts_of(proc)
+    fallback = False
+    if facts is None:
+        # P1-1 兜底：属性挂不上（__slots__ 缺槽 / 自定义进程类）时会话表里
+        # 仍有同一份 facts。id(proc) 只作内部索引且会话持有强引用，不会复用。
+        with _sessions_lock:
+            session = _sessions.get(id(proc))
+        if session is not None:
+            facts = session.facts
+            fallback = True
     if facts is None:
         return None
     with _sessions_lock:
         _sessions.pop(id(proc), None)
+    if fallback:
+        log.info(
+            "disk_guard.finish_fallback",
+            proc=type(proc).__name__,
+            note="facts not attached; used session table",
+        )
     if facts.free_at_end is None:
         try:
             facts.free_at_end = read_volume(facts.volume).free
