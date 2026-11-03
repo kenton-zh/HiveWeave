@@ -943,6 +943,78 @@ async def record_failure_signature(
         }
 
 
+def _first_matching_entry(
+    mems: list[dict] | None, sig: str, tool: str
+) -> dict | None:
+    """按 (signature, tool_name) 精确等值定位**首个**命中条目。
+
+    P1-3（TEST_DSH_93，2026-11-03）抽出：known_signature_notice 与
+    signature_echo_verified_at 共用同一扫描（定位判据 `_entry_matches`
+    本就单源；此前扫描骨架双写，是「清单双写必漂移」的苗头）。
+    """
+    for m in mems or []:
+        if m.get("type") != "failure_signature":
+            continue
+        if _entry_matches(sig, tool, m.get("metadata")):
+            return m
+    return None
+
+
+async def signature_echo_verified_at(
+    project_id: str | None,
+    error: str | None,
+    *,
+    agent_id: str | None = None,
+    tool_name: str | None = None,
+) -> int | None:
+    """P1-3：同签名最近一次「验证成功」的证据时刻（ms）。
+
+    相反处方同批到达时按它排序（repair-plan 第 4 批）：共享回声「同参重试
+    曾成功」的成功时刻 vs 本轮连撞首撞时刻 —— 成功晚于首撞 ⇒ 墙可能已清
+    （「可先重试一次」的时序依据）；早于首撞 ⇒ 回声证据过期，换路优先。
+
+    **证据位 = metadata.solved_at_ms / retried_at_ms**（``backfill_solution``
+    成功回填时写入的唯一时间戳），**不是记忆行 updated_at** —— 后者每次
+    失败命中都会被 ``record_failure_signature`` 的 save_memory 刷新，语义
+    等于「这次失败的时刻」；拿它当成功证据会让「成功晚于首撞」几乎恒真，
+    稳定吐出「可再试一次」的反向处方（2026-11-03 第 4 批复核实测：本函数
+    原先读 updated_at，时序用例当场转红）。
+
+    与 known_signature_notice 同一定位/档位判据（含正文推导）；
+    无条目 / 无成功时间戳 / 缺工具名 / 查询失败 ⇒ None（证据不明，不猜）。
+    """
+    if not project_id:
+        return None
+    sig = signature_of(error, root=await _project_root_of(project_id))
+    if sig is None:
+        return None
+    tool = (tool_name or "").strip()
+    if not tool:
+        return None
+    try:
+        from hiveweave.services.memory import MemoryService
+
+        mems = await MemoryService().get_project_memories(project_id)
+        m = _first_matching_entry(mems, sig, tool)
+        if m is None:
+            return None
+        meta = m.get("metadata") or {}
+        status = _content_derived_status(m.get("content") or "") or str(
+            meta.get("solution_status") or SOLUTION_STATUS_NONE
+        )
+        if status == SOLUTION_STATUS_VERIFIED:
+            raw = meta.get("solved_at_ms")
+        elif status == SOLUTION_STATUS_RETRIED_OK:
+            raw = meta.get("retried_at_ms")
+        else:
+            # 该条目从未成功过（只有失败命中）⇒ 无成功证据可用。
+            return None
+        return int(raw) if raw else None
+    except Exception as e:  # noqa: BLE001 — 读侧查询绝不阻断处方消解
+        log.debug("failure_signature.echo_verified_at_failed", error=str(e))
+        return None
+
+
 async def known_signature_notice(
     project_id: str | None,
     error: str | None,
@@ -993,11 +1065,10 @@ async def known_signature_notice(
 
         memory_service = MemoryService()
         mems = await memory_service.get_project_memories(project_id)
-        for m in mems or []:
-            if m.get("type") != "failure_signature":
-                continue
-            if not _entry_matches(sig, tool, m.get("metadata")):
-                continue
+        # P1-3：扫描骨架收口到 _first_matching_entry（定位判据不变 ——
+        # 首个 (signature, tool_name) 精确命中条目即返回）。
+        m = _first_matching_entry(mems, sig, tool)
+        if m is not None:
             if _is_voided(m.get("metadata")):
                 # P1-10（批22）：voided 条目（证实为环境噪声/平台自管提示
                 # 文本）不再广播 —— 语义同「无解法不广播」，留 debug 痕迹。

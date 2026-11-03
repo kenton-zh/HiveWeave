@@ -2941,7 +2941,7 @@ _LAST_SEEN_SIG_MAX_KEYS = 2000
 
 def _note_self_repeat_hit(
     agent_id: str, tool_name: str, sig: str | None,
-    *, repeat_count: int | None = None,
+    *, repeat_count: int | None = None, solution_known: bool = False,
 ) -> str:
     """登记一次失败签名；短窗内同 agent 同签名复撞返回去重提示，否则 ""。
 
@@ -2956,6 +2956,14 @@ def _note_self_repeat_hit(
     ``repeat_count``（T9，2026-09-29）：同参连击计数（execute 入口登记）。
     ≥ SELF_REPEAT_ESCALATE_AT 时提醒文案升级为强处方——同参连击 3+ 次
     说明 inbox 软提醒已被无视，该升级处置强度（见 T9 块注释）。
+
+    ``solution_known``（P1-3，TEST_DSH_93）：共享池已有该签名的**已验证
+    解法**（known_signature_notice 命中 solution 档）时为 True —— 尾句
+    不再说「未必已有已验证解法，别等现成答案」（那是给模型错误事实：
+    04:24:24 实测 SELF_REPEAT 与 SHARED_FIX 两条相反/互斥处方同批到达）。
+    条目内键 ``first_ts``（P1-3）：本轮连撞的首撞时刻 —— 窗口断裂即新
+    一轮（count 仍跨轮累计，#N 语义不变），供处方冲突消解做
+    「回声成功 vs 首撞」时序（``_self_repeat_streak_started_at`` 读它）。
     """
     if not sig:
         return ""
@@ -2970,11 +2978,17 @@ def _note_self_repeat_hit(
                 _LAST_SEEN_SIG.pop(k, None)
         entry = _LAST_SEEN_SIG.get(key)
         if entry is None:
-            _LAST_SEEN_SIG[key] = {"ts": now, "count": 1, "tool": tool_name}
+            _LAST_SEEN_SIG[key] = {
+                "ts": now, "count": 1, "tool": tool_name, "first_ts": now,
+            }
             return ""
         elapsed = now - float(entry.get("ts", now))
         count = int(entry.get("count", 1)) + 1
-        entry.update({"ts": now, "count": count, "tool": tool_name})
+        updates: dict[str, Any] = {"ts": now, "count": count, "tool": tool_name}
+        if elapsed > _LAST_SEEN_SIG_WINDOW_S:
+            # 窗口断裂 = 新一轮连撞：首撞时刻重置（#N 累计语义不动）。
+            updates["first_ts"] = now
+        entry.update(updates)
     if elapsed > _LAST_SEEN_SIG_WINDOW_S:
         return ""
     if elapsed < 60:
@@ -2986,11 +3000,68 @@ def _note_self_repeat_hit(
             f"[SELF REPEAT #{count} via {tool_name}] "
             + self_repeat_prescription(repeat_count, tool_name)
         )
+    # P1-3：尾句按 solution_known 分流 —— 已有已验证解法时指路照做，
+    # 不再断言「未必已有解法」（与 SHARED_FIX 同批互斥 = 错误事实）。
+    tail = (
+        "共享池已有该签名的已验证解法（见 [shared fix] 通知）—— 直接照做，"
+        "勿等新答案。"
+        if solution_known
+        else "共享池该签名未必已有已验证解法，别等现成答案。"
+    )
     return (
         f"[SELF REPEAT #{count} via {tool_name}] 你 {ago}刚撞过同一失败"
-        f"（{sig[:80]}）—— 同一写法原样重试无效，直接换路执行；共享池该签名"
-        f"未必已有已验证解法，别等现成答案。"
+        f"（{sig[:80]}）—— 同一写法原样重试无效，直接换路执行；{tail}"
     )
+
+
+def _self_repeat_streak_started_at(agent_id: str, sig: str | None) -> float | None:
+    """本轮连撞首撞时刻（秒）—— P1-3 处方冲突消解的时序锚（无记录 ⇒ None）。"""
+    if not sig:
+        return None
+    with _LAST_SEEN_SIG_LOCK:
+        entry = _LAST_SEEN_SIG.get(f"{agent_id}|{sig}")
+        if not entry:
+            return None
+        first = float(entry.get("first_ts") or 0)
+        return first or None
+
+
+def _merge_conflicting_prescriptions(
+    self_note: str,
+    echo_text: str,
+    *,
+    echo_verified_ms: int | None,
+    streak_started_s: float | None,
+) -> str:
+    """P1-3（TEST_DSH_93）：相反处方同批到达 ⇒ 合并为一条，按证据新近度定序。
+
+    病灶（04:24:24 实锤）：SHARED_FIX 回声「同参重试曾成功，可先原样重试」
+    与 SELF_REPEAT「同一写法原样重试不会通过」同回合投给同一 agent ——
+    两条相反处方，模型只能掷硬币。消解规则（repair-plan 第 4 扥）：
+    按「同签名最近一次验证成功」排序 —— 本轮连撞的失败证据永远比历史
+    回声新（回声成功必然早于「刚刚又失败」），故动作处方以 SELF_REPEAT
+    为准（不原样重试、换路）；回声降级为历史事实标注。唯一例外：回声的
+    成功时刻**晚于本轮首撞**（墙在连撞中途被清过）⇒ 时序补充说明允许
+    换路前至多一次同参重试。冲突必须显式标注，不许静默二选一。
+    """
+    lines = [self_note]
+    lines.append(
+        "[处方冲突消解] 同一失败签名本回合到达两条相反处方：共享回声"
+        f"「{echo_text.strip()[:120]}」与上方「勿原样重试、直接换路」。"
+        "按证据新近度排序：你本轮刚刚仍在失败（晚于任何历史成功）⇒ 动作"
+        "以「不原样重试、直接换路」为准；回声仅说明该墙历史上被同参重试"
+        "穿过，不构成现在的重试依据。"
+    )
+    if (
+        echo_verified_ms is not None
+        and streak_started_s is not None
+        and echo_verified_ms > streak_started_s * 1000
+    ):
+        lines.append(
+            "（时序补充：该同参成功发生在你本轮首撞**之后** —— 墙可能已清；"
+            "换路前可至多同参重试一次，再失败立即换路。）"
+        )
+    return "\n".join(lines)
 
 
 def reset_self_repeat_hits_for_tests() -> None:
@@ -3310,9 +3381,12 @@ async def _f10_result_hooks(
     try:
         from hiveweave.db.meta import get_agent_project_id
         from hiveweave.services.failure_signature import (
+            NOTICE_TIER_RETRY_ECHO,
+            NOTICE_TIER_SOLUTION,
             known_signature_notice,
             note_distinct_hitter,
             record_failure_signature,
+            signature_echo_verified_at,
         )
 
         project_id = await get_agent_project_id(agent_id) or None
@@ -3397,21 +3471,60 @@ async def _f10_result_hooks(
             if _rec_sig
             else ""
         )
-        if preexisting:
-            # tool_name 传参（TEST_DSH_64 #2-5 二元组门）：hint 的条目定位 =
-            # (signature, tool_name) 元组精确等值 —— 没有工具名它宁可不广播，
-            # 也不按签名子串乱串。
-            notice = await known_signature_notice(
+        # tool_name 传参（TEST_DSH_64 #2-5 二元组门）：hint 的条目定位 =
+        # (signature, tool_name) 元组精确等值 —— 没有工具名它宁可不广播，
+        # 也不按签名子串乱串。
+        notice = (
+            await known_signature_notice(
                 project_id, error, agent_id=agent_id, tool_name=tool_name
             )
+            if preexisting
+            else None
+        )
+        _tier = notice[1] if notice else None
+        # TEST_DSH_47 #6：同签名即时去重 —— 首撞者被抑制 shared-fix
+        # 提示是正确的，但复撞时至少要告诉它"自己刚撞过"。
+        # （sig 同样复用写侧带回的那份 —— 本去重是进程内自比，换签名来源
+        # 会自我不一致。键不含 run_id（P7 断链2），跨 run 复撞同样命中。）
+        # solution_known（P1-3）：共享池已有已验证解法 ⇒ SELF_REPEAT 尾句
+        # 指路照做，不再说「未必已有解法」（04:24:24 互斥处方实测病灶）。
+        _self_note = _note_self_repeat_hit(
+            agent_id, tool_name, _rec_sig or None, repeat_count=repeat_count,
+            solution_known=(_tier == NOTICE_TIER_SOLUTION),
+        )
+        _bucket = int(time.time() // _LAST_SEEN_SIG_WINDOW_S)
+        if notice and _self_note and _tier == NOTICE_TIER_RETRY_ECHO:
+            # P1-3（TEST_DSH_93）：相反处方同批到达 ⇒ 合并为一条投递，
+            # 不再同批下发两条（回声「可先重试」 vs 连撞「勿重试」）。
+            # 时序证据（同签名最近验证成功 vs 本轮首撞）只在这条罕见
+            # 路径上多查一次。
+            _echo_ms = await signature_echo_verified_at(
+                project_id, error, agent_id=agent_id, tool_name=tool_name
+            )
+            _started = _self_repeat_streak_started_at(agent_id, _rec_sig or None)
+            await deliver_notice(
+                agent_id,
+                _merge_conflicting_prescriptions(
+                    _self_note,
+                    notice[0],
+                    echo_verified_ms=_echo_ms,
+                    streak_started_s=_started,
+                ),
+                kind=KIND_SELF_REPEAT,
+                project_id=project_id,
+                wake=False,
+                idempotency_key=(
+                    f"sigmerge|{agent_id}|{tool_name}|{_sig_id16}|{_bucket}"
+                ),
+            )
+        else:
             if notice:
-                _hint_text, _tier = notice
                 # 节流（P2-1 ③）：同 (接收人, 签名, 工具, 档位) 未变 ⇒
                 # inbox 幂等键不变 ⇒ 不重复广播；条目升级（回声 → 真解法）
                 # 档位变化 ⇒ 新键 ⇒ 升级后的解法仍能广播一次。
                 await deliver_notice(
                     agent_id,
-                    _hint_text,
+                    notice[0],
                     kind=KIND_SHARED_FIX,
                     project_id=project_id,
                     wake=False,
@@ -3419,27 +3532,19 @@ async def _f10_result_hooks(
                         f"sigfix|{agent_id}|{tool_name}|{_sig_id16}|{_tier}"
                     ),
                 )
-        # TEST_DSH_47 #6：同签名即时去重 —— 首撞者被抑制 shared-fix
-        # 提示是正确的，但复撞时至少要告诉它"自己刚撞过"。
-        # （sig 同样复用写侧带回的那份 —— 本去重是进程内自比，换签名来源
-        # 会自我不一致。键不含 run_id（P7 断链2），跨 run 复撞同样命中。）
-        # 节流（P2-1 ③）：正文嵌 "#N / X 分钟前" 逐条不同，正文哈希键必然
-        # 失效 ⇒ 显式键 + 600s 时间桶：同桶至多落一条，跨桶允许新提醒。
-        _self_note = _note_self_repeat_hit(
-            agent_id, tool_name, _rec_sig or None, repeat_count=repeat_count
-        )
-        if _self_note:
-            _bucket = int(time.time() // _LAST_SEEN_SIG_WINDOW_S)
-            await deliver_notice(
-                agent_id,
-                _self_note,
-                kind=KIND_SELF_REPEAT,
-                project_id=project_id,
-                wake=False,
-                idempotency_key=(
-                    f"sigself|{agent_id}|{tool_name}|{_sig_id16}|{_bucket}"
-                ),
-            )
+            # 节流（P2-1 ③）：正文嵌 "#N / X 分钟前" 逐条不同，正文哈希键必然
+            # 失效 ⇒ 显式键 + 600s 时间桶：同桶至多落一条，跨桶允许新提醒。
+            if _self_note:
+                await deliver_notice(
+                    agent_id,
+                    _self_note,
+                    kind=KIND_SELF_REPEAT,
+                    project_id=project_id,
+                    wake=False,
+                    idempotency_key=(
+                        f"sigself|{agent_id}|{tool_name}|{_sig_id16}|{_bucket}"
+                    ),
+                )
         # #16-③ 组织级升级：撞到者并入 distinct_hitters，精确命中 3/5/8
         # 档时向**该 agent** 投递一条组织级信号（诊断「N 人各撞一遍却无
         # 任何反应」的 R7 恶化项）。与上面的提示同走独立通道。
