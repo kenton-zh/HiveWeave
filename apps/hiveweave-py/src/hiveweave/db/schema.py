@@ -1072,6 +1072,9 @@ PROJECT_DB_TABLES = [
     # 移出。新增两列：question_id（ping ↔ question 关联键，status 同步按它
     # UPDATE）；status ∈ 'pending'|'answered'|'timed_out'|'readjudicated'
     # （人类侧台账状态；agent_waits(kind='user') 门铃是等待机制，不重复）。
+    # P1-4（TEST_DSH_93，2026-11-03）审批门铃写方增列：approval_request_id
+    # （ping ↔ permission_requests 关联键；审批挂起写行，resolve/超时按它
+    # 同步 status）。status 值域沿用上表四值。
     """
     CREATE TABLE IF NOT EXISTS user_pings (
         id TEXT PRIMARY KEY,
@@ -1082,11 +1085,13 @@ PROJECT_DB_TABLES = [
         created_at INTEGER,
         read_at INTEGER,
         question_id TEXT,
-        status TEXT DEFAULT 'pending'
+        status TEXT DEFAULT 'pending',
+        approval_request_id TEXT
     )
     """,
     """ALTER TABLE user_pings ADD COLUMN question_id TEXT""",
     """ALTER TABLE user_pings ADD COLUMN status TEXT""",
+    """ALTER TABLE user_pings ADD COLUMN approval_request_id TEXT""",
     # crash-loop 守卫（施工单 2026-11-03 §4）：在飞标记 + 持久化崩溃连击。
     # 老行 NULL / 0 安全（NULL = 无在飞、0 = 无崩溃史）。
     """ALTER TABLE agent_runs ADD COLUMN inflight_request_started_at INTEGER""",
@@ -1141,7 +1146,8 @@ PROJECT_DB_COLUMN_CHECKS: dict[str, set[str]] = {
     # P1-12（批22，2026-10-03）：user_pings 写方立项两列。登记进自检 ⇒ 存量库
     # （旧自建路径的 7 列形状）ALTER 补列断裂时启动即崩，而不是让 ping 台账
     # 的 status 同步静默失败（INSERT 带列名，缺列 = 行写不进 = 台账退回死表）。
-    "user_pings": {"question_id", "status"},
+    # P1-4（TEST_DSH_93）：审批门铃关联列同批登记（同上 fail-loud 判据）。
+    "user_pings": {"question_id", "status", "approval_request_id"},
     # crash-loop 守卫（施工单 2026-11-03 §4）：在飞标记列与连击列。登记进
     # 启动自检 ⇒ 迁移断裂（ALTER 被吞/旧库没跑）启动即 fail-loud，而不是让
     # 「在飞死亡」静默退化为不可记账（守卫整体失效）。

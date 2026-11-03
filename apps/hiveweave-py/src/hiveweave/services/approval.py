@@ -64,7 +64,125 @@ class PermissionRejected(Exception):
 
 
 class PermissionTimeout(Exception):
-    """Raised when a permission request times out."""
+    """Raised when a permission request times out.
+
+    ``pinged``（P1-4，TEST_DSH_93）：挂起期间门铃台账（user_pings）是否
+    写入成功 —— 超时回执据此拼「已 ping / 无人在线」事实位
+    （:func:`approval_ping_fact_line`）。False 时回执**不声称已 ping**
+    （文案与事实不符 = 给模型错误事实，UNATTENDED_DENY_HINT 同判据）。
+    """
+
+    def __init__(self, message: str = "", *, pinged: bool = False) -> None:
+        super().__init__(message)
+        self.pinged = pinged
+
+
+# P1-4（TEST_DSH_93，2026-11-03）：审批门铃。
+# 报告事实：两次审批超时（各 120s）全程 user_pings 0 行 —— 用户待办面板
+# 对「有 agent 在等审批」全盲，门铃响了没人看得见。修法：审批挂起时写
+# 一行 user_pings（FE PendingPanel 消费 GET /api/user-pings，与 P1-12
+# question 写方同一通道）；resolve/超时按 approval_request_id 同步 status。
+# 状态值与 tools/question.py 的 PING_STATUS_* 同域（user_pings.status 列）；
+# 这里不 import tools.question（services ← tools 反向依赖）。
+_PING_STATUS_ANSWERED = "answered"
+_PING_STATUS_TIMED_OUT = "timed_out"
+
+
+async def _insert_approval_ping(
+    project_id: str | None,
+    agent_id: str,
+    request_id: str,
+    tool_name: str,
+    description: str,
+    now_ms: int,
+) -> bool:
+    """审批挂起 ⇒ 写一行 user_pings（人类侧门铃台账，P1-4 写方）。
+
+    message 带 request_id 前 8 位便于人侧对账。best-effort：台账失败不
+    阻断审批流程（返回 False，超时回执侧据此不声称已 ping）。
+    """
+    if not project_id:
+        return False
+    try:
+        await project_db.execute(
+            agent_id,
+            """INSERT INTO user_pings
+               (id, project_id, from_agent_id, message, is_read, created_at,
+                status, approval_request_id)
+               VALUES (?, ?, ?, ?, 0, ?, 'pending', ?)""",
+            [
+                str(uuid.uuid4()),
+                project_id,
+                agent_id,
+                f"[审批请求] {tool_name}: {description[:200]}",
+                now_ms,
+                request_id,
+            ],
+        )
+        return True
+    except Exception as exc:  # noqa: BLE001 — 台账写入是旁支
+        logger.warning(
+            "approval.ping_insert_failed",
+            request_id=request_id[:8],
+            error=str(exc),
+        )
+        return False
+
+
+async def _sync_approval_ping_status(
+    project_id: str | None,
+    agent_id: str,
+    request_id: str,
+    *,
+    status: str,
+    mark_read: bool = False,
+) -> None:
+    """审批收口（resolve / 超时 / 启动清扫）⇒ 同步 ping 行状态（best-effort）。
+
+    ``mark_read``：用户实际应答过（approved/rejected）才回填 read_at ——
+    「answered」意味着人看过并动了手；timed_out 不装读。
+    """
+    if not project_id or not request_id:
+        return
+    try:
+        if mark_read:
+            await project_db.execute(
+                agent_id,
+                "UPDATE user_pings SET status = ?, "
+                "read_at = COALESCE(read_at, ?) WHERE approval_request_id = ?",
+                [status, int(time.time() * 1000), request_id],
+            )
+        else:
+            await project_db.execute(
+                agent_id,
+                "UPDATE user_pings SET status = ? WHERE approval_request_id = ?",
+                [status, request_id],
+            )
+    except Exception as exc:  # noqa: BLE001 — 台账同步是旁支
+        logger.warning(
+            "approval.ping_sync_failed",
+            request_id=request_id[:8],
+            status=status,
+            error=str(exc),
+        )
+
+
+def approval_ping_fact_line(exc: BaseException | None) -> str:
+    """超时回执的「已 ping / 无人在线」事实位（P1-4）。
+
+    只在确已写入台账（``PermissionTimeout.pinged``）时非空 —— ping 写失败
+    时返回 ""，回执不得声称已 ping。空串直接字符串拼接，两个消费方
+    （executor ask 路径 / command_guard）零分支接入。
+    """
+    if not isinstance(exc, PermissionTimeout) or not exc.pinged:
+        return ""
+    # P2-1（第 4 批审计）：措辞只声称台账事实（GET /api/user-pings 可查），
+    # 不声称「用户已看见」—— FE 渲染层的字段映射缺口是另一笔债。
+    return (
+        "\n[doorbell] 门铃已 ping：本审批挂起时已写入用户 ping 台账"
+        "（user_pings）；等待窗口内无应答 —— 勿原地再等，"
+        "走上方替代方案。"
+    )
 
 
 # ── F5：审批超时的指纹去重 + 无人值守模式 ─────────────────────────
@@ -203,8 +321,13 @@ class ApprovalService:
             [request_id, agent_id, project_id, tool_name, args_json,
              description, now, now],
         )
+        # P1-4：审批挂起 ⇒ 门铃台账落行（用户待办面板可见）。
+        # best-effort；pinged 随 PermissionTimeout 上浮给超时回执。
+        pinged = await _insert_approval_ping(
+            project_id, agent_id, request_id, tool_name, description, now
+        )
         logger.info("approval.request_created", request_id=request_id,
-                     agent_id=agent_id, tool=tool_name)
+                     agent_id=agent_id, tool=tool_name, pinged=pinged)
 
         try:
             result = await asyncio.wait_for(future, timeout=APPROVAL_TIMEOUT_S)
@@ -215,12 +338,20 @@ class ApprovalService:
                 "updated_at = ? WHERE id = ?",
                 [int(time.time() * 1000), request_id],
             )
+            # P2-2（第 4 批审计）：上面的 await 是竞态窗口 —— resolve 可能
+            # 恰在此间落账（answered + pop）。复查内存 pending 再写 timed_out，
+            # 不把已应答的 ping 行翻成超时。
+            if self._pending.get(request_id) is not None:
+                await _sync_approval_ping_status(
+                    project_id, agent_id, request_id,
+                    status=_PING_STATUS_TIMED_OUT,
+                )
             self._pending.pop(request_id, None)
             logger.warning("approval.timeout", request_id=request_id)
             # F5：同指纹超时留痕 —— 同 run 内拒重试（「不要重试」机制化）。
             mark_approval_timeout(agent_id, tool_name, tool_args)
             raise PermissionTimeout(
-                f"Approval request {request_id} timed out"
+                f"Approval request {request_id} timed out", pinged=pinged
             )
 
         if result.get("approved"):
@@ -256,6 +387,12 @@ class ApprovalService:
                 "UPDATE permission_requests SET status = ?, user_note = ?, "
                 "updated_at = ? WHERE id = ?",
                 [status, user_note, now, request_id],
+            )
+            # P1-4：用户应答 ⇒ ping 行收口为 answered 并回填 read_at
+            # （人看过且动了手；超时路径不装读，见 _sync_approval_ping_status）。
+            await _sync_approval_ping_status(
+                entry.project_id, entry.agent_id, request_id,
+                status=_PING_STATUS_ANSWERED, mark_read=True,
             )
             if not entry.future.done():
                 entry.future.set_result(
@@ -343,6 +480,20 @@ class ApprovalService:
                 rejected += max(cursor.rowcount, 0)
                 await cursor.close()
                 await conn.commit()
+                # P1-4：随请求收口同步门铃台账 —— 已 timeout 的审批不再在
+                # 用户待办面板上挂着「等审批」的 pending ping。
+                try:
+                    cursor = await conn.execute(
+                        "UPDATE user_pings SET status = 'timed_out' "
+                        "WHERE status = 'pending' AND approval_request_id IN "
+                        "(SELECT id FROM permission_requests "
+                        " WHERE status = 'timeout')"
+                    )
+                    await cursor.close()
+                    await conn.commit()
+                except Exception as e:  # noqa: BLE001 — 台账同步是旁支
+                    logger.warning("approval.ping_startup_sync_failed",
+                                   project=p.get("id"), error=str(e))
 
                 # 2. 重建未过期 pending 请求到 _pending（resolve_request 仍可处理）
                 cursor = await conn.execute(

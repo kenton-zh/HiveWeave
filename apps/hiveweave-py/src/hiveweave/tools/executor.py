@@ -3858,12 +3858,18 @@ class ToolExecutor:
                     tool_args=tool_args,
                     description=f"Agent {agent_id} wants to use {name}",
                 )
-            except PermissionTimeout:
+            except PermissionTimeout as exc:
                 # H3: 平台拒绝（审批超时）≠ 模型空转 —— 与注册路径（pipeline）
                 # 对齐标记 blocked 供 stall 分流；文案走降级路径（A-1 P0-3）。
-                from hiveweave.services.approval import APPROVAL_TIMEOUT_HINT
+                # P1-4：pinged 时附「已 ping / 无人在线」事实位（空串零成本）。
+                from hiveweave.services.approval import (
+                    APPROVAL_TIMEOUT_HINT,
+                    approval_ping_fact_line,
+                )
 
-                deny_result = self._error(APPROVAL_TIMEOUT_HINT)
+                deny_result = self._error(
+                    APPROVAL_TIMEOUT_HINT + approval_ping_fact_line(exc)
+                )
                 deny_result["blocked"] = True
                 deny_result["fact"] = "runner_failed"
                 return deny_result

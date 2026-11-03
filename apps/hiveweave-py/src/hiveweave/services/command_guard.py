@@ -1271,11 +1271,14 @@ async def resolve_ask_with_approval(
             agent_id=agent_id,
         )
         return GuardVerdict(False, "allow", "", verdict.rule)
-    except PermissionTimeout:
+    except PermissionTimeout as exc:
+        # P1-4（TEST_DSH_93）：pinged 时附「已 ping / 无人在线」事实位。
+        from hiveweave.services.approval import approval_ping_fact_line
+
         return GuardVerdict(
             True,
             "deny",
-            APPROVAL_TIMEOUT_HINT,
+            APPROVAL_TIMEOUT_HINT + approval_ping_fact_line(exc),
             verdict.rule,
         )
     except PermissionRejected as exc:

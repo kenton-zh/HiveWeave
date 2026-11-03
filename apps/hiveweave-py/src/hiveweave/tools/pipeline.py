@@ -468,6 +468,7 @@ async def execute_registered_tool(
             UNATTENDED_DENY_HINT,
             PermissionRejected,
             PermissionTimeout,
+            approval_ping_fact_line,
             approval_timeout_marked,
             is_unattended_mode,
         )
@@ -518,10 +519,12 @@ async def execute_registered_tool(
                 tool_args=raw_args,
                 description=f"Agent {agent_id} wants to use {tool_name}",
             )
-        except PermissionTimeout:
+        except PermissionTimeout as exc:
             # F7：wait 超时事实位落库（审批 120s 空等是可机检的超时事件）
+            # P1-4（TEST_DSH_93）：pinged 时附「已 ping / 无人在线」事实位
+            # （与 executor ask 路径 / command_guard 同一 helper）。
             return ToolResult.blocked_err(
-                APPROVAL_TIMEOUT_HINT,
+                APPROVAL_TIMEOUT_HINT + approval_ping_fact_line(exc),
                 fact="runner_failed",
                 timeout_kind="wait",
                 timeout_ms=APPROVAL_TIMEOUT_S * 1000,

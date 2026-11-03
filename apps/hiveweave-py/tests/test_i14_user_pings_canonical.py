@@ -57,6 +57,14 @@ _BATCH22_COLUMNS: dict[str, str] = {
     "status": "TEXT",
 }
 
+# P1-4（TEST_DSH_93，2026-11-03）审批门铃增列：ping ↔ permission_requests 的
+# 关联键（审批挂起写行，resolve/超时按它同步 status）。与批22 增列同批登记
+# PROJECT_DB_COLUMN_CHECKS —— 存量库 ALTER 断裂必须启动即炸，而不是让审批
+# 门铃静默退回「待办面板永远看不到」。
+_P14_COLUMNS: dict[str, str] = {
+    "approval_request_id": "TEXT",
+}
+
 
 # ── 验收 ①：user_pings 在正典清单 ──────────────────────────────
 
@@ -203,13 +211,13 @@ def test_communications_module_has_no_table_creation():
 
 
 async def test_canonical_path_creates_user_pings_with_legacy_shape(tmp_path):
-    """ensure_project_db 建出的 user_pings = 旧自建 7 列 + 批22 增列。
+    """ensure_project_db 建出的 user_pings = 旧自建 7 列 + 批22/P1-4 增列。
 
     批22 前判据是「逐列 == 旧形状」；写方立项增列后判据改为
-    「旧 7 列全保留（存量库兼容）+ 增列恰为 _BATCH22_COLUMNS」—— 多列/少列/
-    改类型都打红。顺带核实 PROJECT_DB_COLUMN_CHECKS fail-loud 机制：本测试
-    走完整 ensure_project_db 流程（DDL → ALTER → 列自检 → 索引），自检炸 =
-    这里先炸。
+    「旧 7 列全保留（存量库兼容）+ 增列恰为 _BATCH22_COLUMNS + _P14_COLUMNS」
+    —— 多列/少列/改类型都打红。顺带核实 PROJECT_DB_COLUMN_CHECKS fail-loud
+    机制：本测试走完整 ensure_project_db 流程（DDL → ALTER → 列自检 → 索引），
+    自检炸 = 这里先炸。
     """
     from hiveweave.db.project import ensure_project_db
 
@@ -219,9 +227,10 @@ async def test_canonical_path_creates_user_pings_with_legacy_shape(tmp_path):
     await cur.close()
     assert rows, "正典路径没建出 user_pings 表"
     actual = {r[1]: (r[2] or "").upper() for r in rows}
-    assert actual == {**_LEGACY_SHAPE, **_BATCH22_COLUMNS}, (
+    expected = {**_LEGACY_SHAPE, **_BATCH22_COLUMNS, **_P14_COLUMNS}
+    assert actual == expected, (
         f"列形状分叉：正典 {actual} ≠ 旧自建形状 {_LEGACY_SHAPE} "
-        f"+ 批22 增列 {_BATCH22_COLUMNS}"
+        f"+ 批22 增列 {_BATCH22_COLUMNS} + P1-4 增列 {_P14_COLUMNS}"
         "（存量库的 user_pings 由旧路径建，靠 ALTER 补列 —— 形状不一致 = "
         "迁移断裂或旧库读接口静默 500）"
     )
