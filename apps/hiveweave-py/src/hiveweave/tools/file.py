@@ -1565,7 +1565,14 @@ class ReadFileParams(BaseModel):
             "Optional cross-tree READ channel: id of another worktree of "
             "THIS project (e.g. 'A461-b'). Reads <file_path> from "
             ".hiveweave/worktrees/<tree>/ — read-only, receipt names the "
-            "source tree. Writes stay confined to your own workspace."
+            "source tree. Writes stay confined to your own workspace. "
+            # P1-7（TEST_DSH_93，2026-11-03）：互斥条款前置到参数描述 ——
+            # 实测 11 次 / 5 agent 撞「tree= + 共享路径」墙（拒绝文案有
+            # 处方，但模型下笔前没看到）。共享路径自动跨树，tree= 必拒。
+            "NEVER combine tree= with platform shared paths "
+            "(.hiveweave/reports, /shared, /drafts, /handoffs): those "
+            "auto-resolve across trees on their own — passing tree= there "
+            "is rejected as bad_args."
         ),
         json_schema_extra={"aliases": ["treeId", "tree_id", "worktree"]},
     )
@@ -1621,7 +1628,9 @@ class ListFilesParams(BaseModel):
     "Do not use ../ for MAIN docs. Writes stay confined to your workspace. "
     "Cross-tree READ channel: pass tree='<worktree id>' to read a file from "
     "another worktree of THIS project (read-only; receipt names the source "
-    "tree).",
+    "tree). Shared paths (.hiveweave/reports|shared|drafts|handoffs) "
+    "auto-resolve across trees — do NOT pass tree= for them (rejected "
+    "bad_args).",
     requires_workspace=True,
     security_level="file_op",
 )

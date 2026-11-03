@@ -141,7 +141,17 @@ BASH_TOOL_DESCRIPTION = (
     "`find`, `touch`, `which`, `sort -u`, `echo -e`, …) are "
     "rejected up front with the pwsh equivalent — rewrite it as "
     "suggested, or call the `pwsh` tool and write PowerShell directly "
-    "(same permissions as bash). Plain non-unix commands (git, "
+    "(same permissions as bash). "
+    # P2-2（TEST_DSH_93，2026-11-03）：Top-5 等价写法前置 —— 10 次方言
+    # 拒绝（head / ls 等）全是肌肉记忆高频项，拒绝文案有处方但代价是
+    # 一次白跑；下笔前看到等价写法就不发起。词表真值源 =
+    # shell_dialect.py（此处是教学样例，不是执法清单）。
+    "Most common rewrites (write these directly instead): "
+    "`ls -l`→`Get-ChildItem` (no -l form), `cat f`→`Get-Content f`, "
+    "`grep P f`→`Select-String -Pattern P -Path f`, "
+    "`sed 's/a/b/' f`→`(Get-Content f) -replace 'a','b' | Set-Content f`, "
+    "`cp -r src dst`→`Copy-Item -Recurse -Force src dst`. "
+    "Plain non-unix commands (git, "
     "python, uv, node, npm, pip) run fine. Note: python3 does not "
     "exist here — use python. "
     "Prefer `uv run python` (bare `python` may be missing). Never "
@@ -184,7 +194,14 @@ BASH_TOOL_DESCRIPTION = (
 BASH_MAIN_TOOL_DESCRIPTION = (
     "Same as bash, but cwd is the PROJECT ROOT (shared MAIN), not your "
     "worktree. Use for milestone VERIFY tests and anything that must see "
-    "merged HEAD. Slice unit tests stay on bash."
+    "merged HEAD. Slice unit tests stay on bash. "
+    # P2-2（TEST_DSH_93，2026-11-03）：本描述**整体覆盖** bash 的
+    # description（同 P1-8a ③ 的 pwsh_main 教训）⇒ 不继承「实际跑 pwsh」
+    # 方言契约 —— 至少把宿主方言这一句带上，main 路径不再产方言拒绝。
+    "Dialect: on this host the sandbox actually executes commands via "
+    "**pwsh** — unix-only commands (`grep`, `sed`, `ls -l`, …) are "
+    "rejected up front with the pwsh equivalent; see the bash tool "
+    "description for common rewrites."
 )
 
 # pwsh 的 command 属性描述（方言入参契约）——bash 与 pwsh 共用 BashParams，
