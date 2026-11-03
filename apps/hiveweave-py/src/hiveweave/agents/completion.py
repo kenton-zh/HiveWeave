@@ -575,10 +575,9 @@ async def handle_completion(
 
     # T16 一期（auto 回合出口模式）判定。legacy 下三个 _t16 分支全部短路，
     # 函数其余部分逐行保持原行为。
-    # T16 增补（回合墙钟预算退役，09-30 钦定）：auto 模式下 tool_loop 不
-    # 再武装 budget_deadline ⇒ ``budget_exhausted`` 结果在 auto 不可达，
-    # _t16_budget_stop 分支 = 结构性死分支（保留：若旁路结果真携带该键，
-    # 仍按 T16 一期 interrupted 语义兜底，不静默冒充自然停收口）。
+    # P0-3（2026-11-03）：auto 模式下 tool_loop **已武装**流级截止
+    # （stream_cut_deadline = HARD-GRACE）⇒ ``budget_exhausted`` 是常态出口，
+    # 不再是死分支；_t16_budget_stop 必须保留（删掉 = 删掉自动续跑入口）。
     from hiveweave.config import turn_exit_mode
 
     _auto_exit = turn_exit_mode() == "auto"
@@ -922,9 +921,8 @@ async def handle_completion(
         # 工具产出（tool_loop 已落），run 标 interrupted，延续唤醒在下方
         # 第 9 节武装（+10min，幂等 per-run）。不开门禁 blocked/park，
         # 不 ACK pending inbox（延续唤醒回来仍可见同一批消息）。
-        # 【dead branch】T16 增补（09-30）：auto 回合无墙钟预算 ⇒ 上游
-        # tool_loop 不再产生 budget_exhausted —— 本分支不可达，仅作旁路
-        # 结果防御保留（连同第 9 节的延续唤醒武装）。
+        # P0-3（2026-11-03）：本分支是 auto 的**常规**软着陆出口（流内
+        # budget_cut / 轮边界软着陆都会到这里），不是 dead branch。
         pop_pending_turn_result(agent.id)
         agent._turn_gate_count = 0
         agent.disposition = "runnable"

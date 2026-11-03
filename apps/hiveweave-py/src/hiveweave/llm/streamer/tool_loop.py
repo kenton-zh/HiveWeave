@@ -337,12 +337,10 @@ class ToolLoopMixin:
             if not base:
                 base = self._strip_placeholder(text_acc)
         if note is None:
-            # T16 增补（回合墙钟预算退役，09-30 钦定）：auto 分支的常规
-            # 调用点（轮间硬检查 / E14 force / 轮闸 / budget_cut / 工具批闸）
-            # 在 auto 下均被跳过 —— 批25 修复1b（2026-10-05）新增的
-            # 「auto 绝对墙轮边界软着陆」成为该分支唯一常规入口（A 桶实测
-            # run 死于 core.py 外层 wait_for(HARD+30) 整杀，需在轮边界
-            # 优先 interrupted + 自动续跑而非 error）。
+            # P0-3（2026-11-03）：auto 下的常规软着陆入口有两个 ——
+            # ① 流内 budget_cut（stream_cut_deadline = HARD-GRACE，见上）；
+            # ② 轮边界「auto 绝对墙软着陆」（本块，100% 墙时优先收口）。
+            # 两者都收口到 interrupted + 自动续跑，不是 error。
             from hiveweave.config import turn_exit_mode as _turn_exit_mode
 
             if _turn_exit_mode() == "auto":
@@ -503,6 +501,17 @@ class ToolLoopMixin:
         soft_deadline: float | None = (
             loop_start + TOTAL_TIMEOUT_S if _turn_budget_armed else None
         )
+        # P0-3（TEST_DSH_93）：**流级**截止与「回合预算是否武装」解耦。
+        # auto 下 hard_deadline=None ⇒ 过去 budget_deadline 也是 None ⇒
+        # 外层 wait_for(HARD+30) 到点只能把 run 整杀成 error（1710s 墙，
+        # 实测每次都要从头再来）。流级截止始终存在：到点让 SSE wait 自然
+        # 返回 budget_cut，走既有 `_budget_exhausted_result` 软着陆。
+        # 提前 TURN_STREAM_CUT_GRACE_S 收，保证软着陆赶在外层墙之前返回。
+        stream_cut_deadline: float = (
+            (hard_deadline if hard_deadline is not None
+             else loop_start + HARD_TOTAL_TIMEOUT_S)
+            - TURN_STREAM_CUT_GRACE_S
+        )
         budget_hint_injected = False
         # 批25 修复1a：墙前收口提示一次性（auto 与 legacy 都注入；
         # [WALL APPROACHING] 只进请求副本不落库，同 [TURN BUDGET] 纪律）。
@@ -576,9 +585,10 @@ class ToolLoopMixin:
             # （跨 run 重读税）。修法：轮边界到达 100% 墙时优先软着陆
             # （budget_exhausted → completion._t16_budget_stop → run 标
             # interrupted + 延续唤醒自动续跑），赶在外层整杀之前返回。
-            # 约束：不武装 budget_deadline（不在流中途打断 LLM 请求，只在
-            # 轮边界）；无工具产出的 run 不在此软着陆（外层墙仍是兜底，
-            # 与 legacy 无产出 error 出口对称）。legacy 走上块原路，不动。
+            # 约束（P0-3 更新）：流级截止**已武装**（HARD-GRACE），到点由
+            # budget_cut 软着陆；本块只负责「轮边界已过 100% 墙」的兜底，
+            # 不再声称「不武装 budget_deadline」。无工具产出的 run 不在此
+            # 软着陆（外层墙仍是兜底，与 legacy 无产出 error 出口对称）。
             if (
                 hard_deadline is None
                 and tool_history
@@ -938,8 +948,8 @@ class ToolLoopMixin:
             # 单轮流式请求（带空响应重试）。预算截止提前
             # TURN_STREAM_CUT_GRACE_S —— 给 merge/记账/返回留出时间，
             # 保证 streamer 总在 agent SAFETY_TIMEOUT 之前返回。
-            # T16 增补：auto 无墙钟 ⇒ budget_deadline=None（SSE wait_s
-            # 的 min(...) 退化为无预算钳制，idle/首块看门狗照常生效）。
+            # P0-3：流级截止在 auto 下也武装（见 stream_cut_deadline）——
+            # 到点由 SSE wait 返回 budget_cut，走软着陆而不是外层整杀。
             # TEST_DSH_32 O2（测量补齐）：实测本轮耗时，供 llm_usage.duration_ms。
             _round_t0 = time.monotonic()
             round_result = await self._stream_with_empty_retry(
@@ -950,11 +960,7 @@ class ToolLoopMixin:
                 tools=tools,
                 on_delta=on_delta,
                 round_num=round_num,
-                budget_deadline=(
-                    hard_deadline - TURN_STREAM_CUT_GRACE_S
-                    if hard_deadline is not None
-                    else None
-                ),
+                budget_deadline=stream_cut_deadline,
             )
             round_result["round_duration_ms"] = int(
                 (time.monotonic() - _round_t0) * 1000
@@ -1157,8 +1163,8 @@ class ToolLoopMixin:
             # 不完整 tool_calls 已在流内丢弃 —— 直接优雅收口，本轮产出
             # 全部保留，下轮 wake 续跑。先于 finish_reason 分支判断：
             # budget_cut 与 length/content_filter 语义不同，不走截断告警。
-            # T16 增补：auto 无墙钟 ⇒ budget_deadline 不武装 ⇒ 流内永不
-            # 置 budget_cut —— 本出口在 auto 下不可达（legacy 逐字节不动）。
+            # P0-3：流级截止在 auto 下也武装（stream_cut_deadline），本出口
+            # 因此可达；legacy 的 hard_deadline 语义未动。
             if round_result.get("budget_cut"):
                 log.warning(
                     "stream_budget_cut_return",
@@ -1876,7 +1882,7 @@ class ToolLoopMixin:
                     summary = await self._make_max_rounds_summary(
                         agent_id, provider, messages, on_delta,
                         reason="stall_break",
-                        budget_deadline=hard_deadline,
+                        budget_deadline=stream_cut_deadline,
                         stall_reason=stall_reason,
                         # 批 10 / I5：旁路总结带主链路同源工具表（不换缓存域）。
                         tools=tools,
@@ -1976,7 +1982,7 @@ class ToolLoopMixin:
                             summary = await self._make_max_rounds_summary(
                                 agent_id, provider, messages, on_delta,
                                 reason="no_text",
-                                budget_deadline=hard_deadline,
+                                budget_deadline=stream_cut_deadline,
                                 # 批 10 / I5：同上，不换缓存域。
                                 tools=tools,
                             )
@@ -2110,7 +2116,7 @@ class ToolLoopMixin:
         summary = await self._make_max_rounds_summary(
             agent_id, provider, messages, on_delta,
             reason="max_rounds",
-            budget_deadline=hard_deadline,
+            budget_deadline=stream_cut_deadline,
             # 批 10 / I5：同上，不换缓存域。
             tools=tools,
         )
