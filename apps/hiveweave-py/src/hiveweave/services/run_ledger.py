@@ -595,6 +595,9 @@ class RunLedger:
         disk_bytes_written: int | None = None,
         disk_limit_hit: bool | None = None,
         proc_tree_reaped: bool | None = None,
+        # P1-2（TEST_DSH_93）：工具归因结论（FactKind）。None = 成功步 /
+        # 非工具步 / 未判定；孤儿清扫不写本列。
+        fact: str | None = None,
     ) -> None:
         """Record the end of a step.
 
@@ -664,7 +667,7 @@ class RunLedger:
                 executed, denied_by, blocked_by_environment, sealed_by,
                 exception_type, is_platform_bug, exit_code, output_empty,
                 truncated,
-                disk_bytes_written, disk_limit_hit, proc_tree_reaped,
+                disk_bytes_written, disk_limit_hit, proc_tree_reaped, fact,
             )):
                 sql = (
                     "UPDATE run_steps SET status = ?, result_hash = ?, "
@@ -693,7 +696,8 @@ class RunLedger:
                     # 保留既有值；False 必须写成 0，不与 None 混同）。
                     "disk_bytes_written = COALESCE(?, disk_bytes_written), "
                     "disk_limit_hit = COALESCE(?, disk_limit_hit), "
-                    "proc_tree_reaped = COALESCE(?, proc_tree_reaped) "
+                    "proc_tree_reaped = COALESCE(?, proc_tree_reaped), "
+                    "fact = COALESCE(?, fact) "
                     "WHERE id = ?"
                 )
                 params = [
@@ -727,6 +731,7 @@ class RunLedger:
                     disk_bytes_written,
                     None if disk_limit_hit is None else (1 if disk_limit_hit else 0),
                     None if proc_tree_reaped is None else (1 if proc_tree_reaped else 0),
+                    fact,
                     step_id,
                 ]
             # M3 有界重试：仅对 sqlite3.OperationalError（锁竞争/瞬断，db 层

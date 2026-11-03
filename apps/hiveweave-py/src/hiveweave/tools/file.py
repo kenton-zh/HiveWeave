@@ -1033,12 +1033,17 @@ async def read_file(
     # （reports/shared/…）走 _resolve_shared_across_trees 的自动跨树查找，
     # tree= 在那条路上会被静默忽略（参数像生效实则没生效）。显式拒绝。
     if tree and _platform_shared_read_subdir(file_path) is not None:
-        return {"success": False, "output": "", "error": (
-            "Error: tree= 与平台共享路径互斥 —— .hiveweave/{reports,shared,"
-            "drafts,handoffs} 下的文件由读侧自动跨树查找（回执自带来源树），"
-            "不接受 tree= 参数。处方：二选一 —— 去掉 tree= 直接读共享路径，"
-            "或改传普通项目文件路径再带 tree=。"
-        )}
+        return {"success": False, "output": "",
+                # P1-2：这是**模型参数错**（不是工具/命令失败），显式声明归因
+                # 结论，别让下游再按文案猜成 outcome_unknown。
+                "fact": "bad_args",
+                "error": (
+                    "Error: tree= 与平台共享路径互斥 —— .hiveweave/"
+                    "{reports,shared,drafts,handoffs} 下的文件由读侧自动跨树"
+                    "查找（回执自带来源树），不接受 tree= 参数。处方：二选一 "
+                    "—— 去掉 tree= 直接读共享路径，或改传普通项目文件路径"
+                    "再带 tree=。"
+                )}
     cross_tree_src: str | None = None
     if tree:
         # 批E#3 任务5：跨树只读通道解析（拒绝文案自带处方）。

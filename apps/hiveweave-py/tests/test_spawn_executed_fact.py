@@ -565,7 +565,7 @@ def test_run_steps_has_executed_column_and_migration():
         (ln.strip() for ln in create.splitlines() if ln.strip().startswith("executed")),
         None,
     )
-    assert line == "executed INTEGER", (
+    assert line.rstrip(",") == "executed INTEGER", (
         f"executed 列定义必须是无 DEFAULT 的 `executed INTEGER`（实际 {line!r}）"
         f" —— 带 DEFAULT 会让存量行被回填成假事实"
     )

@@ -20,6 +20,27 @@ from hiveweave.agents.helpers.tools_def import _short_hash
 log = structlog.get_logger(__name__)
 
 
+def _fact_value(raw: object, agent_id: str, tool_name: str) -> str | None:
+    """工具归因结论的值域闸（P1-2）。
+
+    只接受 ``FACT_KINDS`` 里的枚举；None 原样返回；其余丢弃并留 warning。
+    列消费方按枚举分组统计，拼错的值混进去会让「未分类」重新变成噪声。
+    """
+    if raw is None:
+        return None
+    from hiveweave.tools.result import FACT_KINDS
+
+    if isinstance(raw, str) and raw in FACT_KINDS:
+        return raw
+    log.warning(
+        "tool_fact_invalid",
+        agent_id=agent_id,
+        tool=tool_name,
+        fact=str(raw)[:40],
+    )
+    return None
+
+
 async def finalize_streaming_turn(
     agent: Any,
     *,
@@ -430,6 +451,9 @@ async def on_tool_call(
                 disk_bytes_written=result.get("disk_bytes_written"),
                 disk_limit_hit=result.get("disk_limit_hit"),
                 proc_tree_reaped=result.get("proc_tree_reaped"),
+                # P1-2：归因结论透传。值域外的一律丢弃并留痕 —— 不许把
+                # 拼错的 FactKind 写进列里（下游按枚举消费）。
+                fact=_fact_value(result.get("fact"), agent.id, tool_name),
             )
         except Exception as e:
             log.debug("run_ledger.step_end_failed", error=str(e))

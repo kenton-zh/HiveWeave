@@ -684,7 +684,13 @@ PROJECT_DB_TABLES = [
         blocked_by_environment INTEGER,
         -- 由**封条函数**赋值（它唯一知道封了什么）：`acl_lockdown:<path>` 形态。
         sealed_by TEXT,
-        executed INTEGER
+        executed INTEGER,
+        -- P1-2（TEST_DSH_93）：工具归因**结论**（FactKind：runner_failed /
+        -- command_failed / bad_args / outcome_unknown）。与证据位
+        -- runner_failed/command_failed 是**不同轴**：证据=「命令跑没跑/过没过」，
+        -- fact=「执行器最终判定的类别」。孤儿清扫员写的行恒 NULL（它只判
+        -- 生命周期，不判工具归因）。⚠ 三登记（DDL/ALTER/列自检）。
+        fact TEXT
     )
     """,
     # F5（2026-09-17）：`executed` 执行面事实 —— 「命令**到底有没有启动**」。
@@ -701,6 +707,9 @@ PROJECT_DB_TABLES = [
     # 形态纪律与 `enforcement` 完全一致：**无 DEFAULT**（未知 = NULL，
     # 不是 0/否），新行由 INSERT 显式写值，写入方只在能确定时传。
     """ALTER TABLE run_steps ADD COLUMN executed INTEGER""",
+    # P1-2（TEST_DSH_93）：工具归因结论列（见正典 DDL 注释）。必须排在
+    # CREATE TABLE run_steps 之后。
+    """ALTER TABLE run_steps ADD COLUMN fact TEXT""",
     # P0-3（2026-09-21）：拒绝成因细分落库。`denied_by` 是**闭合枚举**
     # （outside_boundary / sealed_git / no_write_sid / unknown_acl /
     # disk_pressure，2026-09-28 批3 A3 补 attestation_mismatch / cross_level，
@@ -1117,6 +1126,9 @@ PROJECT_DB_COLUMN_CHECKS: dict[str, set[str]] = {
         # （ALTER 排错位被吞 / 旧库没跑 ALTER）在启动时 fail-loud，而不是让
         # 「护栏触顶了却查不到」静默退化成本条要治的那种假归因。
         "disk_bytes_written", "disk_limit_hit", "proc_tree_reaped",
+        # P1-2（TEST_DSH_93）：归因结论列。登记进自检 ⇒ 迁移断裂在启动时
+        # fail-loud，而不是让「151 条工具失败无法分类」继续只能读文案。
+        "fact",
     },
     # meeting_utterances.abstain_reason（2026-09-18）：区分「主动弃权」与
     # 「被轮次预算掐断/超时/异常」。登记进自检 ⇒ 迁移断裂会在启动时 fail-loud，

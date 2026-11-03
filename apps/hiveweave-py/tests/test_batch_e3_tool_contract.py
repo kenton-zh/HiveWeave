@@ -456,6 +456,8 @@ async def test_p2_tree_and_shared_path_are_mutually_exclusive(tmp_path: Path):
     )
     assert res["success"] is False
     assert "互斥" in res["error"] and "tree=" in res["error"]
+    # P1-2：模型参数错必须显式归因（否则下游只能按文案猜成 unknown）。
+    assert res.get("fact") == "bad_args"
 
 
 def test_write_side_has_no_cross_tree_param():
