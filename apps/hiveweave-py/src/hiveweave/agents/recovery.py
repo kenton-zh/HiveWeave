@@ -420,6 +420,31 @@ def _llm_identity_fields(
     return out
 
 
+def is_turn_wall_timeout(error: BaseException | None, error_msg: str) -> bool:
+    """是否「整轮外层墙」类超时（总超时 / 回合预算耗尽）。
+
+    P0-3（TEST_DSH_93）：**码优先**。回合预算耗尽与上游总超时是同一堵外层
+    墙，停泊保护（连续 2 次）对两者都要生效 —— 否则长跑会在同一墙上反复
+    烧满 1710s。这里保留「同族处理」，但把码分开落库：后续按预算/上游分桶
+    统计时不必再猜文案。旧码/旧文案保留为历史兼容（升级前写入的 run）。
+    """
+    from hiveweave.llm.streamer.constants import (
+        TURN_BUDGET_EXHAUSTED_ERROR_CODE,
+        TURN_TOTAL_TIMEOUT_ERROR_CODE,
+    )
+
+    code = getattr(error, "error_code", None)
+    if code in (TURN_BUDGET_EXHAUSTED_ERROR_CODE,
+                TURN_TOTAL_TIMEOUT_ERROR_CODE):
+        return True
+    return (
+        "请求总超时" in error_msg
+        or "回合预算耗尽" in error_msg
+        or "total timeout" in error_msg.lower()
+        or "stream_total_timeout" in error_msg.lower()
+    )
+
+
 async def handle_error(
     agent: Any, error: Exception, partial_result: dict | None = None
 ) -> None:
@@ -472,6 +497,12 @@ async def handle_error(
                 agent_id=agent.id,
                 run_id=_run_id,
                 error_reason=f"{error_type}: {error_msg}",
+                # P0-3：结构化死因码优先从流层 result 取（core 的
+                # _stamp_error_identity 会带上），异常自带码兜底。
+                error_code=(
+                    _pr.get("error_code")
+                    or getattr(error, "error_code", None)
+                ),
             )
         except Exception as e:
             log.debug("run_ledger.error_run_failed", error=str(e))
@@ -718,11 +749,7 @@ async def handle_error(
 
     agent._rate_limit_streak = 0
     agent._consecutive_errors += 1
-    is_total_timeout = (
-        "请求总超时" in error_msg
-        or "total timeout" in error_msg.lower()
-        or "stream_total_timeout" in error_msg.lower()
-    )
+    is_total_timeout = is_turn_wall_timeout(error, error_msg)
     if is_total_timeout:
         agent._stream_timeout_streak += 1
         # BUG-8: per-agent streak (park at >=2). Global telemetry count in

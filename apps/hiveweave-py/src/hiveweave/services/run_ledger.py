@@ -61,6 +61,10 @@ _FACT_COLUMNS: tuple[tuple[str, str], ...] = (
     # ⚠ 同 `upstream_retry_attempt` 的双登记点纪律（`db/schema.py` 正典 DDL
     #   同步登记 agent_runs 列）；TEXT 无 DEFAULT（NULL = 该 run 非 stall 收口）。
     ("stall_reason", "TEXT"),
+    # P0-3（TEST_DSH_93）：run 级**结构化**死因码。文案（error_reason）会随
+    # 措辞变，机检不能靠 LIKE；本列只写稳定码（如 turn_budget_exhausted）。
+    # ⚠ 与 db/schema.py 的 agent_runs 正典 DDL / ALTER / 列自检**四登记**。
+    ("error_code", "TEXT"),
 )
 _fact_columns_ready: set[tuple[str, int]] = set()
 
@@ -278,7 +282,12 @@ class RunLedger:
                 "AND error LIKE 'orphan step swept%' "
                 "AND timeout_kind IS NULL "
                 "AND run_id IN (SELECT id FROM agent_runs "
-                "WHERE agent_id = ? AND (error_reason LIKE '%请求总超时%' "
+                "WHERE agent_id = ? AND ("
+                # P0-3：码优先。旧行没有 error_code，保留文案兜底（兼容升级前
+                # 写入的 run）；新文案「回合预算耗尽」也必须能命中。
+                "error_code IN ('turn_budget_exhausted','turn_total_timeout') "
+                "OR error_reason LIKE '%请求总超时%' "
+                "OR error_reason LIKE '%回合预算耗尽%' "
                 "OR error_reason LIKE '%total timeout%'))",
                 [agent_id],
             )
@@ -994,6 +1003,7 @@ class RunLedger:
         run_id: str,
         error_reason: str,
         result_summary: str = "",
+        error_code: str | None = None,
     ) -> None:
         """Mark a run as errored.
 
@@ -1015,13 +1025,18 @@ class RunLedger:
         best-effort：占位失败不改变 error 标记本身。
         """
         now = _now_ms()
+        # P0-3 复审：本函数写 error_code 列，缺列时整条 UPDATE 会抛
+        # `no such column` 并被下面吞掉 ⇒ status='error' 根本没写（比原
+        # bug 更坏）。入口自补列（命中缓存时零成本）。
+        await _ensure_fact_columns(agent_id)
         summary = _summary_from_reason(result_summary, error_reason)
         try:
             await project_db.execute(
                 agent_id,
                 "UPDATE agent_runs SET status = 'error', ended_at = ?, "
-                "error_reason = ?, result_summary = ? WHERE id = ?",
-                [now, error_reason[:500], summary[:500], run_id],
+                "error_reason = ?, result_summary = ?, "
+                "error_code = COALESCE(?, error_code) WHERE id = ?",
+                [now, error_reason[:500], summary[:500], error_code, run_id],
             )
             # 批20 修复3：run 终态 ⇒ 步级立即收口（finalize 自吞异常，
             # 不影响下方占位补账；UPDATE 失败则不收 —— 保持「run 终态

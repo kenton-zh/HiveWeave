@@ -33,6 +33,7 @@ from .constants import (
     TOOL_LOOP_STALL_LIMIT,
     TOTAL_TIMEOUT_S,
     TRUNCATED_TOOL_CALL_ROUNDS_LIMIT,
+    TURN_BUDGET_EXHAUSTED_ERROR_CODE,
     TURN_STREAM_CUT_GRACE_S,
     WALL_APPROACH_PCT,
 )
@@ -553,16 +554,20 @@ class ToolLoopMixin:
                     )
                 await self._fire_delta(on_delta, {
                     "type": "error",
-                    "content": f"请求总超时（{HARD_TOTAL_TIMEOUT_S}s）",
+                    "content": (
+                        "回合预算耗尽（turn budget，"
+                        f"{HARD_TOTAL_TIMEOUT_S}s 墙）"
+                    ),
                 })
                 # F7：与 core.py 的同名出口保持一致 —— 整轮兜底超时必须可机检
                 # 分类。**注意落点**：这两键只在 turn 级 result 上，供日志与上层
                 # 判断；`run_steps.timeout_kind` 的落点在
                 # `run_ledger.py` 的孤儿步骤清扫（那里的 `'turn'` 才是落库值），
                 # 别以为这里写上就等于步骤级事实位已覆盖。
-                _r = self._error_result("请求总超时", loop_start)
+                _r = self._error_result("回合预算耗尽", loop_start)
                 _r["timeout_kind"] = "turn"
                 _r["timeout_ms"] = int((HARD_TOTAL_TIMEOUT_S + 30.0) * 1000)
+                _r["error_code"] = TURN_BUDGET_EXHAUSTED_ERROR_CODE
                 return _r
             # ── 批25 修复1b（2026-10-05）：auto 绝对墙轮边界软着陆 ──────
             # auto 无回合预算（hard_deadline=None ⇒ 上块跳过），但 core.py

@@ -641,7 +641,11 @@ PROJECT_DB_TABLES = [
         -- agents/completion.py 的 stall_break 消费分支（set_run_fact）。
         -- ⚠ 与 services/run_ledger.py `_FACT_COLUMNS` **双登记点**；TEXT 无
         -- DEFAULT（NULL = 该 run 非 stall 收口 / 老行）。
-        stall_reason TEXT
+        stall_reason TEXT,
+        -- P0-3（TEST_DSH_93）：run 级结构化死因码。文案会变（「请求总超时」
+        -- → 「回合预算耗尽」），机检不能靠 LIKE。⚠ 与 run_ledger._FACT_COLUMNS
+        -- 双登记；TEXT 无 DEFAULT（NULL = 老行未记录 / 非错误 run）。
+        error_code TEXT
     )
     """,
     """
@@ -1077,6 +1081,9 @@ PROJECT_DB_TABLES = [
     # crash-loop 守卫（施工单 2026-11-03 §4）：在飞标记 + 持久化崩溃连击。
     # 老行 NULL / 0 安全（NULL = 无在飞、0 = 无崩溃史）。
     """ALTER TABLE agent_runs ADD COLUMN inflight_request_started_at INTEGER""",
+    # P0-3（TEST_DSH_93）：结构化死因码（见正典 DDL 注释）。必须排在
+    # CREATE TABLE agent_runs 之后，否则新库上 "no such table" 被静默吞。
+    """ALTER TABLE agent_runs ADD COLUMN error_code TEXT""",
     """ALTER TABLE agents ADD COLUMN crash_streak INTEGER DEFAULT 0""",
 ]
 
@@ -1126,7 +1133,7 @@ PROJECT_DB_COLUMN_CHECKS: dict[str, set[str]] = {
     # crash-loop 守卫（施工单 2026-11-03 §4）：在飞标记列与连击列。登记进
     # 启动自检 ⇒ 迁移断裂（ALTER 被吞/旧库没跑）启动即 fail-loud，而不是让
     # 「在飞死亡」静默退化为不可记账（守卫整体失效）。
-    "agent_runs": {"inflight_request_started_at"},
+    "agent_runs": {"inflight_request_started_at", "error_code"},
     "agents": {"crash_streak"},
 }
 

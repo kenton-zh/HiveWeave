@@ -55,6 +55,7 @@ class _FakeProjectDb:
             "id TEXT PRIMARY KEY, agent_id TEXT, activation_id TEXT, "
             "status TEXT NOT NULL DEFAULT 'running', started_at INTEGER, "
             "ended_at INTEGER, error_reason TEXT, result_summary TEXT, "
+            "error_code TEXT, "
             "upstream_retry_attempt INTEGER, stall_reason TEXT, "
             "empty_stream INTEGER DEFAULT 0, cache_verdict TEXT, "
             "cache_drifts TEXT, orphan_steps INTEGER DEFAULT 0, "
@@ -191,6 +192,7 @@ class _FakeSweepConn:
             "id TEXT PRIMARY KEY, agent_id TEXT, status TEXT, started_at INTEGER, "
             "lease_expires_at INTEGER, "
             "ended_at INTEGER, error_reason TEXT, result_summary TEXT, "
+            "error_code TEXT, "
             "actual_llm_calls INTEGER DEFAULT 0, "
             "inflight_request_started_at INTEGER)"
         )

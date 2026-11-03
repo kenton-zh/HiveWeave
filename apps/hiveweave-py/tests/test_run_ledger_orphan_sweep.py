@@ -30,7 +30,7 @@ _SCHEMA = [
     "ended_at INTEGER, result_summary TEXT, checkpoint_data TEXT, "
     # F7 补出口（TEST_DSH_50/51）：孤儿步骤的 timeout_kind 归属要看 run 的
     # error_reason 是否总超时，所以 fake schema 必须带上这一列。
-    "error_reason TEXT, "
+    "error_reason TEXT, error_code TEXT, "
     "empty_stream INTEGER DEFAULT 0, cache_verdict TEXT, "
     "cache_drifts TEXT, orphan_steps INTEGER DEFAULT 0)",
     "CREATE TABLE run_steps ("
@@ -85,11 +85,12 @@ class _FakeDb:
     def seed_run_step(self, run_id: str, step_id: str, run_status: str,
                       step_status: str = "running",
                       error_reason: str | None = None,
-                      started: int | None = None) -> None:
+                      started: int | None = None,
+                      error_code: str | None = None) -> None:
         self.conn.execute(
             "INSERT OR IGNORE INTO agent_runs (id, agent_id, status, started_at, "
-            "error_reason) VALUES (?, 'a1', ?, 1000, ?)",
-            [run_id, run_status, error_reason],
+            "error_reason, error_code) VALUES (?, 'a1', ?, 1000, ?, ?)",
+            [run_id, run_status, error_reason, error_code],
         )
         self.conn.execute(
             "INSERT INTO run_steps (id, run_id, step_index, step_type, status, "
@@ -229,6 +230,27 @@ def test_swept_orphan_of_hard_timeout_run_gets_timeout_kind_turn():
 
     assert fake.step_status("s-timeout")[0] == "error"
     assert fake.step_timeout_kind("s-timeout") == "turn"
+
+
+def test_swept_orphan_uses_error_code_when_text_is_neutral():
+    """P0-3：结构化码优先 —— 文案不含「超时」也必须归到 turn。
+
+    这是升级后新写入口的正常形态：error_reason 是 `TimeoutError: ...`，
+    `error_code='turn_budget_exhausted'`。旧实现只看文案 ⇒ 这条会落
+    `'swept'`，把「回合预算耗尽」混进「run 死因不明」。
+    """
+    fake = _FakeDb()
+    fake.seed_run_step(
+        "r-budget", "s-budget", "error",
+        error_reason="TimeoutError: wall clock", started=1,
+        error_code="turn_budget_exhausted",
+    )
+    ledger = RunLedger()
+
+    with _patched_db(fake):
+        asyncio.run(ledger.create_activation("a1", "wake"))
+
+    assert fake.step_timeout_kind("s-budget") == "turn"
 
 
 def test_swept_orphan_of_non_timeout_run_keeps_timeout_kind_null():

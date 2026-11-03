@@ -17,6 +17,7 @@ from .constants import (
     DEFAULT_PLACEHOLDER,
     HARD_TOTAL_TIMEOUT_S,
     MAX_TOOL_ROUNDS,
+    TURN_BUDGET_EXHAUSTED_ERROR_CODE,
     TURN_TOTAL_TIMEOUT_ERROR_CODE,
 )
 from .context import ContextMixin
@@ -269,7 +270,9 @@ class Streamer(
                 pass
             await self._fire_delta(on_delta, {
                 "type": "error",
-                "content": f"请求总超时（{HARD_TOTAL_TIMEOUT_S}s）",
+                "content": (
+                    f"回合预算耗尽（turn budget，{HARD_TOTAL_TIMEOUT_S}s 墙）"
+                ),
             })
             # P0-2（qoder 双项目报告）：总超时归因为**上游级失败** —— 喂
             # 熔断器 / T34 连败计数 / T33 骑乘账（best-effort，不抛；详见
@@ -284,9 +287,12 @@ class Streamer(
                 from_model=str(
                     getattr(provider, "model_name", "") or provider_name
                 ),
-                error_message=f"请求总超时（{HARD_TOTAL_TIMEOUT_S}s）",
+                error_message=(
+                    f"回合预算耗尽（turn budget，{HARD_TOTAL_TIMEOUT_S}s 墙）"
+                ),
+                error_code=TURN_BUDGET_EXHAUSTED_ERROR_CODE,
             )
-            result = self._error_result("请求总超时", start_time)
+            result = self._error_result("回合预算耗尽", start_time)
             # F7 补出口（TEST_DSH_50/51：真超时+悬挂上 timeout_kind 实测
             # 50% / 0%）。这条是**整轮兜底**超时（外层 wait_for），与工具
             # 自身声明的超时（tool_exec.py 的 `Command timed out after Ns`
@@ -304,7 +310,9 @@ class Streamer(
             result["timeout_ms"] = int((HARD_TOTAL_TIMEOUT_S + 30.0) * 1000)
             # P0-2：稳定错误码随行（timeout_kind 之外的机检通道，与熔断器
             # last_error_code 同源；timeout_kind='turn' 语义不动）。
-            result["error_code"] = TURN_TOTAL_TIMEOUT_ERROR_CODE
+            # P0-3：归因用**平台预算**码（不是上游总超时码）。旧码保留在
+            # 常量里供历史行/熔断器口径兼容（见 constants.py 注释）。
+            result["error_code"] = TURN_BUDGET_EXHAUSTED_ERROR_CODE
             return _stamp_error_identity(result)
         except Exception as e:
             await self._circuit_breaker.report_failure(

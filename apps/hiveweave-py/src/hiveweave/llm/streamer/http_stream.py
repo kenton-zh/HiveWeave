@@ -52,6 +52,7 @@ from .constants import (
     STREAM_SOCKET_POOL_TIMEOUT_S,
     STREAM_SOCKET_READ_TIMEOUT_S,
     STREAM_SOCKET_WRITE_TIMEOUT_S,
+    TURN_BUDGET_EXHAUSTED_ERROR_CODE,
     TURN_TOTAL_TIMEOUT_ERROR_CODE,
     stream_chunk_wait_s,
     _get_llm_semaphore,
@@ -191,7 +192,8 @@ class HttpStreamMixin:
         agent_id: str,
         provider_name: str,
         from_model: str = "",
-        error_message: str = "请求总超时",
+        error_message: str = "回合预算耗尽",
+        error_code: str = TURN_BUDGET_EXHAUSTED_ERROR_CODE,
     ) -> None:
         """P0-2：整轮兜底总超时按「上游级失败」喂三处闸门（best-effort，不抛）。
 
@@ -203,8 +205,13 @@ class HttpStreamMixin:
         RetryableError 的三处上报同缝。防重复计数边界：**轮级**失败仍在
         ``_run_round_chain`` 上报（C10），这里只补「整轮兜底超时」这一次。
 
-        1. 熔断器 ``report_failure``（C10 同口径，带稳定错误码
-           ``TURN_TOTAL_TIMEOUT_ERROR_CODE``）；
+        ⚠ P0-3（TEST_DSH_93）：**预算墙不是上游故障**。`error_code` 为
+        ``TURN_BUDGET_EXHAUSTED_ERROR_CODE`` 时直接返回（只留日志）——换模型
+        治不了平台自己的回合预算，反而会作废前缀缓存、把 provider 记成坏账。
+        历史码 ``TURN_TOTAL_TIMEOUT_ERROR_CODE``（旧进程/真上游悬挂）仍走
+        下面 1–4 全链。
+
+        1. 熔断器 ``report_failure``（C10 同口径，带稳定错误码）；
         2. T34 连败计数 ``observe_failure``（与 ``_failover_gate`` 同一口径）；
         3. T33 骑乘账（复用 ``_persist_retry`` 落 ``llm_retry_exhausted``
            事件，failover_streak 随行 —— 先落账纪律；exhausted=True
@@ -219,10 +226,21 @@ class HttpStreamMixin:
         ``except TimeoutError`` 天然不接取消；正常收口 / 优雅预算收口
         （``_budget_exhausted_result``）也不抛 TimeoutError，零误报。
         """
+        if error_code == TURN_BUDGET_EXHAUSTED_ERROR_CODE:
+            # 预算墙：只留诊断，不喂上游级三闸（不破熔断/连败/骑乘账）。
+            log.info(
+                "turn_budget_wall_reached",
+                agent_id=agent_id,
+                provider=provider_name,
+                from_model=from_model or provider_name,
+                message=error_message,
+            )
+            return
+
         # 1) 熔断器：总超时 = 上游级失败（进时间窗 + 连败计数）。
         try:
             await self._circuit_breaker.report_failure(
-                provider_name, error_code=TURN_TOTAL_TIMEOUT_ERROR_CODE
+                provider_name, error_code=error_code
             )
         except Exception as e:  # noqa: BLE001 — 上报旁支不得炸错误收口
             log.warning(

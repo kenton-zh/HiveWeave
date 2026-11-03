@@ -397,7 +397,7 @@ class TestTurnTimeoutKind:
         )
 
         assert result["status"] == "error"
-        assert result["error"] == "请求总超时"
+        assert result["error"] == "回合预算耗尽"
         assert result["timeout_kind"] == "turn", (
             "整轮兜底超时必须有可机检分类（区别于工具自身超时的 'command'）"
         )

@@ -449,6 +449,16 @@ with_retry / 熔断器 / T34 failover 全都看不见 → 不进重试、不上�
 与 T3' 的 ``first_byte_total_timeout``（单请求零输出帽，语义不动）、
 工具自身超时（``timeout_kind='command'``）三者互斥。"""
 
+TURN_BUDGET_EXHAUSTED_ERROR_CODE = "turn_budget_exhausted"
+"""回合预算耗尽（同一堵外层墙，但**归因是平台侧预算**，不是上游故障）。
+
+P0-3（TEST_DSH_93）：1710s 墙每次都被写成「请求总超时」，于是
+``recovery.py`` 把它计进上游超时 streak、连续 2 次就停泊 —— 而真相是
+平台自己的回合预算到点。判据拆分：
+- ``turn_total_timeout``：**历史码**（旧进程/旧行），读侧仍需兼容；
+- ``turn_budget_exhausted``：新写入口一律用本码，模型可见文案同步改
+  「回合预算耗尽（turn budget）」。两者同墙同因，读侧按集合处理。"""
+
 STREAM_NO_TERMINATOR_ERROR_CODE = "stream_no_terminator"
 """SSE 传输正常关闭但从未见到终止事件（message_stop/finish/[DONE]）的
 稳定错误码（RetryableError 随行，对齐 pi「ended without message_stop」

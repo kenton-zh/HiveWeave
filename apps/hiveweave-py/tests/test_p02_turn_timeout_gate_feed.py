@@ -8,7 +8,8 @@ error result —— 下游 ``with_retry``（T33 波次骑乘 / T34 failover）�
 
 修复语义（三处闸门同缝；防重复计数边界：**轮级**失败仍在
 ``_run_round_chain`` 上报（C10），整轮兜底超时只在此补一次独立失败）：
-- 总超时 ⇒ 熔断器 ``report_failure``（error_code=turn_total_timeout）；
+- 整轮墙到点 ⇒ 熔断器 ``report_failure``（P0-3 起 error_code=
+  ``turn_budget_exhausted``，``turn_total_timeout`` 保留为历史码）；
 - 总超时 ⇒ T34 连败计数 +1（达阈值 ⇒ ``maybe_switch`` 换模型接管本 run）；
 - 总超时 ⇒ T33 骑乘账落 ``llm_retry_exhausted`` 事件（failover_streak 随行）；
 - 正常收口 / 用户停止（CancelledError）零误报。
@@ -22,7 +23,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from hiveweave.llm.streamer.constants import TURN_TOTAL_TIMEOUT_ERROR_CODE
+from hiveweave.llm.streamer.constants import (
+    TURN_BUDGET_EXHAUSTED_ERROR_CODE,
+    TURN_TOTAL_TIMEOUT_ERROR_CODE,
+)
 from hiveweave.llm.streamer.core import Streamer
 
 
@@ -129,10 +133,10 @@ _OK_RESULT = {
 
 @pytest.mark.asyncio
 async def test_turn_total_timeout_reports_breaker_failure():
-    """总超时必须按上游级失败上报熔断器（带稳定错误码），不再裸返回。
+    """预算墙带**结构化码**返回，但不冒充上游故障（不喂熔断器）。
 
     result 形状保留（recovery.py 依赖）：error 文案 / timeout_kind='turn' /
-    timeout_ms 原样；error_code 为新增机检通道。
+    timeout_ms；error_code 为新增机检通道。
     """
     streamer, breaker = _mk_streamer()
     result = await _stream_with_tool_loop(
@@ -140,13 +144,13 @@ async def test_turn_total_timeout_reports_breaker_failure():
     )
 
     assert result["status"] == "error"
-    assert result["error"] == "请求总超时"
+    assert result["error"] == "回合预算耗尽"
     assert result["timeout_kind"] == "turn"  # F7 语义不动
     assert result["timeout_ms"] and result["timeout_ms"] > 0
-    assert result["error_code"] == TURN_TOTAL_TIMEOUT_ERROR_CODE
-    breaker.report_failure.assert_awaited_once_with(
-        "primary", error_code=TURN_TOTAL_TIMEOUT_ERROR_CODE
-    )
+    assert result["error_code"] == TURN_BUDGET_EXHAUSTED_ERROR_CODE
+    # P0-3：预算墙不是上游故障 ⇒ 不喂熔断器（换模型治不了平台预算，
+    # 还会作废前缀缓存）。
+    breaker.report_failure.assert_not_awaited()
     breaker.report_success.assert_not_awaited()
 
 
@@ -154,10 +158,12 @@ async def test_turn_total_timeout_reports_breaker_failure():
 
 
 @pytest.mark.asyncio
-async def test_turn_total_timeout_feeds_streak_and_triggers_failover():
-    """同一 run 内 3 次总超时 = 3 次上游级失败：streak 1→2→3，第 3 次达
-    阈值 ⇒ maybe_switch 换备用模型接管本 run（notice + 连败归零）；
-    骑乘账逐次落 llm_retry_exhausted 事件且 failover_streak 随行。"""
+async def test_turn_budget_wall_does_not_feed_upstream_gates():
+    """P0-3：连续预算墙不得触发 failover / 连败计数 / 骑乘账。
+
+    旧行为把 1710s 墙当上游失败 ⇒ 3 次就换模型（换模型反而作废缓存）。
+    预算墙的正确处置是：**只留码与日志，不动 provider 账**。
+    """
     primary = _model("uuid-A", model_id="longcat")
     backup = _model("uuid-B", model_id="ark")
     notices: list[dict] = []
@@ -178,32 +184,40 @@ async def test_turn_total_timeout_feeds_streak_and_triggers_failover():
         patch("hiveweave.services.inbox.InboxService", _inbox_cls(notices)),
         patch("hiveweave.services.event_audit.event_audit", _FakeAudit()),
     ):
-        for i in range(1, 4):
-            result = await _stream_with_tool_loop(streamer, _hang_past_wall, primary)
+        for _ in range(3):
+            result = await _stream_with_tool_loop(
+                streamer, _hang_past_wall, primary
+            )
             assert result["status"] == "error"
+            assert result["error_code"] == TURN_BUDGET_EXHAUSTED_ERROR_CODE
             fo = streamer._failover_state()
-            if i < 3:
-                assert fo.streak == i, f"第 {i} 次总超时后连败计数须为 {i}"
-                assert fo.active_config is None  # 未达阈值不换模型
-            else:
-                assert fo.active_config is not None
-                assert fo.active_config["id"] == "uuid-B"  # 备用接管本 run
-                assert fo.streak == 0  # 新模型新梯
+            assert fo.streak == 0, "预算墙不得计入上游连败"
+            assert fo.active_config is None, "预算墙不得触发换模型"
 
-    # 骑乘账：每次总超时一条 exhausted 事件，账面 streak 含本次失败
-    # （落账先于 maybe_switch 的归零 —— 账面不得被洗掉）。
-    timeout_events = [
-        e
-        for e in audited
-        if e["event_type"] == "llm_retry_exhausted"
-        and "总超时" in str(e["payload"].get("error", ""))
-    ]
-    assert [e["payload"]["failover_streak"] for e in timeout_events] == [1, 2, 3]
-    assert all(e["agent_id"] == "a1" for e in timeout_events)
-    # 熔断器每次总超时都收到失败上报
-    assert breaker.report_failure.await_count == 3
-    # 诚实原则：切换发生 ⇒ platform_notice 到 agent
-    assert len(notices) == 1 and "已切换" in notices[0]["message"]
+    assert breaker.report_failure.await_count == 0
+    assert not [e for e in audited if e["event_type"] == "llm_retry_exhausted"]
+    assert notices == []
+
+
+@pytest.mark.asyncio
+async def test_legacy_upstream_code_still_feeds_gates():
+    """历史码（真上游悬挂）仍走 1–4 全链 —— 兼容不能靠预算墙让路。"""
+    primary = _model("uuid-A", model_id="longcat")
+    streamer, breaker = _mk_streamer()
+    streamer._failover_state().bind_primary(primary)
+
+    await streamer._feed_turn_total_timeout_gates(
+        agent_id="a1",
+        provider_name="primary",
+        from_model="longcat",
+        error_message="请求总超时（1710s）",
+        error_code=TURN_TOTAL_TIMEOUT_ERROR_CODE,
+    )
+
+    breaker.report_failure.assert_awaited_once_with(
+        "primary", error_code=TURN_TOTAL_TIMEOUT_ERROR_CODE
+    )
+    assert streamer._failover_state().streak == 1
 
 
 # ── ③ 正常收口 / 用户停止不误报 ─────────────────────────────
