@@ -249,8 +249,13 @@ async def _refuse_project_root_write(
         )
         from hiveweave.tools.file import infer_project_root
 
+        # ctx=None 只出现在直接调用（测试/遗留路径）；生产唯一入口
+        # `executor.execute` 必带 ToolContext。没有组织服务时无法证明，
+        # 也不该把「没有上下文」误判成「树坏了」。
+        if ctx is None:
+            return None
         agent = None
-        if ctx is not None and ctx.org is not None:
+        if ctx.org is not None:
             agent = await ctx.org.get_agent(agent_id)
         if not agent:
             # P0-2 复审修正：读不到组织表 = 证明不了「他不需要写树」。
