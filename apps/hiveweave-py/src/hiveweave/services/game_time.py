@@ -2282,6 +2282,15 @@ class GameTimeService:
         # aiosqlite.Row has no .get() — coerce once for the rest of this pass
         agents = [dict(a) for a in agents_raw]
 
+        # P0-1（TEST_DSH_93）：交付态**每轮只读一次**（同文件 :975 的
+        # None 哨兵范式）——silence 巡检对每个 idle agent 都要判，
+        # 逐个查 project_meta 是 N 次相同 SELECT。只作 `delivered or` 的
+        # 短路用；不替代 has_open_work（后者内部的条件 6 才是判定源，
+        # 它还负责 ask 查询异常时的 fail-closed）。读失败 ⇒ False。
+        from hiveweave.services.tasks.obligations import _project_delivered
+
+        delivered = await _project_delivered(project_id)
+
         # 豁免 3: processing 中的 agent（复用 supervisor 既有判断）
         from hiveweave.agents.supervisor import agent_manager
         processing_ids = {
@@ -2504,6 +2513,11 @@ class GameTimeService:
                 # 闭式 has_open_work 可见；不复核会在「合法 idle」闸门二次
                 # 蒸发（延续唤醒链少接一层，中层睡死）。fail-closed（异常按
                 # 有活）与上方 complete 分支同向。
+                # ⚠ P0-1 复审修正：**不要**在这里按 delivered 短路
+                # has_open_work —— 那会抹掉它内部「ask 查询异常 ⇒ True」
+                # 的 fail-closed，交付项目 + inbox 抖动 + 真实未回 ask
+                # 会因此漏醒（与 obligations.py「宁可多醒」相反）。
+                # 交付态的压制点在 has_open_work 的条件 6。
                 try:
                     busy_recheck = await task_svc.has_open_work(
                         project_id, aid)
@@ -2528,7 +2542,7 @@ class GameTimeService:
                         log.debug("dormant_lead_notice_failed",
                                   project_id=project_id, agent_id=aid,
                                   error=str(e))
-                elif not await self._has_distressed_subordinate(
+                elif delivered or not await self._has_distressed_subordinate(
                         project_id, agents, aid, now_ms):
                     # P0-4 ①组织上下文：直属下级近期深陷（同签名 error 终止 ≥
                     # 阈值）时不判合法空闲 —— 中层「名下无开放工作」但其下级反复

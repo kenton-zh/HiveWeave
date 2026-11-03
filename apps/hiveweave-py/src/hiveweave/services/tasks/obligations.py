@@ -43,6 +43,44 @@ def _row_dict(r: Any) -> dict:
         return dict(r) if not isinstance(r, dict) else r
 
 
+async def _project_delivered(project_id: str) -> bool:
+    """项目是否已交付（``project_meta.delivery_state == 'complete'``）。
+
+    P0-1（TEST_DSH_93）：交付态是**终止态**——已交付项目里「团队闲置但
+    没派活」不再是债，dormant 形态与 silence 判定都不该再唤醒。
+
+    只认 ``'complete'``：
+    - ``'blocked'`` = 平台核验失败、账本仍有未收口项 ⇒ 必须继续判；
+    - ``NULL`` / 列缺失 / 读失败 ⇒ **未交付**（回到原唤醒行为，
+      即"宁可多醒"那一侧）。
+
+    读失败的方向是本函数唯一的取舍：误判「已交付」会把真债吞掉
+    （中层睡死），误判「未交付」只会多醒一次。故这里**不做任何
+    「未知按已判定」的推断**（schema 侧同口径：delivery_state 刻意不带
+    DEFAULT，NULL = 未标记）。
+    """
+    try:
+        rows = await _query(
+            project_id,
+            "SELECT delivery_state FROM project_meta "
+            "WHERE project_id = ? LIMIT 1",
+            [project_id],
+        )
+    except Exception as e:  # noqa: BLE001 — 探针不得影响判定主链
+        log.debug(
+            "project_delivered_probe_failed",
+            project_id=project_id, error=str(e),
+        )
+        return False
+    if not rows:
+        return False
+    try:
+        state = rows[0]["delivery_state"]
+    except (KeyError, IndexError, TypeError):
+        return False
+    return str(state or "").strip().lower() == "complete"
+
+
 class ObligationsMixin:
     """get_actionable_obligations."""
 
@@ -199,6 +237,8 @@ class ObligationsMixin:
         = get_open_work_obligations 非空 或 中层休眠形态（TEST_DSH_77：
         ``has_dormant_idle_team``，账外债）或 有未清 ask 契约，
         且未被未过期 wait 契约冻结（wait = 合法停泊，负向豁免）。
+        已交付项目（``delivery_state='complete'``）的「休眠形态」不计入
+        —— 交付是终止态，见 ``has_dormant_idle_team`` 条件 6。
 
         fail-closed：内部查询异常按 True（有活）处理——宁可多醒，
         不可漏醒（与 game_time complete 豁免 fail-closed 同语义）；
@@ -347,6 +387,11 @@ class ObligationsMixin:
         5. 自己当前无 active run（processing 中不判定 —— 唤醒侧本就
            skip processing，这里判 False 防止语义打架）。
 
+        第六条是**终止条件**（P0-1，TEST_DSH_93）：项目
+        ``delivery_state='complete'`` ⇒ 形态无条件不成立（交付态下
+        「闲置团队」不是债；见 ``_project_delivered``）。它不参与「五条件
+        全部满足」的计数，只作最后一票否决。
+
         查询整体 fail-open（异常按 False）：见 ``has_open_work`` 调用侧的
         防风暴论证 —— 启发式失效不得把全体 idle 判成有活。
 
@@ -441,6 +486,27 @@ class ObligationsMixin:
                     "dormant_idle_team_run_check_failed",
                     project_id=project_id, agent_id=agent_id, error=str(e),
                 )
+            # 条件 6（P0-1，TEST_DSH_93）：交付态终止 —— delivery_state =
+            # 'complete' 是终止态，「团队闲置但没派活」不再是债。
+            # 只认 'complete'：'blocked' 表示账本仍有未收口项，必须继续判；
+            # NULL / 列缺失 / 读失败 → 未交付（原行为）。
+            # 放在条件 1-5 之后：executor / 非 CEO 直属等形态在更早处已
+            # return，正常项目不多付这次查询。
+            #
+            # ⚠ 边界（复审 2026-11-03，故意留成"形式化接受"而不是加守卫）：
+            # 交付后**重开**没有自动清位写者 —— 需要人把 delivery_state
+            # 置回 NULL。不加「delivered_at 之后有无新任务」守卫，是因为它
+            # 挡不住真正的洞（新诉求还没落成任务行，无时间戳可查）；
+            # 该场景由 `services/user_directive_sla.py` 独立兜底（用户直发
+            # 行动诉求在 game_time 里有自己的 SLA 唤醒，不走本形态）。
+            # 属主改这条之前请先读这段：加宽它会重新炸出 TEST_DSH_93 的
+            # 30 分钟空转。
+            if await _project_delivered(project_id):
+                log.debug(
+                    "dormant_idle_team_skipped_delivered",
+                    project_id=project_id, agent_id=agent_id,
+                )
+                return False
             return True
         except Exception as e:
             log.warning(

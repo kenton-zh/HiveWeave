@@ -516,3 +516,168 @@ async def test_force_trigger_context_d79_shape_carries_prescription(env):
     # 追加自派卡死后缀
     assert "分钟无进展" in context
     assert "拆分派活或求助" in context
+
+
+# ── P0-1（TEST_DSH_93）：交付态是终止态 ──────────────────────
+
+
+async def _set_delivery_state(env, state):
+    """写 project_meta.delivery_state（NULL 用来恢复未交付对照）。"""
+    conn = await ensure_project_db(env["workspace_path"])
+    await conn.execute(
+        "INSERT INTO project_meta (project_id, delivery_state) "
+        "VALUES (?, ?) "
+        "ON CONFLICT(project_id) DO UPDATE SET "
+        "delivery_state = excluded.delivery_state",
+        [PROJECT_ID, state])
+    await conn.commit()
+
+
+async def test_form11_delivered_project_suppresses_dormant_form(env):
+    """P0-1：项目已交付 ⇒ 休眠形态无条件不成立（形态本身仍是 True 的
+    阳性对照在前半段）；恢复未交付 ⇒ 判定回到 True（不是永久关闸）。"""
+    await _insert_idle_org(env)
+    svc = TaskService()
+
+    # 阳性对照：未交付时形态成立（否则下面的 False 分不清是闸生效还是
+    # 形态本来就不成立）
+    assert await svc.has_dormant_idle_team(PROJECT_ID, MID_ID) is True
+    assert await svc.has_open_work(PROJECT_ID, MID_ID) is True
+
+    await _set_delivery_state(env, "complete")
+    assert await svc.has_dormant_idle_team(PROJECT_ID, MID_ID) is False
+    assert await svc.has_open_work(PROJECT_ID, MID_ID) is False
+
+    # 恢复未交付 ⇒ 形态重新成立（交付态不是一次性熔断）
+    await _set_delivery_state(env, None)
+    assert await svc.has_dormant_idle_team(PROJECT_ID, MID_ID) is True
+    assert await svc.has_open_work(PROJECT_ID, MID_ID) is True
+
+
+async def test_form12_delivery_blocked_still_counts_as_work(env):
+    """P0-1 反向对照：'blocked' = 账本仍有未收口项 ⇒ 必须继续判，
+    不得被交付闸吞掉（只认 'complete'）。"""
+    await _insert_idle_org(env)
+    svc = TaskService()
+    await _set_delivery_state(env, "blocked")
+    assert await svc.has_dormant_idle_team(PROJECT_ID, MID_ID) is True
+    assert await svc.has_open_work(PROJECT_ID, MID_ID) is True
+
+
+async def test_form13_delivered_project_open_obligation_wins(env):
+    """P0-1 边界：交付后仍有开放任务（真实义务）⇒ has_open_work 仍 True
+    —— 交付闸只否决「休眠形态」，不否决账面义务。"""
+    await _insert_idle_org(env)
+    svc = TaskService()
+    await _set_delivery_state(env, "complete")
+    await _insert_task(env, status="running", assignee_id=MID_ID,
+                       creator_id=CEO_ID, updated_at=_now_ms())
+    assert await svc.has_dormant_idle_team(PROJECT_ID, MID_ID) is False
+    assert await svc.has_open_work(PROJECT_ID, MID_ID) is True
+
+
+async def test_form14_delivered_project_busy_team_not_dormant(env):
+    """P0-1 边界（复审要求）：交付后给下属新派活 ⇒ 团队不闲置，条件 4
+    先行失效（不是靠条件 6 压掉的）。钉住「交付闸不会把有活的团队判成
+    休眠」，也钉住条件 4 在条件 6 之前。"""
+    await _insert_idle_org(env)
+    svc = TaskService()
+    await _set_delivery_state(env, "complete")
+    await _insert_task(env, status="created", assignee_id=EXEC_A,
+                       creator_id=MID_ID, claimed_at=None)
+    assert await svc.has_dormant_idle_team(PROJECT_ID, MID_ID) is False
+    assert await svc.has_open_work(PROJECT_ID, MID_ID) is False
+
+
+async def test_watchdog_delivered_project_does_not_wake_dormant_mid(
+        env, monkeypatch):
+    """P0-1 接线（TEST_DSH_93 重放 05:39–10:35 窗口）：交付态下三空的中层
+    不再被叫醒、也不投 [DORMANT TEAM] notice —— **即便下级深陷**（P0-4 的
+    组织上下文路径也不得穿透交付态）。把交付态清掉后同一形状必须重新被
+    唤醒（阳性对照，证明不是测试把整条链关死）。
+
+    现场钉子：本用例给下属灌了 6 条同签名 error（≥ DISTRESS_SAME_SIG_REPEAT），
+    交付态下「下级深陷」不得成为复活唤醒的理由。⚠ 这是**端到端**断言，
+    不隔离单层：唤醒链有三道闸（silence 交付闸 / notice 形态闸 /
+    ``_watchdog_trigger`` 的 has_open_work 闸），任一道都能拦住；分层的
+    阳性对照在 form11（关掉形态闸 ⇒ 精确转红）。"""
+    old = _now_ms() - 40 * 60 * 1000
+    conn = await ensure_project_db(env["workspace_path"])
+    for aid, name, parent, role, perm in (
+        (CEO_ID, "总裁", None, "ceo", "ceo"),
+        (MID_ID, "铆钉", CEO_ID, "coordinator", "coordinator"),
+        (EXEC_A, "甲", MID_ID, "executor", "executor"),
+        (EXEC_B, "乙", MID_ID, "executor", "executor"),
+    ):
+        await conn.execute(
+            "INSERT INTO agents (id, project_id, name, role, parent_id, "
+            "status, permission_type, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?)",
+            [aid, PROJECT_ID, name, role, parent, perm, old, old])
+    # 下级深陷：6 条同签名 error（窗口内）—— 未交付时必须叫醒中层
+    for i in range(6):
+        await conn.execute(
+            "INSERT INTO work_logs (id, agent_id, project_id, type, summary, "
+            "created_at) VALUES (?, ?, ?, 'error', ?, ?)",
+            [str(uuid.uuid4()), EXEC_A, PROJECT_ID,
+             "sandbox: worktree gitdir 指针不是文件", _now_ms() - i * 1000])
+    await conn.commit()
+    await _set_delivery_state(env, "complete")
+    assert await GameTimeService()._has_distressed_subordinate(
+        PROJECT_ID,
+        [{"id": EXEC_A, "parent_id": MID_ID},
+         {"id": EXEC_B, "parent_id": MID_ID}],
+        MID_ID, _now_ms()) is True
+
+    async def _run_once():
+        game_time._states.clear()
+        game_time._states[PROJECT_ID] = {
+            "silence_trackers": {},
+            "stall_trackers": {},
+            "current_game_seconds": 0,
+        }
+        mock_coord = AsyncMock()
+        mock_sub = AsyncMock()
+        mock_bus = AsyncMock()
+        mock_send = AsyncMock()
+        try:
+            with _StartedMock(1), \
+                 patch("hiveweave.agents.trigger.trigger_coordinator",
+                       mock_coord), \
+                 patch("hiveweave.agents.trigger.trigger_subordinate",
+                       mock_sub), \
+                 patch.object(status_event_bus, "publish_stream_event",
+                              mock_bus), \
+                 patch("hiveweave.services.inbox.InboxService.send_message",
+                       mock_send):
+                await GameTimeService()._check_silent_agents(PROJECT_ID)
+        finally:
+            game_time._states.clear()
+        mid_calls = [c for c in mock_coord.await_args_list
+                     if c.args and c.args[0] == MID_ID]
+        return mid_calls, mock_send
+
+    monkeypatch.setattr(
+        "hiveweave.agents.supervisor.agent_manager.list_processing",
+        lambda: [])
+    monkeypatch.setattr(
+        "hiveweave.agents.supervisor.agent_manager.get_agent",
+        lambda aid: _complete_agent_mock(aid, "coordinator"))
+
+    # 交付态：不叫、不投处方
+    mid_calls, mock_send = await _run_once()
+    assert not mid_calls, "交付态不得再唤醒中层"
+    assert not [
+        c for c in mock_send.await_args_list
+        if c.kwargs.get("to_agent_id") == MID_ID
+    ], "交付态不得再投 [DORMANT TEAM] notice"
+
+    # 阳性对照：清掉交付态 ⇒ 同一形状必须被唤醒（证明闸门可逆）
+    await _set_delivery_state(env, None)
+    mid_calls, mock_send = await _run_once()
+    assert mid_calls, "未交付时休眠中层必须被唤醒（对照）"
+    assert any(
+        "[DORMANT TEAM]" in (c.kwargs.get("message") or "")
+        for c in mock_send.await_args_list
+        if c.kwargs.get("to_agent_id") == MID_ID
+    )
