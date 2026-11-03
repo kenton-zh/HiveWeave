@@ -26,7 +26,6 @@ from .constants import (
     WT_HUSK_REPAIR_ADD_FAILED,
 )
 from .conflict_markers import _reject_if_markers_landed, scan_conflict_markers
-from .service_lifecycle import _surface_husk_left
 from .git_identity import agent_identity_args
 from .git_cmd import (
     _current_branch,
@@ -58,7 +57,7 @@ from .porcelain import (
     _porcelain_non_hiveweave_dirty,
     _porcelain_tracked_dirty,
 )
-from .reconcile import _assignee_has_open_tasks, _try_reattach_worktree
+from .reconcile import _try_reattach_worktree
 
 log = structlog.get_logger(__name__)
 
@@ -116,6 +115,33 @@ async def _attach_quarantine_events(
     except Exception as e:
         log.debug("attach_quarantine_events_failed", error=str(e))
     return result
+
+
+def _release_note(preserved: dict) -> str:
+    """合并后分支未释放的**如实**说明（P0-2 复审：每条承诺都要有承接者）。
+
+    旧文案统一写 "reconcile will retry later"，但 reconcile 显式跳过
+    「被活跃 worktree 检出的分支」—— assignee_busy / detach_failed 这两种
+    恰恰就是「还检着」，承诺不成立。真实回收点：下一次 re-task（把树切走）
+    或 dismiss。
+    """
+    reason = str(preserved.get("reason") or "unmerged")
+    branch = preserved.get("branch")
+    if reason == "assignee_busy":
+        return (
+            f" NOTE: task branch {branch} kept — assignee still has "
+            "in-flight tasks; it is released when the tree takes its "
+            "next task."
+        )
+    if reason == "detach_failed":
+        return (
+            f" WARNING: task branch {branch} kept — worktree dirty/locked; "
+            "it is released when the tree takes its next task (re-task)."
+        )
+    return (
+        f" WARNING: task branch {branch} kept ({reason}); "
+        "reconcile TTL will retry once no worktree checks it out."
+    )
 
 
 async def _publish_merge_landed(
@@ -415,9 +441,9 @@ class MergeMixin:
             #       checkpoint 的 mid-merge 拒绝）**同时失效**，且冲突标记进了
             #       一次正常提交（探针实证：`rev-list --parents -n1 HEAD` 由 2 词
             #       变 3 词 = 生成了合并提交）。
-            #    ② merge 会照常报 merged=True 并随后回收 worktree（service_merge
-            #       → service_lifecycle 的 `worktree remove --force`）⇒ agent 正在
-            #       手工解的冲突被静默丢弃，且全程无一处回执提及。
+            #    ② merge 会照常报 merged=True 并随后释放任务分支（P0-2 后
+            #       树保留、只 detach + branch -d）⇒ agent 正在手工解的冲突
+            #       会随 detach 变成游离改动，且全程无一处回执提及。
             if await merge_in_progress(path, workspace_path):
                 conflicts = await unmerged_paths(path, workspace_path)
                 log.warning(
@@ -754,7 +780,10 @@ class MergeMixin:
                     task_id: str | None = None) -> dict:
         """Merge agent branch into target (git merge --no-edit --no-ff), then cleanup.
 
-        契约 09 RECONCILE: 用 --no-edit (非 ff-only), 成功后自动 remove worktree+分支.
+        用 --no-edit (非 ff-only)。成功后的清理口径（P0-2 生命周期改造）：
+        **只释放任务分支、保留工作树**（release_task_branch）—— 树是
+        agent 级资源，下个任务还要用；契约 09 原来的「成功后 remove
+        worktree+分支」已废止（它正是 husk / rebuild 拔河的来源）。
         冲突时 abort, worktree 保留 — executor 在自己的 worktree 里合 main 解冲突.
 
         F13b（修复计划 2026-08-30）：强制 --no-ff —— 短功能分支若被
@@ -865,42 +894,30 @@ class MergeMixin:
         if marker_reject is not None:
             return marker_reject
 
-        # Auto-remove worktree + branch on success (契约 09 RECONCILE)
-        # TEST3: skip delete when assignee still has other open tasks.
+        # P0-2（TEST_DSH_93，2026-11-03 生命周期改造）：合并只释放**任务
+        # 分支**，保留工作树 —— 树的路径是 agent 级
+        # （worktrees/<short_id>），下个任务还要用；按任务删树会造成
+        # 「重建 ↔ close-GC/heal」拔河（14 次 rebuild / 8 棵树变 husk）。
+        # 分支释放顺序（先 detach 再 -d）见 release_task_branch。
         cleanup_note = ""
         try:
-            if await _assignee_has_open_tasks(workspace_path, short_id):
-                log.info(
-                    "git_worktree.merge_cleanup_skipped_open_tasks",
+            release = await self.release_task_branch(
+                workspace_path, short_id, branch=branch
+            )
+            preserved = (release or {}).get("preserved_branch")
+            if preserved:
+                log.warning(
+                    "git_worktree.merge_cleanup_preserved_branch",
                     short_id=short_id,
-                    branch=branch,
+                    branch=preserved.get("branch"),
+                    reason=preserved.get("reason"),
                 )
-                cleanup_note = (
-                    " NOTE: worktree retained — assignee still has open tasks."
-                )
+                cleanup_note = _release_note(preserved)
             else:
-                cleanup = await self.delete(workspace_path, short_id, branch=branch)
-                # 0-2：husk 留痕（独立事件，与下面的 preserved_branch 正交）
-                _surface_husk_left(
-                    cleanup,
-                    short_id=short_id,
-                    branch=branch,
-                    event="git_worktree.merge_cleanup_husk_left",
+                cleanup_note = (
+                    " NOTE: task branch released — worktree retained for "
+                    "the agent's next task."
                 )
-                preserved = (cleanup or {}).get("preserved_branch")
-                if preserved:
-                    log.warning(
-                        "git_worktree.merge_cleanup_preserved_branch",
-                        short_id=short_id,
-                        branch=preserved.get("branch"),
-                        reason=preserved.get("reason"),
-                    )
-                    cleanup_note = (
-                        f" WARNING: worktree removed but branch "
-                        f"{preserved.get('branch')} preserved "
-                        f"({preserved.get('reason') or 'unmerged'}); "
-                        f"reconcile will retry later."
-                    )
         except Exception as cleanup_err:
             log.warning(
                 "git_worktree.merge_cleanup_failed",
@@ -960,7 +977,8 @@ class MergeMixin:
         2. Attempt git merge
         3. On conflict: try semantic merge for package.json, report conflict files
         4. Post-merge verification: check key files exist
-        5. Auto-remove worktree on success
+        5. Release the task branch on success — the worktree is kept
+           (agent-scoped resource; next task re-tasks in place)
 
         Returns ``{success, merged, hash, message?, conflicts?}`` or
         ``{success: False, message, conflicts?}``.
@@ -1308,46 +1326,28 @@ class MergeMixin:
         if marker_reject is not None:
             return marker_reject
 
-        # Step 5: Auto-remove worktree + branch on success
-        # 显式传已合并的分支全名 — delete 走 branch -d 安全链, 必然成功
-        # TEST3: retain worktree when assignee still has open tasks.
+        # Step 5: 只释放任务分支，保留工作树（P0-2 生命周期改造，同 merge）
+        # 显式传已合并的分支全名 — release 走 branch -d 安全链。
         cleanup_note = ""
         if short_id:
             try:
-                if await _assignee_has_open_tasks(workspace_path, short_id):
-                    log.info(
-                        "git_worktree.merge_by_branch_cleanup_skipped_open_tasks",
+                release = await self.release_task_branch(
+                    workspace_path, short_id, branch=branch
+                )
+                preserved = (release or {}).get("preserved_branch")
+                if preserved:
+                    log.warning(
+                        "git_worktree.merge_by_branch_cleanup_preserved",
                         short_id=short_id,
-                        branch=branch,
+                        branch=preserved.get("branch"),
+                        reason=preserved.get("reason"),
                     )
-                    cleanup_note = (
-                        " NOTE: worktree retained — assignee still has open tasks."
-                    )
+                    cleanup_note = _release_note(preserved)
                 else:
-                    cleanup = await self.delete(
-                        workspace_path, short_id, branch=branch
+                    cleanup_note = (
+                        " NOTE: task branch released — worktree retained "
+                        "for the agent's next task."
                     )
-                    # 0-2：husk 留痕（merge_by_branch 同样的独立事件）
-                    _surface_husk_left(
-                        cleanup,
-                        short_id=short_id,
-                        branch=branch,
-                        event="git_worktree.merge_by_branch_cleanup_husk_left",
-                    )
-                    preserved = (cleanup or {}).get("preserved_branch")
-                    if preserved:
-                        log.warning(
-                            "git_worktree.merge_by_branch_cleanup_preserved",
-                            short_id=short_id,
-                            branch=preserved.get("branch"),
-                            reason=preserved.get("reason"),
-                        )
-                        cleanup_note = (
-                            f" WARNING: worktree removed but branch "
-                            f"{preserved.get('branch')} preserved "
-                            f"({preserved.get('reason') or 'unmerged'}); "
-                            f"reconcile will retry later."
-                        )
             except Exception as cleanup_err:
                 log.warning(
                     "git_worktree.merge_by_branch_cleanup_failed",

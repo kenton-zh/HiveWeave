@@ -569,9 +569,43 @@ class OrgService:
                 error=str(e),
             )
 
+        # P1-8（TEST_DSH_93）：**先停、后裁** —— 只改组织表不打断在飞 run，
+        # 被裁者会继续写文件/提交（事故：dismiss 03:19:43，03:22:36 仍在
+        # MAIN 提交 791375d，dismiss 后 7 分钟还在发 ask）。
+        # 顺序：cancel 在飞 turn（并从 supervisor 注册表移除）→ 归档
+        # （挡住后续 trigger 重开）→ 下面既有的 reap off-turn / 杀进程 /
+        # 工作树处置。drained 作为回执事实位透出（Q2：dismiss 必须能自证
+        # 「停干净了」，而不是只看组织表）。
+        drained = False
+        try:
+            from hiveweave.agents.supervisor import agent_manager
+
+            # 返回值 = 在飞 turn 是否已 cancel 完成（不是「表里还在不在」）
+            drained = await agent_manager.stop_agent(agent_id)
+        except Exception as e:
+            log.warning(
+                "dismiss_stop_agent_failed",
+                agent_id=agent_id,
+                error=str(e),
+            )
+
         updated = await self.update_agent(agent_id, {"status": "archived"})
         if not updated:
             return {"success": False, "message": "Agent not found"}
+
+        # 窗口收口（复审 ②）：stop 与 archive 之间存在 await 宽的空档，
+        # 期间被 trigger 拉起的新实例不会被上面那次 stop 覆盖。归档已落库
+        # 后再收一次 —— 幂等；任一次 cancel 失败都会让 drained 为 False。
+        try:
+            from hiveweave.agents.supervisor import agent_manager as _am
+
+            drained = await _am.stop_agent(agent_id) and drained
+        except Exception as e:
+            drained = False
+            log.warning(
+                "dismiss_stop_after_archive_failed",
+                agent_id=agent_id, error=str(e),
+            )
 
         try:
             from hiveweave.services.org_guardrails import record_dismiss
@@ -1223,10 +1257,37 @@ class OrgService:
             log.warning("dismiss_clean_worktree_failed",
                         agent_id=agent_id, error=str(e))
 
+        # P1-6（TEST_DSH_93）：作废该 agent 名下未关闭的 ask 契约 ——
+        # 否则收件人永远关不掉（事故：8 次回复被 Archived 拒绝，账挂 5h）。
+        # 复用读侧「存在 reply_to 即关闭」判据，不新增状态列。
+        voided_asks = 0
+        try:
+            from hiveweave.services.inbox import InboxService
+
+            _inbox = InboxService()
+            # 两个方向都收口：他问别人的（收件人账）+ 别人问他的（提问者账）
+            voided_asks += await _inbox.void_open_asks_from(
+                agent_id, reason="asker dismissed"
+            )
+            voided_asks += await _inbox.void_inbound_asks_for(
+                agent_id, reason="recipient dismissed"
+            )
+        except Exception as e:
+            log.warning(
+                "dismiss_void_asks_failed",
+                agent_id=agent_id,
+                error=str(e),
+            )
+
         log.info("org.dismiss_agent", agent_id=agent_id,
                  project_id=project_id)
         self.touch_org_version(project_id)
-        return {"success": True, "agent": updated}
+        return {
+            "success": True,
+            "agent": updated,
+            "drained": drained,
+            "voided_asks": voided_asks,
+        }
 
     # ── Org chart dirty-flag sync ────────────────────────────
 

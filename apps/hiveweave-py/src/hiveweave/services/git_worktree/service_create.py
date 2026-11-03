@@ -936,6 +936,77 @@ Gemfile.lock -text
         except Exception:
             pass  # best-effort: don't fail worktree creation
 
+    async def _retask_worktree(
+        self,
+        path: str,
+        target: str,
+        *,
+        base_branch: str,
+        short_id: str,
+        current: str | None,
+    ) -> dict:
+        """把已存在的树切到本任务的分支（agent 生命周期下的「接下一个任务」）。
+
+        规则：
+        - **只拒脏树的 tracked 改动**（untracked 留着 — 它们是上一任务的
+          产物/证据，不随分支切换丢失；被误 commit 的风险由 merge 门禁管）；
+        - 目标分支已存在（上一次尝试留下）⇒ attach，不 reset；
+        - 否则从 ``base_branch`` 新建 —— 起点就是 MAIN 的当前 HEAD。
+        """
+        ok, out = await _git(
+            ["status", "--porcelain", "--untracked-files=no"], path
+        )
+        if not ok:
+            return {
+                "success": False,
+                "path": path,
+                "message": f"re-task failed: cannot read status: {out}",
+            }
+        if (out or "").strip():
+            where = (
+                "detached HEAD (merged worktree)"
+                if current is None
+                else f"branch {current}"
+            )
+            return {
+                "success": False,
+                "path": path,
+                "message": (
+                    f"re-task refused: {where} has uncommitted tracked "
+                    f"changes ({short_id}, {len(out.splitlines())} path(s)). "
+                    "Discard them (or ask your coordinator to recover them) "
+                    "before taking the next task — the platform will not "
+                    "stash/reset your work, and commits made on a detached "
+                    "HEAD would be orphaned."
+                ),
+            }
+
+        exists, _ = await _git(
+            ["rev-parse", "--verify", f"refs/heads/{target}"], path
+        )
+        if exists:
+            ok, err = await _git(["checkout", target], path)
+        else:
+            ok, err = await _git(["checkout", "-b", target, base_branch], path)
+        if not ok:
+            return {
+                "success": False,
+                "path": path,
+                "message": (
+                    f"re-task failed: cannot switch {current or 'detached'} "
+                    f"→ {target}: {err}"
+                ),
+            }
+        log.info(
+            "git_worktree.retasked",
+            short_id=short_id,
+            path=path,
+            previous=current,
+            branch=target,
+            base=base_branch,
+        )
+        return {"success": True, "path": path, "branch": target}
+
     async def _create_unlocked(
         self,
         workspace_path: str,
@@ -960,6 +1031,31 @@ Gemfile.lock -text
         # 新算 (新算名与检出分支可能不同: task_id 变化 / legacy slug 分支)。
         if _has_git(path):
             actual = await _current_branch(path)
+            # P0-2（TEST_DSH_93，2026-11-03 生命周期改造）：树跟 Agent 走 ⇒
+            # 同一棵树要接下一个任务。合并后树处于 detached（base HEAD）或
+            # 仍停在已合并的旧分支上；此时必须**原地换分支**，否则下个任务
+            # 会把提交打在已合并分支上（旧实现靠「合并即删树」绕过这个问题，
+            # 代价是 husk / rebuild 拔河）。
+            # 只在有 task_id 时换（legacy hw/<sid>/work 保持原语义）；树脏
+            # 就拒绝，不静默 stash / reset。
+            # 只在两种情况下换分支：
+            # ① 有 task_id（任务级分支命名）；
+            # ② 无 task_id 但树处于 detached（合并后的稳定态）—— 老代码把
+            #    detached 当异常，返回 compute_branch_name() 这个**不存在的**
+            #    分支名，调用方拿去 merge 会一路撞 worktree_detached。
+            #    此时切回稳定的 hw/<sid>/work，恢复 legacy 契约。
+            # 无 task_id 且已检在某条真实分支上 ⇒ 原样返回（不抢在执行任务）。
+            if actual != branch and (task_id or actual is None):
+                switched = await self._retask_worktree(
+                    path,
+                    branch,
+                    base_branch=base_branch,
+                    short_id=short_id,
+                    current=actual,
+                )
+                if not switched.get("success"):
+                    return switched
+                actual = branch
             await self._materialize_shared_dir(path)
             return {
                 "success": True,
@@ -972,6 +1068,7 @@ Gemfile.lock -text
                 ),
                 "cleared_error": True,
             }
+
 
         # Stale cleanup. Two failure modes we must handle before add:
         # 1) Path exists but is not a valid worktree (partial delete) →

@@ -449,6 +449,141 @@ class LifecycleMixin:
             "preserved_branch": preserved,
         }
 
+    async def release_task_branch(
+        self,
+        workspace_path: str,
+        short_id: str,
+        branch: str | None = None,
+        *,
+        base_branch: str | None = None,
+    ) -> dict:
+        """合并后只释放**任务分支**，保留工作树（P0-2 生命周期改造）。
+
+        为什么不再用 ``delete()``：树的路径是 agent 级
+        （``worktrees/<short_id>``），分支才是任务级（``hw/<sid>/t-<id8>``）。
+        merge 后删树 = 用任务级回收清 agent 级资源 —— 下个任务必然重建，
+        重建又和 close-GC / heal 抢（TEST_DSH_93：8 棵树变 husk、14 次
+        rebuild、每 6 分钟拔河）。树跟 Agent 走，合并只回收分支。
+
+        顺序（不能颠）：树还检在该分支上时 ``git branch -d`` 必被 git 以
+        "checked out" 拒绝，旧代码会把这种拒删**误报成 unmerged**
+        （``_dispose_branch`` 的 reason 只有 unmerged）。所以先
+        ``checkout --detach <base>`` 让出分支，再删。detach 失败（树脏 /
+        锁）⇒ 不删分支，透出 ``detach_failed``，由 reconcile 下轮重试。
+
+        Returns: ``{success, released, kept_worktree, detached, branch,
+        preserved_branch, reason}``
+        """
+        path = await self._resolve_effective_worktree_path(
+            workspace_path, short_id
+        )
+        target = branch
+        kept = Path(path).exists()
+        if not target and _has_git(path):
+            target = await _current_branch(path)
+        if not target:
+            return {
+                "success": True,
+                "released": False,
+                "kept_worktree": kept,
+                "detached": False,
+                "branch": None,
+                "preserved_branch": None,
+            }
+
+        detached = False
+        if _has_git(path):
+            actual = await _current_branch(path)
+            if actual == target:
+                # P0-2 复审修正（在途任务不得被 detach）：merge 经常发生在
+                # 任务仍 running 时（auto_submit_running_task_after_merge
+                # 是常态）。此时 detach 会把 agent 后续提交变成**游离 HEAD
+                # 上的孤儿**（无 ref 指向），下一次 merge 还会以
+                # worktree_detached 直接拒（service_merge.py:538-554）。
+                # 忙 ⇒ 分支留着不动，等下一次 re-task 把树切走后，该分支
+                # 才变成「未被检出」，由 reconcile 的 merged-branch TTL 回收。
+                try:
+                    from .reconcile import _assignee_has_open_tasks
+
+                    busy = await _assignee_has_open_tasks(
+                        workspace_path, short_id
+                    )
+                except Exception as e:
+                    log.debug(
+                        "git_worktree.release_busy_probe_failed",
+                        short_id=short_id, error=str(e),
+                    )
+                    busy = True  # 证明不了空闲 ⇒ 不动（宁留分支，不造孤儿）
+
+                if busy:
+                    log.info(
+                        "git_worktree.release_skipped_assignee_busy",
+                        short_id=short_id,
+                        branch=target,
+                    )
+                    return {
+                        "success": True,
+                        "released": False,
+                        "kept_worktree": kept,
+                        "detached": False,
+                        "branch": target,
+                        "preserved_branch": {
+                            "branch": target,
+                            "reason": "assignee_busy",
+                        },
+                    }
+
+                base = base_branch or await _resolve_base_branch(workspace_path)
+                if not base:
+                    # 诊断（复审 ②）：detach 到 HEAD 是合法兜底，但树会停在
+                    # 旧分支 tip 上；没有 base 说明仓库既无 main 也无 master，
+                    # 必须留痕，不能让「已释放」看起来像正常路径。
+                    log.warning(
+                        "git_worktree.release_base_unresolved",
+                        short_id=short_id, branch=target,
+                    )
+                ok, _ = await _git(
+                    ["checkout", "--detach", base or "HEAD"], path
+                )
+                detached = bool(ok)
+                if not ok:
+                    log.warning(
+                        "git_worktree.release_detach_failed",
+                        short_id=short_id,
+                        branch=target,
+                        path=str(path),
+                        hint="worktree dirty/locked — branch kept for retry",
+                    )
+                    return {
+                        "success": True,
+                        "released": False,
+                        "kept_worktree": kept,
+                        "detached": False,
+                        "branch": target,
+                        "preserved_branch": {
+                            "branch": target,
+                            "reason": "detach_failed",
+                        },
+                    }
+
+        preserved = await self._dispose_branch(workspace_path, target, False)
+        log.info(
+            "git_worktree.branch_released",
+            short_id=short_id,
+            branch=target,
+            preserved=preserved is not None,
+            kept_worktree=kept,
+            detached=detached,
+        )
+        return {
+            "success": True,
+            "released": preserved is None,
+            "kept_worktree": kept,
+            "detached": detached,
+            "branch": target,
+            "preserved_branch": preserved,
+        }
+
     async def _dispose_branch(self, workspace_path: str, branch: str,
                               discard: bool) -> dict | None:
         """分支处置: 默认 -d 安全删, discard=True 走 CAS 强删。

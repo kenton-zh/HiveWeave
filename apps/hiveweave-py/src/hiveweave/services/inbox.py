@@ -1457,6 +1457,203 @@ class InboxService:
             log.debug("inbox_outstanding_ask_senders_failed", error=str(e))
             return set()
 
+    async def void_open_asks_from(
+        self, from_agent_id: str, *, reason: str = ""
+    ) -> int:
+        """作废该 agent 名下**未关闭**的 ask 契约（清退时调用）。
+
+        P1-6（TEST_DSH_93）：ask 只有「有 reply_to 即关闭」这一条终态，
+        清退只改组织表 ⇒ 收件人永远关不掉（事故：铆钉 8 次回复被
+        Archived 拒绝，账挂 5 小时，只能写裁决文档）。
+
+        做法：以 system 身份向每个收件人补一条 ``reply_to=<contract>``
+        的收口消息 —— **复用读侧既有判据**（存在 reply_to 即关闭），
+        不新增状态列、不改 `get_outstanding_ask_senders` 的判定。
+        幂等键 ``ask-void-<contract>`` 防重复投递。
+
+        Returns: 本次作废的契约数（已关闭/无契约的跳过）。
+        """
+        await _ensure_schema(from_agent_id)
+        try:
+            rows = await project_db.query(
+                from_agent_id,
+                "SELECT id, to_agent_id, reply_contract_id FROM inbox "
+                "WHERE from_agent_id = ? AND expect_report = 1 "
+                "ORDER BY created_at DESC LIMIT 200",
+                [from_agent_id],
+            )
+        except Exception as e:
+            log.warning(
+                "inbox_void_asks_query_failed",
+                from_agent_id=from_agent_id, error=str(e),
+            )
+            return 0
+        if not rows:
+            return 0
+
+        contracts = [
+            _row_val(r, "reply_contract_id")
+            for r in rows
+            if _row_val(r, "reply_contract_id")
+        ]
+        # 同库聚合计价：一次查完已关闭的契约（含本函数此前写过的收口行）
+        closed: set[str] = set()
+        if contracts:
+            try:
+                placeholders = ",".join("?" * len(contracts))
+                closed_rows = await project_db.query(
+                    from_agent_id,
+                    f"SELECT DISTINCT reply_to FROM inbox "
+                    f"WHERE reply_to IN ({placeholders})",
+                    list(contracts),
+                )
+                closed = {
+                    _row_val(r, "reply_to")
+                    for r in closed_rows
+                    if _row_val(r, "reply_to")
+                }
+            except Exception as e:
+                log.warning(
+                    "inbox_void_asks_closed_query_failed",
+                    from_agent_id=from_agent_id, error=str(e),
+                )
+
+        voided = 0
+        note = f" 原因：{reason}" if reason else ""
+        for r in rows:
+            cid = _row_val(r, "reply_contract_id")
+            to_id = _row_val(r, "to_agent_id")
+            if not cid or not to_id or cid in closed:
+                continue
+            try:
+                await self.send_message(
+                    from_agent_id="system",
+                    to_agent_id=to_id,
+                    message=(
+                        "[ASK VOIDED] 提问者已离开组织，此问题不再需要回复，"
+                        "也不计入你的未收口账。[contract="
+                        f"{cid}]{note}"
+                    ),
+                    message_type="system",
+                    priority="normal",
+                    # 不 wake：作废是减法，叫醒只会产生一次无事可做的回合。
+                    wake=False,
+                    reply_to=cid,
+                    idempotency_key=f"ask-void-{cid}",
+                )
+                voided += 1
+            except Exception as e:
+                log.warning(
+                    "inbox_void_ask_failed",
+                    from_agent_id=from_agent_id,
+                    to_agent_id=to_id,
+                    contract=cid,
+                    error=str(e),
+                )
+        if voided:
+            log.info(
+                "inbox_asks_voided",
+                from_agent_id=from_agent_id,
+                voided=voided,
+                reason=reason or None,
+            )
+        return voided
+
+    async def void_inbound_asks_for(
+        self, agent_id: str, *, reason: str = ""
+    ) -> int:
+        """作废**发给该 agent** 的未关闭 ask（收件人离职方向，P1-6 镜像）。
+
+        `void_open_asks_from` 只收「他问别人」的方向；「别人问他」的 ask
+        同样没有终态 —— 他已被 Archived，回复必被拒，提问者永远等不到
+        答案、账也关不掉。这里给每个提问者补一条 ``reply_to=<contract>``
+        的 system 收口（读侧判据同源），幂等键 ``ask-void-in-<contract>``。
+
+        Returns: 本次作废的契约数。
+        """
+        await _ensure_schema(agent_id)
+        try:
+            rows = await project_db.query(
+                agent_id,
+                "SELECT id, from_agent_id, reply_contract_id FROM inbox "
+                "WHERE to_agent_id = ? AND expect_report = 1 "
+                "ORDER BY created_at DESC LIMIT 200",
+                [agent_id],
+            )
+        except Exception as e:
+            log.warning(
+                "inbox_void_inbound_query_failed",
+                agent_id=agent_id, error=str(e),
+            )
+            return 0
+        if not rows:
+            return 0
+
+        contracts = [
+            _row_val(r, "reply_contract_id")
+            for r in rows
+            if _row_val(r, "reply_contract_id")
+        ]
+        closed: set[str] = set()
+        if contracts:
+            try:
+                placeholders = ",".join("?" * len(contracts))
+                closed_rows = await project_db.query(
+                    agent_id,
+                    f"SELECT DISTINCT reply_to FROM inbox "
+                    f"WHERE reply_to IN ({placeholders})",
+                    list(contracts),
+                )
+                closed = {
+                    _row_val(r, "reply_to")
+                    for r in closed_rows
+                    if _row_val(r, "reply_to")
+                }
+            except Exception as e:
+                log.warning(
+                    "inbox_void_inbound_closed_query_failed",
+                    agent_id=agent_id, error=str(e),
+                )
+
+        voided = 0
+        note = f" 原因：{reason}" if reason else ""
+        for r in rows:
+            cid = _row_val(r, "reply_contract_id")
+            asker = _row_val(r, "from_agent_id")
+            if not cid or not asker or cid in closed:
+                continue
+            try:
+                await self.send_message(
+                    from_agent_id="system",
+                    to_agent_id=asker,
+                    message=(
+                        "[ASK VOIDED] 你提的问题因收件人离开组织而作废，"
+                        "不再需要回复，也不计入他的未收口账。[contract="
+                        f"{cid}]{note}"
+                    ),
+                    message_type="system",
+                    priority="normal",
+                    wake=False,
+                    reply_to=cid,
+                    idempotency_key=f"ask-void-in-{cid}",
+                )
+                voided += 1
+            except Exception as e:
+                log.warning(
+                    "inbox_void_inbound_failed",
+                    agent_id=agent_id,
+                    asker=asker,
+                    contract=cid,
+                    error=str(e),
+                )
+        if voided:
+            log.info(
+                "inbox_inbound_asks_voided",
+                agent_id=agent_id, voided=voided,
+                reason=reason or None,
+            )
+        return voided
+
     async def get_outstanding_ask_messages(
         self, to_agent_id: str, *, limit: int = 20
     ) -> list[dict]:

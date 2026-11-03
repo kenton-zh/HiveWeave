@@ -126,28 +126,39 @@ class AgentManager:
 
         return agent
 
-    async def stop_agent(self, agent_id: str) -> None:
-        """停止一个 agent。
+    async def stop_agent(self, agent_id: str) -> bool:
+        """停止一个 agent；返回 **在飞 turn 是否已收口**（drained 事实位）。
 
         取消所有正在运行的任务，从注册表移除。
         对齐 Elixir agent_supervisor.ex:50 stop_agent/2。
+
+        P1-8（TEST_DSH_93 复审修正）：**先 cancel 再 pop**，且返回值是
+        「cancel 完成」而不是「已从注册表消失」——
+        - 旧实现先 pop 再 await cancel ⇒ 调用方只能看到「表里没了」，
+          在飞 turn 仍可能在写文件（dismiss 后 7 分钟仍在提交的直接原因）；
+        - agent 本来就没注册 ⇒ 无在飞 turn，按「已排空」返回 True
+          （nothing to drain ≠ 没停）。cancel 抛异常 ⇒ False，调用方必须
+          把它写进回执，不能假装停干净了。
         """
-        agent = self._agents.pop(agent_id, None)
+        agent = self._agents.get(agent_id)
         if agent is None:
             log.debug("stop_agent_not_found", agent_id=agent_id)
-            return
+            return True
 
-        # 取消正在运行的任务
+        drained = True
+        # 取消正在运行的任务（**先取消，后摘表**）
         try:
             await agent.cancel(reason="stop_agent")
         except Exception as e:
+            drained = False
             log.error(
                 "stop_agent_cancel_failed",
                 agent_id=agent_id,
                 error=str(e),
             )
-
-        log.info("agent_stopped", agent_id=agent_id)
+        self._agents.pop(agent_id, None)
+        log.info("agent_stopped", agent_id=agent_id, drained=drained)
+        return drained
 
     def get_agent(self, agent_id: str) -> Agent | None:
         """获取 agent 实例。"""

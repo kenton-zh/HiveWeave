@@ -451,74 +451,56 @@ def _init_repo_with_worktree(tmp_path, short_id: str = "A023"):
 
 
 @pytest.mark.asyncio
-async def test_merge_cleanup_surfaces_husk_when_delete_leaves_dir(tmp_path):
-    """★ 穿透真实 `merge()`：只把 `delete` 换成「返回 removed=False」。
+async def test_merge_wiring_releases_branch_not_delete(tmp_path):
+    """P0-2 生命周期改造：merge 只释放任务分支，**不再删树**。
 
-    验收（状态判据）：merge 仍 success（第 0 步**只透出、不改判定**），
-    且日志里出现 `git_worktree.merge_cleanup_husk_left`。
-
-    ⚠ **不覆盖**：`delete()` ↔ helper 的接缝（payload 是手搓的）与
-    `merge_by_branch`（下一条用例专测）。
+    本用例只钉**接线**（release 被调用 / delete 不被调用）；
+    「分支真的被释放、树真的还在」由 `test_p0_2_worktree_lifecycle.py`
+    用真 git 断言（本用例把 release 整个 mock 了，改空实现也会过）。
     """
     main, wt = _init_repo_with_worktree(tmp_path)
     gwt = GitWorktreeService()
+    release = AsyncMock(return_value={
+        "success": True, "released": True, "kept_worktree": True,
+        "detached": True, "branch": "hw/A023/work", "preserved_branch": None,
+    })
 
     with (
-        patch(
-            "hiveweave.services.git_worktree.service_merge."
-            "_assignee_has_open_tasks",
-            new=AsyncMock(return_value=False),
-        ),
-        patch.object(
-            gwt, "delete", new=AsyncMock(return_value=_husk_payload(wt))
-        ),
-        structlog.testing.capture_logs() as logs,
+        patch.object(gwt, "release_task_branch", new=release),
+        patch.object(gwt, "delete", new=AsyncMock()) as delete_mock,
     ):
         result = await gwt.merge(str(main), "A023")
 
     assert result["success"] is True, result
-    hits = [
-        e for e in logs
-        if e.get("event") == "git_worktree.merge_cleanup_husk_left"
-    ]
-    assert len(hits) == 1, [e.get("event") for e in logs]
-    assert hits[0]["short_id"] == "A023"
-    assert hits[0]["path"] == str(wt)
-    assert hits[0]["removed"] is False
+    release.assert_awaited_once()
+    assert release.await_args.kwargs.get("branch") == "hw/A023/work"
+    delete_mock.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_merge_by_branch_cleanup_surfaces_husk(tmp_path):
+async def test_merge_by_branch_wiring_releases_branch_not_delete(tmp_path):
     """★ `merge_by_branch` 才是**生产主路径**（`git_worktree_merge` 工具在
     `misc_tools.py` 的 4 个分支里全走它，只有 1 个分支走 `merge()`）。
 
-    独立审计实测：首版只覆盖 `merge()` ⇒ 主路径的事件**改名/传错参/被删掉
-    都不会红**。这条补上。
+    同 P0-2：只释放分支、保留树；`delete` 不得被调用。
     """
     main, wt = _init_repo_with_worktree(tmp_path)
     gwt = GitWorktreeService()
+    release = AsyncMock(return_value={
+        "success": True, "released": True, "kept_worktree": True,
+        "detached": True, "branch": "hw/A023/work", "preserved_branch": None,
+    })
 
     with (
-        patch(
-            "hiveweave.services.git_worktree.service_merge."
-            "_assignee_has_open_tasks",
-            new=AsyncMock(return_value=False),
-        ),
-        patch.object(
-            gwt, "delete", new=AsyncMock(return_value=_husk_payload(wt))
-        ),
-        structlog.testing.capture_logs() as logs,
+        patch.object(gwt, "release_task_branch", new=release),
+        patch.object(gwt, "delete", new=AsyncMock()) as delete_mock,
     ):
         result = await gwt.merge_by_branch(str(main), "hw/A023/work", "main")
 
     assert result["success"] is True, result
-    hits = [
-        e for e in logs
-        if e.get("event") == "git_worktree.merge_by_branch_cleanup_husk_left"
-    ]
-    assert len(hits) == 1, [e.get("event") for e in logs]
-    assert hits[0]["short_id"] == "A023"
-    assert hits[0]["path"] == str(wt)
+    release.assert_awaited_once()
+    assert release.await_args.kwargs.get("branch") == "hw/A023/work"
+    delete_mock.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -670,8 +652,10 @@ def test_every_worktree_delete_callsite_surfaces_husk():
             if "_surface_husk_left" not in names:
                 missing.append(f"{rel} (in {fn.name})")
 
-    # 5 处已知调用点，全部要被枚举到（**下界**也是判据：漏扫比漏接更隐蔽）
-    assert len(seen) >= 5, seen
+    # P0-2 后只剩 2 处 delete 调用点：dismiss（org.py）与 remove 工具
+    # （misc_tools.py）—— merge/close 已改成「只释放分支、不删树」。
+    # 下界仍是判据：漏扫比漏接更隐蔽。
+    assert len(seen) >= 2, seen
     assert not missing, missing
 
 

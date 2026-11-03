@@ -29,6 +29,10 @@ from hiveweave.services.policy import COORDINATOR_WRITE_PREFIXES
 log = structlog.get_logger()
 
 # BUG-9: these tools must land in the agent's write worktree, never project root.
+# P0-2（TEST_DSH_93）：shell 三件也必须在列 —— 事故里 A720 的 4 个直推提交
+# 是 `git add -A` + `git commit` 经 pwsh 打在 MAIN 上的；只守 write_file /
+# apply_patch 等于给写隔离开了个正门旁边的侧门。
+# ⚠ 显式要 MAIN 的通道是 `bash_main` / `pwsh_main`（不在本集合），不受影响。
 _WRITE_REQUIRE_WORKTREE_TOOLS = frozenset({
     "write_file",
     "edit_file",
@@ -37,6 +41,9 @@ _WRITE_REQUIRE_WORKTREE_TOOLS = frozenset({
     "delete_file",
     "delete_directory",
     "move_file",
+    "bash",
+    "pwsh",
+    "run_command",
 })
 
 
@@ -222,6 +229,16 @@ async def _refuse_project_root_write(
     routed to MAIN (no personal tree). They must be allowed to write
     throwaway verify scripts on project root — the refuse gate only applies
     when the agent still *needs* a write worktree for code tasks.
+
+    P0-2（TEST_DSH_93，2026-11-03）：旧判据只看「有没有在途写任务」——
+    任务一进 submitted/approved，`_assignee_needs_write_worktree` 就转
+    False ⇒ 树坏掉的执行者被放行写 MAIN（事故：A720 直推 4 个提交）。
+    判据改为**绑定优先**：
+      - `agents.workspace_path` 非空（哪怕指向已删/已成 husk 的树）⇒
+        平台认为它该在自己的树里工作；此刻 workspace 解析成项目根就是
+        「树不可用」⇒ fail-closed，不看任务状态；
+      - 无绑定 + 无在途写任务 ⇒ 才是 TEST6 的 VERIFY-only/idle 豁免；
+      - 判据抛异常 ⇒ 拒绝（证明不了是 VERIFY-only，就不放行）。
     """
     from pathlib import Path
 
@@ -236,7 +253,15 @@ async def _refuse_project_root_write(
         if ctx is not None and ctx.org is not None:
             agent = await ctx.org.get_agent(agent_id)
         if not agent:
-            return None
+            # P0-2 复审修正：读不到组织表 = 证明不了「他不需要写树」。
+            # 旧实现 return None（放行）—— 平台读不到状态就开门，正是
+            # A720 那类事故的同一侧。
+            return (
+                f"Refusing {tool_name} on project root: cannot resolve agent "
+                f"{agent_id!r} or its write-worktree state. Fail-closed — "
+                "do not write to main; retry after the platform can verify "
+                "your workspace binding."
+            )
         if not agent_gets_write_worktree(agent):
             return None  # CEO/HR stay on project root by design
 
@@ -246,35 +271,72 @@ async def _refuse_project_root_write(
             return None
 
         short = (agent.get("short_id") or "?").strip()
-        # VERIFY-only / no in-flight write tasks → main writes allowed
+        bound = str(agent.get("workspace_path") or "").strip()
+
+        def _refuse(reason: str) -> str:
+            return (
+                f"Refusing {tool_name} on project root for write-worktree "
+                f"agent {short}: {reason}. Your workspace must be "
+                f".hiveweave/worktrees/{short}/ — do NOT write to main. "
+                "If your tree is being rebuilt, retry after heal; if the "
+                "binding is gone, report it to your coordinator. "
+                "Read-only diagnostics on MAIN: use bash_main / pwsh_main "
+                "(the explicit MAIN channel) — they are not affected."
+            )
+
+        if bound:
+            # 有绑定却在项目根：树不可用（husk / 已删 / 指针失效）。
+            # 不看任务状态 —— 事故正是「任务已 submitted ⇒ 判无需树」放行的。
+            try:
+                bound_is_root = Path(bound).resolve() == root
+            except OSError:
+                bound_is_root = False
+            if bound_is_root:
+                return _refuse(
+                    f"binding points at the project root itself ({bound!r}) "
+                    "instead of a worktree — this is a binding bug, not a "
+                    "tree to heal; report it to your coordinator"
+                )
+            return _refuse(
+                f"worktree binding {bound!r} exists but resolved workspace "
+                "is the project root (tree missing, husk, or pointer broken)"
+            )
+
+        # 无绑定：只有「确实不需要写树」才豁免（TEST6 契约）
         project_id = (agent.get("project_id") or "").strip()
         if not project_id and ctx is not None:
             project_id = str(getattr(ctx, "project_id", "") or "")
-        if short and project_id:
-            try:
-                from hiveweave.db import meta as meta_db
+        if not (short and project_id):
+            return _refuse("cannot resolve agent/project to prove verify-only")
+        try:
+            from hiveweave.db import meta as meta_db
 
-                proj_ws = await meta_db.get_project_workspace(project_id) or ""
-                if proj_ws and not await _assignee_needs_write_worktree(
-                    proj_ws, short
-                ):
-                    return None
-            except Exception as e:
-                log.debug(
-                    "refuse_root_write_verify_check_failed",
-                    error=str(e),
-                )
+            proj_ws = await meta_db.get_project_workspace(project_id) or ""
+            if proj_ws and not await _assignee_needs_write_worktree(
+                proj_ws, short
+            ):
+                return None
+        except Exception as e:
+            # P0-2：证明不了「不需要写树」就必须拒绝 —— 旧的 fail-open
+            # 把异常当成豁免，正是隔离崩坏的另一半。
+            log.debug(
+                "refuse_root_write_verify_check_failed",
+                error=str(e),
+            )
+            return _refuse("cannot verify that no write worktree is needed")
 
-        return (
-            f"Refusing {tool_name} on project root for write-worktree agent "
-            f"{short}. Your workspace must be "
-            f".hiveweave/worktrees/{short}/ — worktree missing or unbound. "
-            "Wait for worktree heal / re-hire, or ask coordinator to ensure "
-            "your worktree before writing. Do NOT write to main."
-        )
+        return _refuse("agent has in-flight write tasks but no bound worktree")
     except Exception as e:
-        log.debug("refuse_project_root_write_check_failed", error=str(e))
-        return None
+        log.warning(
+            "refuse_project_root_write_check_failed",
+            agent_id=agent_id, tool=tool_name, error=str(e),
+        )
+        # 外层同样 fail-closed：判据自身失败不能当成豁免（旧实现 return None）
+        return (
+            f"Refusing {tool_name} on project root: write-guard check failed "
+            f"({type(e).__name__}). Fail-closed — workspace state is unknown; "
+            "do not write to main."
+        )
 
 
 def format_invalid_args_detail(violations: list[dict[str, Any]] | None) -> str:

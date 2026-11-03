@@ -112,14 +112,11 @@ class CloseMixin:
                 task_id=task_id,
                 error=str(e),
             )
-        try:
-            await self._gc_assignee_worktree_if_idle(project_id, task)
-        except Exception as e:
-            log.warning(
-                "worktree_gc_on_close_failed",
-                task_id=task_id,
-                error=str(e),
-            )
+        # P0-2（TEST_DSH_93，2026-11-03 生命周期改造）：任务关闭**不再回收
+        # 工作树**。树是 agent 级资源（worktrees/<short_id>），下个任务还要用；
+        # 「关一个任务删一次树」正是 husk / rebuild 拔河的来源（TEST6 当年加
+        # 这段是为了 8/8 收工后的磁盘卫生，不是生命周期语义）。
+        # 树的回收点只剩 dismiss（agent 级）与 husk 清理。
         # TEST6 evening P1-1: closed ⇒ no pending obligations (fail-open)
         try:
             from hiveweave.services.obligation import ObligationLedger
@@ -175,80 +172,6 @@ class CloseMixin:
                 task_id=task_id,
                 error=str(e),
             )
-
-    async def _gc_assignee_worktree_if_idle(
-        self, project_id: str, task: dict | None
-    ) -> None:
-        """TEST6 P2: after close, reclaim the assignee's write worktree when
-        they have no in-flight tasks left.
-
-        Merge-time cleanup skips teardown while the assignee has open tasks
-        — but nothing re-triggered it afterwards, so TEST6 ended with 5
-        worktrees + branches still checked out after 8/8 tasks closed.
-        Safety is inherited from ``delete()``: the branch is disposed with
-        ``git branch -d`` and unmerged branches are preserved + reported
-        (never force-deleted), so evidence-only branches survive.
-        """
-        if not task:
-            return
-        assignee_id = task.get("assignee_id")
-        if not assignee_id:
-            return
-        from hiveweave.db import meta as meta_db
-
-        ws = await meta_db.get_project_workspace(project_id)
-        if not ws:
-            return
-        rows = await _query(
-            project_id,
-            "SELECT id, short_id, status, role, permission_type "
-            "FROM agents WHERE id = ?",
-            [str(assignee_id)],
-        )
-        if not rows:
-            return
-        agent = dict(rows[0])
-        if (agent.get("status") or "").lower() != "active":
-            return  # dismiss path already owns teardown
-        from hiveweave.services.git_worktree.ensure import (
-            agent_gets_write_worktree,
-        )
-
-        if not agent_gets_write_worktree(agent):
-            return
-        short_id = (agent.get("short_id") or "").strip()
-        if not short_id:
-            return
-        from hiveweave.services.git_worktree.reconcile import (
-            _assignee_has_open_tasks,
-        )
-
-        if await _assignee_has_open_tasks(ws, short_id):
-            return
-        from hiveweave.services.git_worktree import GitWorktreeService
-
-        res = await GitWorktreeService().delete(ws, short_id)
-        log.info(
-            "worktree_gc_on_close",
-            task_id=task.get("id"),
-            short_id=short_id,
-            branch=res.get("branch"),
-            preserved_branch=res.get("preserved_branch"),
-            removed=res.get("removed"),
-        )
-        # 0-2：这条是 merge 侧「assignee 还有 open 任务 ⇒ 跳过清理」之后**唯一
-        # 的补删路径** ⇒ #21 的现场形态（合并成功 + worktree 回收 + husk 残留）
-        # 完全可以由它产生，而此前它与 merge 侧一样只读 preserved_branch。
-        from hiveweave.services.git_worktree.service_lifecycle import (
-            _surface_husk_left,
-        )
-
-        _surface_husk_left(
-            res,
-            short_id=short_id,
-            branch=str(res.get("branch") or ""),
-            event="worktree_gc_on_close_husk_left",
-        )
 
     def _task_skips_merge_gate(self, task: dict) -> bool:
         """docs/explore / explicit no-code / already verifying after merge."""
