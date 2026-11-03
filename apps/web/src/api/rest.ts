@@ -968,8 +968,12 @@ export async function getUserPings(opts?: { projectId?: string; unreadOnly?: boo
   return data?.pings ?? [];
 }
 
-export async function markPingRead(id: string) {
-  return fetchJSON(`${BASE}/user-pings/${id}/read`, { method: "POST" });
+// projectId 是定位 per-project DB 的锚点 —— 不传会被后端 422 拒（见
+// communications.py::mark_ping_read；此前 FE 从不传 ⇒ 标记已读从未可用）。
+// 无既有调用方 ⇒ 直接设为必选参钉死契约。
+export async function markPingRead(id: string, projectId: string) {
+  const qs = `?projectId=${encodeURIComponent(projectId)}`;
+  return fetchJSON(`${BASE}/user-pings/${id}/read${qs}`, { method: "POST" });
 }
 
 // ---------------------------------------------------------------------------

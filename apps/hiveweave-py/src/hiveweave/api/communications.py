@@ -113,13 +113,39 @@ async def create_communication(body: CommunicationCreate) -> dict:
 # `_ensure_user_pings_table` 已删除。
 
 
+def _ping_row_to_dto(row) -> dict:
+    """user_pings 裸行 → FE 契约 DTO（camelCase）。
+
+    FE 契约 = ``apps/web/src/api/rest.ts::UserPing``（camelCase 声明）；
+    此前接口直接回 snake_case 裸行 ⇒ model.ts 读不到 content/timestamp/
+    agentId，ping 行在待办面板渲染成兜底文案（批 4 审计 P2-1，P1-12
+    question ping 同病）。映射在此单点收口，裸列不再外泄。
+    ``type`` 由关联键判别（question / approval / ping）；``status`` 透传
+    （接口未声明，多余键运行时无害，供面板后续区分 pending/answered）。
+    """
+    r = dict(row)
+    return {
+        "id": r.get("id"),
+        "agentId": r.get("from_agent_id"),
+        "content": r.get("message"),
+        "timestamp": r.get("created_at"),
+        "read": bool(r.get("is_read")),
+        "type": (
+            "question" if r.get("question_id")
+            else "approval" if r.get("approval_request_id")
+            else "ping"
+        ),
+        "status": r.get("status"),
+    }
+
+
 @router.get("/api/user-pings")
 async def list_user_pings(
     projectId: str | None = Query(default=None),
     agentId: str | None = Query(default=None),
     unreadOnly: bool = Query(default=False),
 ) -> dict:
-    """列出用户 ping 通知。"""
+    """列出用户 ping 通知（camelCase DTO，FE UserPing 契约）。"""
     if not projectId and not agentId:
         return {"pings": []}
     try:
@@ -146,31 +172,60 @@ async def list_user_pings(
                 sql += " AND is_read = 0"
             sql += " ORDER BY created_at DESC LIMIT 100"
             rows = await project_db.query(agentId, sql, params)
-        return {"pings": [dict(r) for r in rows]}
+        return {"pings": [_ping_row_to_dto(r) for r in rows]}
     except Exception as e:
         log.warning("list_user_pings_failed", error=str(e))
         return {"pings": []}
 
 
 @router.post("/api/user-pings/{ping_id}/read")
-async def mark_ping_read(ping_id: str, agentId: str | None = Query(default=None)) -> dict:
-    """标记用户 ping 已读。"""
-    # 需要 agentId 来定位 per-project DB
-    key = agentId
-    if not key:
-        # 尝试所有缓存？不实际。要求传 agentId。
-        raise HTTPException(
-            status_code=422, detail="agentId query param required to locate project DB"
-        )
+async def mark_ping_read(
+    ping_id: str,
+    agentId: str | None = Query(default=None),
+    projectId: str | None = Query(default=None),
+) -> dict:
+    """标记用户 ping 已读。
+
+    定位 per-project DB 的锚点二选一：``agentId``（旧路径）或 ``projectId``
+    （FE 侧拿得到的就是 projectId —— 此前 FE ``markPingRead(id)`` 两种都
+    不传 ⇒ 恒 422，标记已读从未可用）。
+    """
     try:
         # 批24 修复5：read_at 走 COALESCE 回填语义 —— 首读时刻为准，重复
         # mark-read / 作答侧已回填过的值不被覆盖（幂等）。
-        await project_db.execute(
-            key,
-            "UPDATE user_pings SET is_read = 1, "
-            "read_at = COALESCE(read_at, ?) WHERE id = ?",
-            [int(time.time() * 1000), ping_id],
-        )
+        if agentId:
+            await project_db.execute(
+                agentId,
+                "UPDATE user_pings SET is_read = 1, "
+                "read_at = COALESCE(read_at, ?) WHERE id = ?",
+                [int(time.time() * 1000), ping_id],
+            )
+        elif projectId:
+            # 审计 P1-1：projectId 分支也必须走正典写 helper（per-workspace
+            # 写锁 + rollback/re-raise）—— 裸 execute/commit 会与锁内事务
+            # 互相击穿（db/project.py 共享连接纪律）。workspace 缺失 ⇒
+            # ProjectDbError ⇒ 404。
+            from hiveweave.db.project import ProjectDbError
+
+            try:
+                await project_db.execute_by_project(
+                    projectId,
+                    "UPDATE user_pings SET is_read = 1, "
+                    "read_at = COALESCE(read_at, ?) WHERE id = ?",
+                    [int(time.time() * 1000), ping_id],
+                )
+            except ProjectDbError:
+                raise HTTPException(
+                    status_code=404, detail=f"project {projectId} not found"
+                )
+        else:
+            raise HTTPException(
+                status_code=422,
+                detail="agentId or projectId query param required "
+                "to locate project DB",
+            )
+    except HTTPException:
+        raise
     except Exception as e:
         log.error("mark_ping_read_failed", error=str(e))
         raise HTTPException(status_code=500, detail="Failed to mark ping read")
