@@ -25,6 +25,8 @@ from .constants import (
     SAFETY_BUFFER_TOKENS,
     SUMMARY_MIN_BUDGET_S,
     WORKING_SET_CHECKPOINT_MARKER,
+    WORKING_SET_MIN_HEAD_FLOOR,
+    WORKING_SET_MIN_HEAD_RATIO,
     WORKING_SET_PRESSURE_RATIO,
     WORKING_SET_RETAIN_RATIO,
 )
@@ -468,6 +470,12 @@ class ContextMixin:
         )
         return trimmed
 
+    @staticmethod
+    def _working_set_min_head(retain_at: int) -> int:
+        """头太小就没必要摘要 —— 摘要本身也会占 token（P0-4）。"""
+        return max(WORKING_SET_MIN_HEAD_FLOOR,
+                   int(retain_at * WORKING_SET_MIN_HEAD_RATIO))
+
     def _working_set_budgets(self, provider: ProviderConfig) -> tuple[int, int, int]:
         """Return ``(usable, pressure_at, retain_at)`` for in-loop DSH pressure."""
         usable, _trim_at = self._input_trim_at(provider)
@@ -732,6 +740,27 @@ class ContextMixin:
             return self._drop_orphan_tool_artifacts(compacted)
 
         split = self._split_working_set_tail(compacted, retain_at)
+        # ⭐ P0-4（TEST_DSH_94 轮）：先判「有没有头可留」，再决定要不要花钱。
+        # 实测 198 次摘要里 103 次的头 < 100 token（最小 36）；而尾段按设计
+        # 必然 ≥ retain_at ⇒ 摘要必被硬裁丢弃。这里直接短路，省掉整次请求。
+        head_tokens = tail_tokens = 0
+        if split is not None:
+            _p, _head, _tail = split
+            head_tokens = estimate_tokens_for_messages(_head)
+            tail_tokens = estimate_tokens_for_messages(_tail)
+            _min_head = self._working_set_min_head(retain_at)
+            # ⚠ 判据是 **pressure_at**，不是 retain_at：`_split_working_set_tail`
+            # 按设计把尾段累加到 ≥ retain_at，用 retain_at 当阈值等于永久跳过摘要
+            # （自证死判据）。只有「尾段自己就已越过压力线」才真的没头可留。
+            if tail_tokens >= pressure_at or head_tokens < _min_head:
+                log.info(
+                    "working_set_summary_skipped",
+                    head_tokens=head_tokens, tail_tokens=tail_tokens,
+                    retain_at=retain_at, min_head=_min_head,
+                    reason=("tail_fills_budget" if tail_tokens >= pressure_at
+                            else "head_too_small"),
+                )
+                split = None
         summary_text: str | None = None
         if split is not None:
             prefix, compactable, tail = split
@@ -768,9 +797,22 @@ class ContextMixin:
                     compactable=len(compactable),
                     tail=len(tail),
                 )
-                if after < retain_at:
+                # P0-4：采用判据是「比压缩前更小」，不是「低于保留线」。
+                # 后者在 split 非 None 时恒假（tail ≥ retain_at）⇒ 摘要永远被丢。
+                if after < compacted_total:
                     self._mark_context_rewrite()
+                    # 审计 2026-11-05：本判据只保证「比压缩前小」，而 tail 可能
+                    # 接近压力线 ⇒ after 仍 > retain_at，下一轮立刻再压一次。
+                    # 这里补一次滞回（裁到 retain_at），避免「压一点→再压」抖动。
+                    if after > retain_at:
+                        return self._hard_trim_tail(rebuilt, retain_at)
                     return rebuilt
+                log.info(
+                    "working_set_summary_discarded",
+                    before=compacted_total, after=after,
+                    head_tokens=head_tokens, tail_tokens=tail_tokens,
+                    reason="not_smaller_than_before",
+                )
                 compacted = rebuilt
 
         trimmed = self._hard_trim_tail(compacted, retain_at)

@@ -39,6 +39,9 @@ PRUNE_MINIMUM_TOKENS = 10_000
 # 改一处就漏一处（本仓最高频复发形态：同一算法两次实现，本轮是第 5 次）。
 # 取证/消费方请引用本常量（或 `context_marker` 的枚举），不要复制字面量、
 # 更不要按「长度 33」这类形态判据去认它。
+PRUNE_REASONING_PLACEHOLDER = "[Old reasoning content cleared]"
+"""P0-3：历史 reasoning 被裁后的占位符（与 tool 占位符分开，便于机检）。"""
+
 PRUNE_PLACEHOLDER = "[Old tool result content cleared]"
 TOOL_OUTPUT_MAX_CHARS = 2_000
 
@@ -121,6 +124,13 @@ def estimate_tokens_for_messages(messages: list) -> int:
                     else:
                         total += 256
             content = "".join(text_bits)
+        # P0-3（TEST_DSH_94）：`reasoning_content` / `thinking` 此前**完全不计**，
+        # 于是它对 0.8 压力线、0.95 裁剪线、40K 保护窗全部不可见 ⇒ 无限增长。
+        # 实测 DSH_94 里 reasoning 占上下文 51.0%（字符）/ 49.1%（token）。
+        for _rk in ("reasoning_content", "thinking"):
+            _rv = msg.get(_rk)
+            if isinstance(_rv, str) and _rv:
+                total += estimate_tokens(_rv)
         total += estimate_tokens(content)
         tool_calls = msg.get("tool_calls") or []
         for tc in tool_calls:
@@ -319,6 +329,9 @@ class PrunePlan:
     protected_tokens: int
     turns: int
     candidate_count: int
+    # P0-3：逐条候选的 (下标, 种类, token)。`indices` 保留为「tool 类下标」，
+    # 既有 6 个测试断言它的语义，**不得改**。
+    entries: tuple[tuple[int, str], ...] = ()
 
 
 def select_prune_indices(
@@ -329,6 +342,7 @@ def select_prune_indices(
     placeholder: str = PRUNE_PLACEHOLDER,
     stop_predicate: Callable[[dict], bool] | None = None,
     min_messages: int = 6,
+    include_reasoning: bool = False,
 ) -> PrunePlan:
     """逆序选出可裁剪的 tool 结果下标（**降序**：越靠后越新）。
 
@@ -358,6 +372,7 @@ def select_prune_indices(
         return PrunePlan((), 0, 0, 0, 0)
 
     indices: list[int] = []
+    kinds: list[tuple[int, str]] = []
     protected = 0
     turns = 0
     prune_tokens = 0
@@ -375,6 +390,27 @@ def select_prune_indices(
             break
 
         if "tool_call_id" not in msg:
+            # P0-3：历史 assistant 的思维链也是体积，默认关（保护既有调用方）。
+            if include_reasoning and role == "assistant":
+                # ⚠ 只裁 `reasoning_content`（OpenAI/DeepSeek 形态）。
+                # `thinking` 是 Anthropic 的**签名块**，删掉会让下一请求 400 ——
+                # 那属于「provider 契约」，不是「体积」，本项不碰。
+                _rtext = msg.get("reasoning_content") or ""
+                # 已被裁过 ⇒ 停止（与 tool 分支同构）：否则每次 prune 都会把
+                # 几 token 的占位符再选一遍，制造无收益的中段改写与标记噪声。
+                if _rtext == PRUNE_REASONING_PLACEHOLDER:
+                    break
+                if isinstance(_rtext, str) and _rtext:
+                    _rt = estimate_tokens(_rtext)
+                    new_protected = protected + _rt
+                    if new_protected <= protect_tokens:
+                        protected = new_protected
+                    else:
+                        indices.append(i)
+                        kinds.append((i, "reasoning"))
+                        prune_tokens += _rt
+                        if prune_tokens >= minimum_tokens:
+                            break
             continue
 
         # 已被裁剪过 → 停止（更早的也已裁剪）
@@ -387,6 +423,7 @@ def select_prune_indices(
             protected = new_protected
         else:
             indices.append(i)
+            kinds.append((i, "tool"))
             prune_tokens += tokens
             # ⭐ P1-1：**够用就停** —— 只取最靠后（最新）的候选集，不再一路取到最旧。
             # 首个被改写的下标越靠后，缓存前缀的有效部分越长（本条的判据）。
@@ -394,11 +431,15 @@ def select_prune_indices(
                 break
 
     if not indices:
-        return PrunePlan((), 0, protected, turns, 0)
+        return PrunePlan((), 0, protected, turns, 0, ())
 
     # ⚠ `prune_tokens` 已在循环里累计（P1-1 的「够用就停」依赖它）；
     # 这里**不得**再求和 —— 那会把循环外新加的消息算进来，与停止判据不同源。
     if prune_tokens < minimum_tokens:
         # 候选非空但收益不足 —— `candidate_count` 让调用方与「无候选」分开
-        return PrunePlan((), prune_tokens, protected, turns, len(indices))
-    return PrunePlan(tuple(indices), prune_tokens, protected, turns, len(indices))
+        return PrunePlan((), prune_tokens, protected, turns, len(indices),
+                         tuple(kinds))
+    # `indices` 只保留 tool 类下标（既有语义）；entries 才带种类。
+    _tool_idx = tuple(i for i, k in kinds if k == "tool")
+    return PrunePlan(_tool_idx, prune_tokens, protected, turns,
+                     len(indices), tuple(kinds))

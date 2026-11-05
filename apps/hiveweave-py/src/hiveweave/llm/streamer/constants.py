@@ -135,6 +135,16 @@ CONTEXT_TRIM_RETAIN_RATIO = 0.85
 WORKING_SET_PRESSURE_RATIO = 0.8
 """循环内工作集压力线：input ≥ usable × 此值才改写前缀（prune / 摘要）。"""
 
+WORKING_SET_MIN_HEAD_RATIO = 0.125
+"""可摘要头的最小体积（相对 `retain_at`）：`max(2_048, retain_at × 本值)`。
+
+P0-4（TEST_DSH_94）：实测 103 次摘要的输入中位数只有 36 token —— 头太小，
+摘要出来必然比头本身长，付了钱还把上下文变大。低于此线直接不摘要。
+"""
+
+WORKING_SET_MIN_HEAD_FLOOR = 2_048
+"""最小头阈值下限（token）。"""
+
 WORKING_SET_RETAIN_RATIO = 0.16
 """压力压缩后从尾按 token 保留的原文比例（滞回，避免每步都压）。"""
 

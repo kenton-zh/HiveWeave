@@ -12,6 +12,7 @@
 import asyncio
 import functools
 import json
+import os
 import time
 import uuid
 
@@ -27,6 +28,7 @@ from hiveweave.conversation.compaction import (
 from hiveweave.conversation.token_utils import (
     PRUNE_MINIMUM_TOKENS,
     PRUNE_PLACEHOLDER,
+    PRUNE_REASONING_PLACEHOLDER,
     PRUNE_PROTECT_TOKENS,
     TAIL_TURNS,
     estimate_tokens_for_messages,
@@ -407,10 +409,22 @@ class ConversationStore:
 
             meta: dict = {"source": "system", "context_marker": kind}
             if kind == CONTEXT_MARKER_KIND_COMPACTION:
-                content = (
-                    "上下文已压缩 — 此前的对话已被摘要替换，"
-                    "模型不再逐字记得分界线以上的内容。"
-                )
+                # P1-9（TEST_DSH_94）：文案必须与**实际发生的事**一致。
+                # 实测 16/22 条标记声称「已被摘要替换」，而摘要根本没生成
+                # （`has_summary=false`）—— 那是**硬裁剪**，内容已丢失且无摘要
+                # 可回溯。分不清这两种，agent 会以为上下文只是被摘要压缩了。
+                if has_summary is False:
+                    content = (
+                        "上下文已硬裁剪（摘要生成失败）— 分界线以上的内容已丢失，"
+                        "未保留任何摘要。如需细节，请回看文件或向相关方确认，"
+                        "不要凭记忆复述分界线以上的内容。"
+                    )
+                    meta["hard_prune"] = True
+                else:
+                    content = (
+                        "上下文已压缩 — 此前的对话已被摘要替换，"
+                        "模型不再逐字记得分界线以上的内容。"
+                    )
                 if kept is not None:
                     meta["kept"] = kept
                 if has_summary is not None:
@@ -762,6 +776,9 @@ class ConversationStore:
                 m.get("role") == "system"
                 and SUMMARY_MARKER in (m.get("content") or "")
             ),
+            # P0-3：历史 reasoning 一并选址。开关默认开；置 0 只停新裁、
+            # **不回填**（已裁内容不可恢复，回滚边界 = 代码 revert + 快照）。
+            include_reasoning=(os.environ.get("HIVEWEAVE_REASONING_PRUNE", "1") != "0"),
         )
         turns = plan.turns
         protected = plan.protected_tokens
@@ -775,7 +792,12 @@ class ConversationStore:
             )
             return
         prune_tokens = plan.prune_tokens
-        if not plan.indices:
+        # ⭐ P0-3：门**不能看 `plan.indices`** —— 它按语义只含 tool 类，
+        # 「reasoning-only」计划恒为空 ⇒ 最该生效的会话（reasoning 占一半、
+        # tool 输出早已是占位符）一次都不会跑（审计实证）。
+        # 也不能只看 entries：`token_utils` 的「收益不足」分支同样会填
+        # entries ⇒ 必须同时守住 `prune_tokens >= minimum`。
+        if prune_tokens < PRUNE_MINIMUM_TOKENS:
             logger.debug(
                 "prune_insufficient",
                 agent_id=agent_id,
@@ -784,7 +806,11 @@ class ConversationStore:
                 candidates=plan.candidate_count,
             )
             return  # 收益不足，不执行
-        to_prune_indices = plan.indices
+        to_prune_indices = tuple(
+            sorted({i for i, _k in plan.entries}, reverse=True)
+        )
+        if not to_prune_indices:
+            return
 
         # P1-7①（TEST_DSH_70 批3）：**修剪显式记账** —— 原地改写中段
         # （条数不变、内容变 ⇒ 前缀缓存从首个被改写下标起整段作废），这条
@@ -798,9 +824,16 @@ class ConversationStore:
             messages[:first_pruned_index]
         )
 
-        # 永久替换 cache 中的内容（in-place 修改）
+        # 永久替换 cache 中的内容（in-place 修改）。
+        # P0-3：按 entries 的种类分别处理 —— tool 换 content 占位符，
+        # reasoning 换 **reasoning_content** 占位符（不动 content）。
+        _kinds = dict(plan.entries)
         for i in to_prune_indices:
-            messages[i] = {**messages[i], "content": PRUNE_PLACEHOLDER}
+            if _kinds.get(i) == "reasoning":
+                messages[i] = {**messages[i],
+                               "reasoning_content": PRUNE_REASONING_PLACEHOLDER}
+            else:
+                messages[i] = {**messages[i], "content": PRUNE_PLACEHOLDER}
 
         # 持久化到 DB — 通过写队列串行化，读取执行时的最新 cache
         await self._enqueue_write(key, self._persist_pruned, agent_id, key)
