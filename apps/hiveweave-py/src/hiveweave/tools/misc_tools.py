@@ -353,54 +353,70 @@ async def _resolve_short_id_merge(
     # 给成功态（r4：两个 Agent 各踩一次 "No worktree branch found" 才弄清
     # 不是冲突）。
     _candidate = f"hw/{short_id}"
-    _is_ancestor, _anc = await _git(
-        ["merge-base", "--is-ancestor", _candidate, target_branch],
-        workspace_path,
+    # ⭐ P0-1（2026-11-05）：零匹配不再靠「历史 merge 文案」定生死 —— 先问
+    # `resolve_merge_witness`（唯一判定源），它看**该 agent 活树的 HEAD**。
+    #
+    # 旧行为：grep 到一条 `Merge branch 'hw/A729/...'` 就回 already_merged，
+    # 全程不看活树 ⇒ 分支释放后 agent 又提交了新东西（detached HEAD 上），
+    # 平台仍报「已合并」，那些提交静默留在游离 HEAD 上（DSH_94 S4 实测）。
+    from hiveweave.services.git_worktree.merge_support import (
+        VERDICT_ALREADY_MERGED,
+        VERDICT_BRANCH_GONE_UNMERGED_HEAD,
+        VERDICT_NO_TREE_WEAK_MERGE,
+        VERDICT_WORKTREE_HUSK,
+        resolve_merge_witness,
     )
-    if _is_ancestor:
-        # ref 还在且已是 target 祖先 ⇒ 真·已合并（rc=0 无输出的语义就在这里）。
-        _already = True
-    else:
-        # ref 已删：退而按 merge commit 历史判定（P2 边界审计：
-        # --fixed-strings 字面匹配，防分支名含正则元字符误判）。
-        #
-        # ⚠ F1（2026-09-24 审计）：`git log --grep` 在**没有任何匹配**时仍
-        # rc=0 且输出为空；`_git` 以 returncode==0 判成功 ⇒ **绝不能单独用
-        # rc 判「已合并」**。否则任意不存在的分支（`Z999-b` / `Z999`）都会
-        # 假成功 `already_merged` —— 恰好违反「真不存在的分支仍拒」判据。
-        # 判据 = 输出里确实解析出**一条 merge commit 行**（`<sha> <subject>`）。
-        #
-        # ⚠ A（2026-09-24 审计）：拼 `_candidate = hw/<sid>` 去 grep 是**死路**
-        # —— 平台分支恒为 `hw/<sid>/<name>`（`compute_branch_name`：`work` 或
-        # `t-<8hex>`，见 naming.py），**从不**产生两段的 `hw/<sid>`；真实 merge
-        # subject 是 `Merge branch 'hw/A500/work'`，其字面**不含**子串
-        # `Merge branch 'hw/A500'`（`A500` 之后是 `/` 不是 `'`）。于是「短号
-        # 重入」黑盒失败，而「全名重入」成功 —— 同一 merge 事件两个相反结论。
-        # 修法：两条固定串 `--grep`（git 默认 **OR**），覆盖两种真实尾段：
-        #   - `Merge branch 'hw/<sid>'`    —— 一级分支（兼容存量手写 subject）
-        #   - `Merge branch 'hw/<sid>/`    —— 真实形态 `work`/`t-<8hex>`
-        #
-        # ⚠ 注意第二条**不带**收尾单引号：真实 subject 在 `/` 之后还有
-        # `work'`，若写成 `…/<sid>/'`（多一个 `'`）则字面不匹配 —— 正是这个
-        # off-by-one 让「短号重入」继续走死路。模式必须止于 `/`。
-        ok_log, log_out = await _git(
-            ["log", "-1", "--oneline", "--merges", "--fixed-strings",
-             f"--grep=Merge branch '{_candidate}'",
-             f"--grep=Merge branch '{_candidate}/"],
-            workspace_path,
-        )
-        _already = bool(
-            ok_log and re.match(r"^[0-9a-f]{7,}\s", (log_out or "").strip())
-        )
-    if _already:
-        # TEST_DSH_62 P5/L8：outcome token + 与服务层 merge_by_branch 幂等
-        # 重入回执（service_merge.py）收敛为同一句文案，两处「已合并」变体
-        # 只留这一份。
+
+    w = await resolve_merge_witness(
+        workspace_path,
+        branch=_candidate,
+        short_id=short_id,
+        target_branch=target_branch,
+    )
+    # 无活树时只剩历史文案（弱证据）—— 与改前行为一致：仍回 already_merged，
+    # 但标 verified=false，提示那只是「文案上曾合并过」。
+    if w["verdict"] in (VERDICT_ALREADY_MERGED, VERDICT_NO_TREE_WEAK_MERGE):
+        # 与 service_merge 的幂等重入回执同一句文案（两处变体只留这一份）。
+        _verified = "" if w.get("verified") else " (verified=false: no live tree)"
         return [], ToolResult.ok(
             f"outcome=already_merged: Branch {_candidate} was already merged "
             f"into {target_branch} by a prior merge — idempotent success. "
             "Nothing to do; the worktree branch was cleaned up. Do not call "
-            "git_worktree_merge again for this branch."
+            f"git_worktree_merge again for this branch.{_verified}",
+            # 结构化事实位：调用方据此决定「要不要结算义务」——
+            # 用文案子串判 verified 正是本仓反复踩的坑。
+            verified=bool(w.get("verified")),
+            weak=bool(w.get("weak")),
+        )
+    if w["verdict"] == VERDICT_BRANCH_GONE_UNMERGED_HEAD:
+        # 分支没了、活树 HEAD 上却有**未合入的提交** ⇒ 明确失败 + 交还 sha。
+        # 不再自动合并：`merge_by_commit` 不在本批（假成功丢工作 / 假失败
+        # 多一步），模型拿到 sha 后可据实决定是否自己建分支再合。
+        return [], ToolResult.err(
+            f"outcome=branch_gone_unmerged_head: Branch {_candidate} no longer "
+            f"exists, but the agent worktree HEAD {w['head_sha'][:12]} still "
+            f"has commits that are NOT ancestors of {target_branch}. Refusing "
+            "to report already_merged — that would leave the work stranded on "
+            "a detached HEAD.\n\n"
+            f"head_sha={w['head_sha']}\n"
+            f"tree={w['tree_path']}\n\n"
+            "Next step: create a branch at that commit "
+            f"(git branch hw/{short_id}/recovered {w['head_sha'][:12]}) and "
+            "merge that branch, or ask the coordinator to re-dispatch.",
+            outcome="branch_gone_unmerged_head",
+            head_sha=w["head_sha"],
+            tree_path=w["tree_path"],
+            verified=False,
+        )
+    if w["verdict"] == VERDICT_WORKTREE_HUSK:
+        return [], ToolResult.err(
+            f"outcome=worktree_husk: Worktree for {short_id} exists at "
+            f"{w['tree_path']} but its HEAD cannot be resolved (husk). "
+            "Do not report already_merged — the tree state is unknown. "
+            "Use git_worktree_status to inspect, then git_worktree_checkpoint "
+            "before retrying.",
+            outcome="worktree_husk",
+            tree_path=w["tree_path"],
         )
     # T2.1: 分支查找零匹配 ≠ 冲突 —— 对照组（task_name 零匹配路径）从不拼
     # 冲突提示，这里此前却无条件拼 MERGE_CONFLICT_HINT，把 coordinator 引导
@@ -1021,6 +1037,27 @@ async def git_worktree_merge_tool(
             workspace_path, branch_name, target_branch
         )
         if early is not None:
+            # P0-1 改法要点 4（2026-11-05）：**verified 的「已合并」必须结算
+            # merge 义务** —— 早退不等于没合过（与下面 no-op 那条同一纪律：
+            # 07 实测 3 条义务僵尸 4.5h 的最可能路径就是「早退 → 从不 fulfill」）。
+            # 弱证据（无活树、只靠历史文案）**不结算**：那是推测，不能拿它清账。
+            if getattr(early, "success", False) and getattr(early, "extra", {}).get("verified"):
+                try:
+                    await _settle_merge_obligations_after_merge(
+                        project_id,
+                        agent_id,
+                        task_id=params.task_id,
+                        branches=[branch_name],
+                        merge_commit=None,
+                    )
+                    await _supersede_merge_pending_after_merge(
+                        project_id,
+                        agent_id,
+                        task_id=params.task_id,
+                        branches=[branch_name],
+                    )
+                except Exception as e:  # noqa: BLE001 — 结算失败不改写回执
+                    log.warning("merge_early_settle_failed", error=str(e))
             return early
         merged_short = branch_name
         merged_branch = branches[0]
@@ -1721,10 +1758,33 @@ async def git_worktree_status_tool(
         "unknown" if tip_anc is None else ("true" if tip_anc else "false")
     )
     ahead_s = "unknown" if ahead is None else str(ahead)
+    # P0-2：读侧必须能看见 detached/husk —— 此前 branch 打成 "?" 就到此为止，
+    # agent 分不清「树坏了」和「树在跑别的分支」，只会盲试 merge。
+    if info.get("head_state"):
+        head_state = str(info["head_state"])
+    elif branch not in (None, "", "?"):
+        head_state = "branch"
+    elif info.get("head"):
+        head_state = "detached"
+    else:
+        head_state = "husk"
+    behind_s = "unknown"
+    _wt_path = info.get("path") or info.get("worktree_path")
+    if _wt_path:
+        try:
+            from hiveweave.services.git_worktree.git_cmd import _git as _g
+
+            ok_b, out_b = await _g(
+                ["rev-list", "--count", f"HEAD..{base}"], str(_wt_path)
+            )
+            if ok_b and (out_b or "").strip().isdigit():
+                behind_s = out_b.strip()
+        except Exception:
+            behind_s = "unknown"
     return ToolResult.ok(
-        f"short_id={target_sid}, Branch: {branch}, "
+        f"short_id={target_sid}, Branch: {branch}, head_state={head_state}, "
         f"dirty={dirty}, head={head}, base={base}, "
-        f"tip_is_ancestor_of_main={tip_s}, commits_ahead={ahead_s}"
+        f"tip_is_ancestor_of_main={tip_s}, commits_ahead={ahead_s}, behind={behind_s}"
     )
 
 

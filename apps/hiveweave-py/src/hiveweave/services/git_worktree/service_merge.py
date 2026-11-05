@@ -532,8 +532,13 @@ class MergeMixin:
                                 f"Merge precondition failed: worktree directory "
                                 f"for {short_id} ({path}) is not registered in "
                                 f"'git worktree list' and auto-reattach failed. "
-                                f"The directory exists; retry git_worktree_merge "
-                                f"after `git worktree repair` from the project root."
+                                f"Nothing is registered, so this cannot be "
+                                f"merged. Fix: run `git_worktree_status` (read "
+                                f"`head_state`), `git_worktree_checkpoint` to save "
+                                f"any uncommitted work, then ask the platform to "
+                                f"re-provision the worktree — do NOT run raw "
+                                f"`git worktree repair` yourself (agents have no "
+                                f"shell-level git access here)."
                             ),
                             "branch": branch,
                         }
@@ -563,22 +568,39 @@ class MergeMixin:
                     "branch": branch,
                 }
             if not actual_branch:
-                log.warning(
-                    "git_worktree.merge_precondition_detached_head",
-                    short_id=short_id, path=path, branch=branch,
-                )
-                return {
-                    "success": False,
-                    "reason": "precondition_failed",
-                    "message": (
-                        f"Merge precondition failed: worktree for {short_id} "
-                        f"({path}) is in detached HEAD state (no branch "
-                        f"checked out). Cannot merge without a branch. "
-                        f"Trigger worktree repair (re-create + reattach) "
-                        f"before merging."
-                    ),
-                    "branch": branch,
-                }
+                # ⭐ P0-2（2026-11-05）：detached 先**自修**再报错。
+                # 旧文案让 agent「Trigger worktree repair」，而它根本没有这个
+                # 工具（实测 6 处处方里 3 处可达，全部指向不存在的动作）。
+                # 自修口径：分支 ref 还在 ⇒ attach；ref 已删 ⇒ 在**当前 HEAD**
+                # 建分支（游离提交不能丢，绝不能从 base 重建）。
+                _ra = await self.reattach_if_detached(path, branch=branch)
+                if _ra.get("reattached"):
+                    log.info(
+                        "git_worktree.merge_precondition_auto_reattached",
+                        short_id=short_id, branch=_ra.get("branch"),
+                    )
+                    actual_branch = _ra.get("branch")
+                else:
+                    log.warning(
+                        "git_worktree.merge_precondition_detached_head",
+                        short_id=short_id, path=path, branch=branch,
+                        reattach_reason=_ra.get("reason"),
+                    )
+                    return {
+                        "success": False,
+                        "reason": "precondition_failed",
+                        "head_state": "detached",
+                        "head_sha": _ra.get("head_sha"),
+                        "message": (
+                            f"Merge precondition failed: worktree for {short_id} "
+                            f"({path}) is in detached HEAD state and auto-reattach "
+                            f"did not succeed ({_ra.get('reason')}). "
+                            "Do this: run `git_worktree_status` to read `head_state`, "
+                            "take a `git_worktree_checkpoint` if you have uncommitted "
+                            "work, then retry the merge."
+                        ),
+                        "branch": branch,
+                    }
 
         # 4. Source must be ahead of target — ahead == 0 is a no-op success
         ok_ahead, ahead_out = await _git(
@@ -647,8 +669,9 @@ class MergeMixin:
                 missing.append({
                     "code": "worktree_husk",
                     "message": (
-                        f"worktree 目录 {path} 无 .git（husk）— 需触发 "
-                        f"worktree repair 后再 merge"
+                        f"worktree 目录 {path} 无 .git（husk）—— 平台会尝试自动重建；"
+                        f"若仍失败，用 `git_worktree_status` 看 head_state，"
+                        f"`git_worktree_checkpoint` 保存未提交工作后重试 merge"
                     ),
                 })
             else:

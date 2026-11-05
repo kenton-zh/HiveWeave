@@ -1,6 +1,7 @@
 """Merge failure classification and untracked quarantine."""
 from __future__ import annotations
 
+import re
 import shutil
 from pathlib import Path
 
@@ -472,6 +473,182 @@ async def _current_branch(worktree_path: str) -> str | None:
     if ok and out and out.strip() != "HEAD":
         return out.strip()
     return None
+
+
+# ⚠ 不新增模块级正则常量（text_judge_ratchet 的登记档债务）：判据直接内联在
+# `_has_merge_commit` 的 re.match 里。`git log --grep` 无匹配时同样 rc=0、
+# 输出为空 ⇒ **绝不能单看 rc**（F1，2026-09-24 审计）。
+
+VERDICT_ALREADY_MERGED = "already_merged"
+VERDICT_NEEDS_MERGE = "needs_merge"
+VERDICT_BRANCH_GONE_UNMERGED_HEAD = "branch_gone_unmerged_head"
+VERDICT_WORKTREE_HUSK = "worktree_husk"
+VERDICT_NO_TREE_WEAK_MERGE = "no_tree_weak_merge"
+
+
+def agent_worktree_dir(workspace_path: str, short_id: str | None) -> Path | None:
+    """`<ws>/.hiveweave/worktrees/<short_id>`；short_id 缺失时返回 None。"""
+    if not short_id:
+        return None
+    return Path(workspace_path) / ".hiveweave" / "worktrees" / short_id
+
+
+async def _rev_exists(cwd: str, rev: str) -> bool:
+    ok, _ = await _git(["rev-parse", "--verify", "--quiet", rev], cwd)
+    return bool(ok)
+
+
+async def _is_ancestor(cwd: str, rev: str, target: str) -> bool:
+    """rc==0 才是祖先；非祖先 rc=1、ref 不存在 rc=128 —— 两者都为 False。"""
+    ok, _ = await _git(["merge-base", "--is-ancestor", rev, target], cwd)
+    return bool(ok)
+
+
+async def _has_merge_commit(workspace_path: str, rev: str) -> bool:
+    """历史 merge commit 的证据（**弱证据**：无活树时才用）。"""
+    ok, out = await _git(
+        ["log", "-1", "--oneline", "--merges", "--fixed-strings",
+         f"--grep=Merge branch '{rev}'",
+         f"--grep=Merge branch '{rev}/"],
+        workspace_path,
+    )
+    return bool(ok and re.match(r"^[0-9a-f]{7,}\s", (out or "").strip()))
+
+
+async def reattach_if_detached(path: str, *, branch: str) -> dict:
+    """P0-2：detached 时把树切回 `branch`；非 detached 直接 no-op。
+
+    与 `_retask_worktree` 的**关键差别**：ref 已删时在本树**当前 HEAD** 建
+    分支，而不是从 base 新建 —— 游离 HEAD 上可能已有 agent 的提交，从 base
+    重建会把它们变成不可达（P0-1 那类「工作静默丢失」的另一条路径）。
+
+    返回 ``{reattached, branch, reason, head_sha}``；git 失败降级为 reason，不抛。
+    """
+    cur = await _current_branch(path)
+    if cur:
+        return {"reattached": False, "branch": cur,
+                "reason": "not_detached", "head_sha": None,
+                # 守卫②：带 reason 的字典必须有可执行处方（即便这里是 no-op）
+                "remedy": "No action needed — the tree is already on a branch."}
+
+    ok_sha, sha_out = await _git(["rev-parse", "HEAD"], path)
+    head_sha = (sha_out or "").strip() if ok_sha else None
+
+    ok_ref, _ = await _git(
+        ["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], path
+    )
+    if ok_ref:
+        ok, out = await _git(["checkout", branch], path)
+    else:
+        ok, out = await _git(["checkout", "-b", branch], path)
+    if not ok:
+        return {"reattached": False, "branch": None,
+                "reason": "checkout_failed", "head_sha": head_sha,
+                "detail": (out or "")[:200],
+                "remedy": ("Run git_worktree_status to read head_state, take a "
+                           "git_worktree_checkpoint to save uncommitted work, "
+                           "then retry the merge or sync.")}
+    log.info("git_worktree.reattached_from_detached",
+             path=path, branch=branch, head_sha=(head_sha or "")[:12])
+    return {"reattached": True, "branch": branch, "reason": None,
+            "head_sha": head_sha,
+            "remedy": "None — reattach succeeded; continue the original flow."}
+
+
+async def resolve_merge_witness(
+    workspace_path: str,
+    *,
+    branch: str | None,
+    short_id: str | None = None,
+    target_branch: str = "main",
+) -> dict:
+    """D1 四态判定矩阵的**唯一判定源**（P0-1）。
+
+    回答一个问题：这次 merge 到底该做什么？三种出口 ——
+    `already_merged`（真已合入）/ `needs_merge`（该合）/ 以及两类拒绝
+    （`branch_gone_unmerged_head`、`worktree_husk`）。
+
+    ⚠ 判据只看**提交祖先关系**。历史 merge 文案只允许在「无活树」这一行
+    作弱证据（`verified=False`）—— 文案可以被手写、也可以在分支重名时
+    指向另一次合并，2026-11-04 实测的假成功正是这么来的。
+
+    返回 ``{verdict, ref_exists, tree_path, tree_exists, head_sha,
+    head_state, verified, weak}``；`head_state ∈ {branch, detached, husk, None}`。
+    """
+    ref_exists = bool(branch) and await _rev_exists(
+        workspace_path, f"refs/heads/{branch}"
+    )
+    tree = agent_worktree_dir(workspace_path, short_id)
+    tree_path = str(tree) if tree is not None else None
+    tree_dir_exists = bool(tree is not None and tree.is_dir())
+
+    head_sha: str | None = None
+    head_state: str | None = None
+    # ⚠ 只判 `is_dir()` 会把 **husk** 误认成活树：husk 目录里没有 `.git`，
+    # 而 `git rev-parse HEAD` 会**上溯到主仓**并成功返回 main 的 HEAD ⇒
+    # 后续 `_is_ancestor(main_HEAD, main)` 恒真 ⇒ 谎报 already_merged，
+    # 正是 P0-1 要消灭的那种假成功（且 husk 里可能还有未提交文件）。
+    from .paths import _has_git
+
+    tree_git_ok = bool(tree_dir_exists and _has_git(tree_path))
+    tree_exists = tree_git_ok
+    if tree_dir_exists and not tree_git_ok:
+        head_state = "husk"
+    if tree_git_ok:
+        ok, out = await _git(["rev-parse", "HEAD"], tree_path,
+                             project_root=workspace_path)
+        if ok and (out or "").strip():
+            head_sha = out.strip()
+            ok_branch, br = await _git(
+                ["symbolic-ref", "--quiet", "--short", "HEAD"], tree_path,
+                project_root=workspace_path,
+            )
+            head_state = "branch" if ok_branch and (br or "").strip() else "detached"
+        else:
+            head_state = "husk"
+
+    log.debug("merge_witness_probe", ref_exists=ref_exists,
+              tree_exists=tree_exists, head_state=head_state)
+    base = {
+        "ref_exists": ref_exists,
+        "tree_path": tree_path,
+        "tree_exists": tree_exists,
+        "tree_dir_exists": tree_dir_exists,
+        "head_sha": head_sha,
+        "head_state": head_state,
+        "target": target_branch,
+    }
+
+    # 1) ref 还在：祖先关系就是答案
+    if ref_exists:
+        if await _is_ancestor(workspace_path, branch, target_branch):
+            return {**base, "verdict": VERDICT_ALREADY_MERGED, "verified": True,
+                    "weak": False}
+        return {**base, "verdict": VERDICT_NEEDS_MERGE, "verified": False,
+                "weak": False}
+
+    # 2a) 目录在、但没有 .git（husk）⇒ 状态未知，**永不** already_merged
+    if tree_dir_exists and not tree_git_ok:
+        return {**base, "verdict": VERDICT_WORKTREE_HUSK, "verified": False,
+                "weak": False}
+
+    # 2b) ref 已删 + 有活树：看 HEAD（这正是 DSH_94 的形态）
+    if tree_exists:
+        if head_state == "husk" or not head_sha:
+            return {**base, "verdict": VERDICT_WORKTREE_HUSK, "verified": False,
+                    "weak": False}
+        if await _is_ancestor(workspace_path, head_sha, target_branch):
+            return {**base, "verdict": VERDICT_ALREADY_MERGED, "verified": True,
+                    "weak": False}
+        return {**base, "verdict": VERDICT_BRANCH_GONE_UNMERGED_HEAD,
+                "verified": False, "weak": False}
+
+    # 3) ref 与活树都没了：只剩历史文案（弱证据，四件套全跳过）
+    if branch and await _has_merge_commit(workspace_path, branch):
+        return {**base, "verdict": VERDICT_NO_TREE_WEAK_MERGE, "verified": False,
+                "weak": True}
+    return {**base, "verdict": VERDICT_NEEDS_MERGE, "verified": False,
+            "weak": False}
 
 
 def parse_untracked_overwrite(git_output: str) -> list[str]:

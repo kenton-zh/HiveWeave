@@ -790,8 +790,8 @@ PRECONDITION_FAILED_HINT = (
     "worktree / detached HEAD / missing evidence gate). Nothing was merged. "
     "This is NOT a merge conflict — do NOT rework the assignee. "
     "Next steps: re-run git_worktree_merge with dry_run=true to list the "
-    "missing preconditions, fix the specific item (worktree repair / "
-    "evidence), then retry. The merge obligation stays open until a real "
+    "missing preconditions, fix the specific item (re-provision the worktree "
+    "via git_worktree_status + checkpoint / supply the missing evidence), then retry. The merge obligation stays open until a real "
     "merge lands — do not waive it to force a close."
 )
 

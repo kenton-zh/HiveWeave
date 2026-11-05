@@ -376,11 +376,33 @@ async def sync_main_into_worktree(
         )
     branch = await _current_branch(wt_path)
     if not branch:
-        return _reject(
-            "worktree_detached",
-            f"Worktree for {short_id} ({wt_path}) is in detached HEAD state "
-            "(no branch checked out). Trigger worktree repair before sync.",
-        )
+        # ⭐ P0-2（2026-11-05）：先自修。自修口径见 `reattach_if_detached`：
+        # ref 已删 ⇒ 在**当前 HEAD** 建分支（游离提交不能丢）。
+        # 分支名优先**沿用**已存在的 `hw/<sid>/*`（detached 但 ref 还在的常见
+        # 形态：agent 在树里 checkout 了某个 sha）；只有一个候选才认，零个或
+        # 多个都不猜 —— 退回确定性的 recovered 名（在当前 HEAD 建，提交不丢）。
+        from .git_cmd import _git as _g
+        from .merge_support import reattach_if_detached
+
+        _ok_l, _list = await _g(["branch", "--list", f"hw/{short_id}/*"], wt_path)
+        _cands = [
+            ln.strip().lstrip("* ").strip()
+            for ln in (_list or "").splitlines() if ln.strip()
+        ] if _ok_l else []
+        _target = _cands[0] if len(_cands) == 1 else f"hw/{short_id}/recovered"
+        _ra = await reattach_if_detached(wt_path, branch=_target)
+        if _ra.get("reattached"):
+            branch = _ra.get("branch")
+            log.info("git_worktree.sync_auto_reattached",
+                     short_id=short_id, branch=branch)
+        else:
+            return _reject(
+                "worktree_detached",
+                f"Worktree for {short_id} ({wt_path}) is in detached HEAD state "
+                f"and auto-reattach did not succeed ({_ra.get('reason')}). "
+                "Do this: run `git_worktree_status` to read `head_state`, take a "
+                "`git_worktree_checkpoint` if you have uncommitted work, then retry sync.",
+            )
 
     # ── P2-1: 预演→隔离→checkpoint→merge 全段串行（同一 worktree 的并发
     #    sync/sync×merge 会让 git index.lock 报错被误归 merge_failed）。

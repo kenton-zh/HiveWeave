@@ -936,6 +936,18 @@ Gemfile.lock -text
         except Exception:
             pass  # best-effort: don't fail worktree creation
 
+    async def reattach_if_detached(
+        self, path: str, *, branch: str,
+    ) -> dict:
+        """P0-2：detached 自修（实现见 `merge_support.reattach_if_detached`）。
+
+        单独留一个方法，是为了让 merge 前置能经由 `self` 调用（组合类同时
+        继承 CreateMixin / MergeMixin），不把两个 mixin 硬绑成导入依赖。
+        """
+        from .merge_support import reattach_if_detached as _impl
+
+        return await _impl(path, branch=branch)
+
     async def _retask_worktree(
         self,
         path: str,
