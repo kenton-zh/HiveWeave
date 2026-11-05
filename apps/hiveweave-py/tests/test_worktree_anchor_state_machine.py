@@ -318,7 +318,13 @@ async def test_create_idempotent_path_does_not_launder_tampered_identity(
     _inject_mismatch(gitdir)
 
     r2 = await GitWorktreeService().create(str(repo), "A008")
-    assert r2.get("success"), r2  # 幂等路径照常返回
+    # A673 收敛后的真实契约：注入指纹失配后，create 前段的 git 调用先被
+    # `anchor_for_git` fail-closed 拦下（拒因文本见 git_anchor.py:297，
+    # 指向运维 TOFU 逃生门）；幂等路径的 verify（service_create.py:808-827）
+    # 只 log.error、**不重录**。两者合起来 = 「既拒绝、又不洗白」。
+    # 旧断言要求 success=True，是洗白缺陷修复前的过时契约。
+    assert r2.get("success") is False, r2
+    assert "TOFU" in str(r2), "拒因应指向身份指纹失配的运维逃生门"
     assert ga.read_gitdir_identity(gitdir) == (999999, 999999), \
         "幂等路径重录了篡改现场（TOFU 洗白）"
     assert ga.verify_gitdir_identity(gitdir) is not None

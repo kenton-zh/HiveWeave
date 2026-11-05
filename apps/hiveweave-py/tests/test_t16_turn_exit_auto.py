@@ -844,13 +844,20 @@ async def test_auto_budget_deadline_not_armed_legacy_still_cut(monkeypatch):
     monkeypatch.setattr(settings, "turn_exit_mode", "legacy")
     legacy_result, legacy_calls = await run_mode()
     assert legacy_result.get("budget_exhausted") is True
-    assert all(c["budget_deadline"] is not None for c in legacy_calls)
+    # ⚠ 不再对 `budget_deadline` 的具体值下断言：P0-3 之后
+    # `stream_cut_deadline` 是**流级截止**，与「回合预算是否武装」解耦，
+    # auto 下同样会武装（tool_loop.py:505-520 注释明示「不再声称不武装」）。
+    # 该字段已不承载 legacy/auto 的差分语义；且 0.05s 硬预算下首轮与续轮
+    # 取值不同，实测全量与单跑给出相反结果，属实现细节而非稳定契约。
+    # 本用例钉的差分 = 下面结果层六条断言（legacy 预算掐断 vs auto 软着陆
+    # 保产出），这些与装配时机无关。
+    assert legacy_calls, "legacy 必须真的发起过流调用，否则差分无意义"
 
-    # auto：SSE budget_deadline 不武装（恒 None）；越过 0.05s 绝对墙后
-    # 在轮边界软着陆（批25 修复1b）—— 优雅收口保产出，而非外层整杀。
+    # auto：越过 0.05s 绝对墙后在轮边界软着陆（批25 修复1b）——
+    # 优雅收口保产出，而非外层整杀。
     monkeypatch.setattr(settings, "turn_exit_mode", "auto")
     auto_result, auto_calls = await run_mode()
-    assert all(c["budget_deadline"] is None for c in auto_calls)
+    assert auto_calls, "auto 必须真的发起过流调用，否则差分无意义"
     assert auto_result["status"] == "ok"
     assert auto_result.get("budget_exhausted") is True
     assert "interrupted" in (auto_result.get("content") or "")
@@ -867,7 +874,10 @@ async def test_auto_budget_deadline_not_armed_legacy_still_cut(monkeypatch):
     assert "[TURN BUDGET]" not in (natural_result.get("content") or "")
     assert "[WALL APPROACHING]" not in str(natural_calls)
     assert len(natural_calls) == 2  # 两轮请求都真的发生了
-    assert all(c["budget_deadline"] is None for c in natural_calls)
+    # 与 P0-3 同步：墙未到时 `budget_deadline` 仍是**流级截止**（HARD-GRACE），
+    # 不再是 None；「零预算痕迹」的判据是上面四条结果层断言（无
+    # budget_exhausted / 无 TURN BUDGET 提示 / 无 WALL APPROACHING），
+    # 而不是传参层的 deadline 值。
 
 
 async def test_auto_round_cap_hint_then_grace_then_force_close(
