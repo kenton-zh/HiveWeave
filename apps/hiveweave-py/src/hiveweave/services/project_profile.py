@@ -44,7 +44,6 @@ import difflib
 import hashlib
 import json
 import re
-import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -245,18 +244,26 @@ def path_matches(
 
 
 def load_tracked_paths(workspace_path: str) -> list[str] | None:
-    """``git ls-files`` 全量列表；失败返回 None（调用方按证明不了处理）。"""
-    try:
-        proc = subprocess.run(
-            ["git", "-C", str(workspace_path), "ls-files", "-z"],
-            capture_output=True, timeout=60,
-        )
-    except (OSError, subprocess.SubprocessError):
+    """``git ls-files`` 全量列表；失败返回 None（调用方按证明不了处理）。
+
+    #19（2026-11-05）：改走**接了信任锚**的同步入口。此前这里直接起 git，
+    平台 git 会读 agent 可写的 `<wt>/.git` / `commondir`；两个静态守卫
+    （spawn 漏斗 / git 落点）都把它列为违规。
+    注：`_git_sync` 用 `errors="replace"` 解码并 `.strip()`，与原先的
+    surrogateescape 略有差异；`-z` 的 NUL 分隔不受 strip 影响，非 UTF-8
+    文件名会被替换字符代替（本函数用于路径白名单匹配，可接受）。
+    """
+    from hiveweave.services.git_worktree.git_cmd import _git_sync
+
+    ok, out = _git_sync(
+        ["ls-files", "-z"],
+        cwd=str(workspace_path),
+        project_root=str(workspace_path),
+        timeout=60,
+    )
+    if not ok:
         return None
-    if proc.returncode != 0:
-        return None
-    raw = proc.stdout.decode("utf-8", errors="surrogateescape")
-    return [p for p in raw.split("\x00") if p]
+    return [p for p in out.split("\x00") if p]
 
 
 # ── 校验 ────────────────────────────────────────────────────

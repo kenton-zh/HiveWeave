@@ -63,6 +63,29 @@ _ISOLATED_ENV_PREFIX = "HIVEWEAVE_"
 
 
 @pytest.fixture(autouse=True)
+def _isolate_structlog_config():
+    """每个用例结束后还原 structlog 全局配置（含 **processors 列表实例**）。
+
+    ⚠ 为什么必须隔离：`tests/test_log_file_default.py` 会直接调
+    `hw_main._configure_logging()`，后者 `structlog.configure(processors=[...])`
+    传入一个**新列表**。而 `structlog.testing.capture_logs()` 是**原地清空并复用
+    `get_config()["processors"]` 这个列表对象**（新版为兼容已缓存 logger 而设）。
+    二次配置后二者不再是同一对象 ⇒ 已缓存的模块级 logger 仍走旧的
+    ConsoleRenderer 打到 stdout，`capture_logs()` 收到空列表 ⇒
+    `test_t17_audit_sanity` / `test_t33_t34_wave_retry_failover` /
+    `test_merge_platform_dirt_cleanup` 在全量后半段集体假红（单跑全绿）。
+
+    实测：二次配置后捕获 0 条；`configure(**saved)` 还原后恢复 1 条。
+    浅拷贝即可 —— 要保住的就是那个列表对象的引用，不是内容副本。
+    """
+    import structlog
+
+    saved = structlog.get_config().copy()
+    yield
+    structlog.configure(**saved)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_hiveweave_env(monkeypatch):
     """Strip locally-injected ``HIVEWEAVE_*`` env so tests start from defaults."""
     for key in [k for k in os.environ if k.startswith(_ISOLATED_ENV_PREFIX)]:
