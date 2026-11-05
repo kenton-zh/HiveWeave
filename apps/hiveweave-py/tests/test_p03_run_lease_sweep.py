@@ -346,7 +346,8 @@ async def test_placeholder_usage_parity_with_startup_sweep(seeded_project):
     usage = await _usage_rows(seeded_project, "p03-run-dead")
     assert len(usage) == 1, usage
     u = usage[0]
-    assert u["request_type"] is None and u["provider"] is None, u
+    # P1-7：占位行固定写 request_type='placeholder'；provider 取不到仍为 NULL
+    assert u["request_type"] == "placeholder" and u["provider"] is None, u
     assert int(u["total_tokens"] or 0) == 0 and int(u["duration_ms"] or 0) == 0, u
     row = await _run_row(seeded_project, "p03-run-dead")
     assert str(row["result_summary"]).startswith("[llm_usage_placeholder]"), row

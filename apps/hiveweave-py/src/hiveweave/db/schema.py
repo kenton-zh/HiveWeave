@@ -567,6 +567,23 @@ PROJECT_DB_TABLES = [
         waiver_kind TEXT
     )
     """,
+    # P1-13（TEST_DSH_94）：`tool_attestations.task_id` 存**去横线**的 32 hex，
+    # 而 `tasks.id` 带横线 ⇒ 读侧直接 JOIN 不上（这是数据面问题，门禁侧
+    # `_task_ids_equal` 早已兜住）。视图只做**展示归一**，不改存储、可回滚。
+    # ⚠ 历史 12 字符截断行（121 行，全部 09-28 前）**不在本视图修复范围**：
+    # 它们缺 20 个字符，任何 SQL 都补不出来，只能定向回填（见规格 §九）。
+    """
+    CREATE VIEW IF NOT EXISTS v_tool_attestations AS
+    SELECT id, project_id, agent_id,
+           CASE WHEN length(task_id) = 32 AND task_id NOT LIKE '%-%'
+                THEN substr(task_id,1,8)||'-'||substr(task_id,9,4)||'-'||
+                     substr(task_id,13,4)||'-'||substr(task_id,17,4)||'-'||
+                     substr(task_id,21)
+                ELSE task_id END AS task_id,
+           kind, created_at, expires_at, command_or_url, stdout_hash,
+           waiver_kind
+    FROM tool_attestations
+    """,
     """ALTER TABLE tasks ADD COLUMN policy_id TEXT""",
     """ALTER TABLE tasks ADD COLUMN contract_json TEXT""",
     # ── Durable Run Ledger ──────────────────────────────────
@@ -596,6 +613,16 @@ PROJECT_DB_TABLES = [
         -- 在飞标记（http_stream 进入前写、finally 清）。NULL = 无在飞；
         -- 无 DEFAULT（老行 NULL 与「未标记」同形，启动 sweep 据此记账）。
         inflight_request_started_at INTEGER,
+        -- P1-6（TEST_DSH_94 轮，2026-11-04）：`ended_at` 的**来源**。
+        -- 清扫一度把 ended_at 一律盖成清扫时刻（两个 615 min 幽灵 run，虚增
+        -- 墙钟 56%）。本列把「这个终态时刻从哪来」变成可机检事实：
+        --   observed          —— 收口路径写入的真实结束时刻
+        --   derived_step      —— 由该 run 最后一个**已结束** step 派生
+        --   derived_step_open —— 只有孤儿 step（有 started_at、无 ended_at）
+        --   sweep_now         —— 无任何 step 时间可用，退回 run.started_at
+        --                        （值不是清扫时刻：那样等于把观测点当事件点）
+        -- NULL = 历史行未记录（≠ 任何一个取值）。
+        ended_at_source TEXT,
         budget_llm_calls INTEGER DEFAULT 50,
         budget_tool_calls INTEGER DEFAULT 100,
         budget_elapsed_ms INTEGER DEFAULT 600000,
@@ -671,6 +698,10 @@ PROJECT_DB_TABLES = [
         injection_applied INTEGER DEFAULT 0,
         timeout_kind TEXT,
         timeout_ms INTEGER,
+        -- P1-5（TEST_DSH_94 轮）：`record_step_end` 会**从 fact 投影**本列
+        -- （fact='outcome_unknown' ⇒ 1）。此外仍是孤儿清扫的写入目标（语义：
+        -- 「结果未知」）—— 两条路径都合法，但**孤儿**必须另靠
+        -- `timeout_kind='swept'` 区分，否则聚合口径会把普通失败算成孤儿。
         outcome_unknown INTEGER DEFAULT 0,
         not_started INTEGER DEFAULT 0,
         started INTEGER DEFAULT 0,
@@ -1095,6 +1126,9 @@ PROJECT_DB_TABLES = [
     # crash-loop 守卫（施工单 2026-11-03 §4）：在飞标记 + 持久化崩溃连击。
     # 老行 NULL / 0 安全（NULL = 无在飞、0 = 无崩溃史）。
     """ALTER TABLE agent_runs ADD COLUMN inflight_request_started_at INTEGER""",
+    # P1-6（TEST_DSH_94 轮）：ended_at 来源。⚠ 与 `run_ledger._FACT_COLUMNS`
+    # 是**双登记点**（漏一处 ⇒ 存量库缺列而新库有 ⇒ sweep 写列即报错）。
+    """ALTER TABLE agent_runs ADD COLUMN ended_at_source TEXT""",
     # P0-3（TEST_DSH_93）：结构化死因码（见正典 DDL 注释）。必须排在
     # CREATE TABLE agent_runs 之后，否则新库上 "no such table" 被静默吞。
     """ALTER TABLE agent_runs ADD COLUMN error_code TEXT""",
@@ -1151,7 +1185,7 @@ PROJECT_DB_COLUMN_CHECKS: dict[str, set[str]] = {
     # crash-loop 守卫（施工单 2026-11-03 §4）：在飞标记列与连击列。登记进
     # 启动自检 ⇒ 迁移断裂（ALTER 被吞/旧库没跑）启动即 fail-loud，而不是让
     # 「在飞死亡」静默退化为不可记账（守卫整体失效）。
-    "agent_runs": {"inflight_request_started_at", "error_code"},
+    "agent_runs": {"inflight_request_started_at", "error_code", "ended_at_source"},
     "agents": {"crash_streak"},
 }
 

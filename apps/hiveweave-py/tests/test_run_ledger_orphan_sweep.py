@@ -27,7 +27,10 @@ _SCHEMA = [
     "CREATE TABLE agent_runs ("
     "id TEXT PRIMARY KEY, agent_id TEXT, activation_id TEXT, "
     "status TEXT NOT NULL DEFAULT 'running', started_at INTEGER, "
-    "ended_at INTEGER, result_summary TEXT, checkpoint_data TEXT, "
+    # P1-6（TEST_DSH_94 轮）：三条收口路径写 ended_at_source='observed'，
+    # fake schema 必须带上，否则终态 UPDATE 走异常分支（步骤不再收口）。
+    "ended_at INTEGER, ended_at_source TEXT, result_summary TEXT, "
+    "checkpoint_data TEXT, "
     # F7 补出口（TEST_DSH_50/51）：孤儿步骤的 timeout_kind 归属要看 run 的
     # error_reason 是否总超时，所以 fake schema 必须带上这一列。
     "error_reason TEXT, error_code TEXT, "

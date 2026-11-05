@@ -33,6 +33,71 @@ def _now_ms() -> int:
     return int(time.time() * 1000)
 
 
+async def _resolve_model_label(
+    model_ref: str | None,
+) -> tuple[str | None, str | None]:
+    """把 `agents.model_id` 换成**正常行同款**的 provider 模型串 + provider。
+
+    P1-7（TEST_DSH_94 轮）：`agents.model_id` 可能是 `llm_models.id` 的 UUID，
+    而 `token_meter` 写的正常行是 provider 的模型串（如 `deepseek-v4.1-flash`）
+    —— 同一列两种词汇，读侧无法分组。占位行必须换成同一套词汇。
+
+    ⚠ 取的是 `llm_models.model_id`（provider 串），**不是** `name`（展示名）
+    —— 两者是独立列，写 name 等于换第二种词汇，问题原样保留。
+    ⚠ 不能写 `JOIN llm_models`：它在 Meta 库，项目库没有这张表。
+
+    Meta 不可达 / 查不到 ⇒ 原样回落并记 `model_id_unresolved`（不阻断记账）。
+    """
+    if not model_ref:
+        return model_ref, None
+    try:
+        from hiveweave.db import meta as meta_db
+
+        mrow = await meta_db.query_one(
+            "SELECT model_id, provider_type FROM llm_models "
+            "WHERE id = ? OR model_id = ? "
+            "ORDER BY is_active DESC, updated_at DESC, id DESC LIMIT 1",
+            [model_ref, model_ref],
+        )
+        if mrow is not None and mrow["model_id"]:
+            # provider_type 的 DDL 是 TEXT DEFAULT ''，空串对 `IS NULL` 判据不可见
+            return mrow["model_id"], (mrow["provider_type"] or None)
+        log.warning("run_ledger.model_id_unresolved",
+                    model_ref=str(model_ref)[:40], reason="not_found")
+    except Exception as e:  # noqa: BLE001 — Meta 故障不阻断记账
+        log.warning("run_ledger.model_id_unresolved",
+                    model_ref=str(model_ref)[:40], error=str(e))
+    return model_ref, None
+
+
+def _derive_run_ended_at(
+    step_ended_max: int | None,
+    step_started_max: int | None,
+    run_started_at: int | None,
+    now: int,
+) -> tuple[int, str]:
+    """派生 run 的终态时刻与来源（P1-6）。
+
+    口径：取三者**最大**（标量 MAX，不是 COALESCE —— 孤儿 step 的 ended_at
+    为 NULL，COALESCE 会退到它的 started_at 之外的值，把时刻算早），再与
+    `now` 取小（时钟回拨保护）。
+
+    来源按**实际胜出的那个候选**判：混合场景里若更晚的是孤儿 step 的
+    started_at，答案必须是 `derived_step_open` —— 那是「被掐在步中」的信号，
+    抹平成 derived_step 会让中途被截断的 run 看起来像正常收尾。
+    """
+    candidates = [
+        (step_ended_max, "derived_step"),
+        (step_started_max, "derived_step_open"),
+        (run_started_at, "sweep_now"),
+    ]
+    usable = [(v, src) for v, src in candidates if v is not None]
+    if not usable:
+        return now, "sweep_now"
+    value, source = max(usable, key=lambda pair: pair[0])
+    return min(value, now), source
+
+
 def _short_hash(data: str) -> str:
     return hashlib.sha256(data.encode("utf-8")).hexdigest()[:16]
 
@@ -61,6 +126,10 @@ _FACT_COLUMNS: tuple[tuple[str, str], ...] = (
     # ⚠ 同 `upstream_retry_attempt` 的双登记点纪律（`db/schema.py` 正典 DDL
     #   同步登记 agent_runs 列）；TEXT 无 DEFAULT（NULL = 该 run 非 stall 收口）。
     ("stall_reason", "TEXT"),
+    # P1-6（TEST_DSH_94 轮，2026-11-04）：`ended_at` 来源位。
+    # ⚠ 与 `db/schema.py` 正典 DDL 是**双登记点**；无 DEFAULT（NULL = 历史行未记录）。
+    # 值域 observed / derived_step / derived_step_open / sweep_now，见 schema 注释。
+    ("ended_at_source", "TEXT"),
     # P0-3（TEST_DSH_93）：run 级**结构化**死因码。文案（error_reason）会随
     # 措辞变，机检不能靠 LIKE；本列只写稳定码（如 turn_budget_exhausted）。
     # ⚠ 与 db/schema.py 的 agent_runs 正典 DDL / ALTER / 列自检**四登记**。
@@ -193,6 +262,11 @@ class RunLedger:
             await project_db.execute(
                 agent_id,
                 "UPDATE run_steps SET status = 'error', ended_at = ?, error = ?, "
+                # P1-5 之后 `outcome_unknown` 也由普通失败步投影而来，不再专指
+                # 孤儿 ⇒ 聚合口径必须另加来源限定（否则正常失败算成孤儿）。
+                # ⚠ **不在本句写 timeout_kind**：F7 的 'turn' 规则要求
+                # `timeout_kind IS NULL`，这里先写就等于把「整轮超时」抹成
+                # 'swept'（有测试钉住先后顺序）。来源限定改用 error 文案前缀。
                 "outcome_unknown = 1 "
                 "WHERE run_id IN (SELECT id FROM agent_runs "
                 "WHERE agent_id = ? AND status != 'running') "
@@ -249,7 +323,13 @@ class RunLedger:
             for _row in await project_db.query(
                 agent_id,
                 "SELECT run_id, COUNT(*) FROM run_steps "
-                "WHERE (outcome_unknown = 1 OR not_started = 1) "
+                # P1-5 前 outcome_unknown 只由孤儿路径写；现在普通失败步也会置 1
+                # （fact='outcome_unknown'）⇒ 不加来源限定会把正常失败算成孤儿，
+                # 让 orphan_steps 整体虚高、run 级事实位说谎。
+                "WHERE (not_started = 1 "
+                # 孤儿两条清扫路径的 error 都以「orphan step」开头；普通失败步
+                # 不会含这个词 ⇒ 用它做来源限定，既不新造列也不改写入顺序。
+                "       OR (outcome_unknown = 1 AND error LIKE '%orphan step%')) "
                 "AND run_id IN (SELECT id FROM agent_runs "
                 "WHERE agent_id = ? AND status != 'running') "
                 "GROUP BY run_id",
@@ -697,6 +777,11 @@ class RunLedger:
                     "disk_bytes_written = COALESCE(?, disk_bytes_written), "
                     "disk_limit_hit = COALESCE(?, disk_limit_hit), "
                     "proc_tree_reaped = COALESCE(?, proc_tree_reaped), "
+                    # P1-5（TEST_DSH_94 轮）：布尔位**由 fact 投影**，不给调用方
+                    # 新增形参。只置 1、不清零（None ⇒ COALESCE 保留既有值）：
+                    # 清扫已判「结果未知」的行，后来补上归因也不该把 1 改回 0
+                    # —— 「曾经不可知」是历史事实，不是当前判断。
+                    "outcome_unknown = COALESCE(?, outcome_unknown), "
                     "fact = COALESCE(?, fact) "
                     "WHERE id = ?"
                 )
@@ -731,6 +816,9 @@ class RunLedger:
                     disk_bytes_written,
                     None if disk_limit_hit is None else (1 if disk_limit_hit else 0),
                     None if proc_tree_reaped is None else (1 if proc_tree_reaped else 0),
+                    # P1-5：由 fact 投影；只有 'outcome_unknown' 置 1，其余一律
+                    # None（保留既有值，含清扫已写的 1）。
+                    1 if fact == "outcome_unknown" else None,
                     fact,
                     step_id,
                 ]
@@ -950,7 +1038,9 @@ class RunLedger:
         try:
             await project_db.execute(
                 agent_id,
+                # P1-6：终态时刻来源位 —— 收口路径写的是真实观测值。
                 "UPDATE agent_runs SET status = 'completed', ended_at = ?, "
+                "ended_at_source = 'observed', "
                 "result_summary = ? WHERE id = ?",
                 [now, result_summary[:500], run_id],
             )
@@ -993,6 +1083,7 @@ class RunLedger:
             await project_db.execute(
                 agent_id,
                 "UPDATE agent_runs SET status = 'interrupted', ended_at = ?, "
+                "ended_at_source = 'observed', "
                 "error_reason = ?, result_summary = ?, checkpoint_data = ? WHERE id = ?",
                 [now, reason[:500], summary[:500], checkpoint_json, run_id],
             )
@@ -1039,6 +1130,7 @@ class RunLedger:
             await project_db.execute(
                 agent_id,
                 "UPDATE agent_runs SET status = 'error', ended_at = ?, "
+                "ended_at_source = 'observed', "
                 "error_reason = ?, result_summary = ?, "
                 "error_code = COALESCE(?, error_code) WHERE id = ?",
                 [now, error_reason[:500], summary[:500], error_code, run_id],
@@ -1094,6 +1186,8 @@ class RunLedger:
                 model_id = mrows[0]["model_id"]
         except Exception as e:  # noqa: BLE001 — model 拿不到就 NULL
             log.debug("run_ledger.placeholder_model_lookup_failed", error=str(e))
+        # P1-7：换成正常行同款的 provider 模型串（Helper 内含回落与告警）。
+        model_id, provider_name = await _resolve_model_label(model_id)
         project_id = None
         try:
             from hiveweave.db import meta as meta_db
@@ -1125,8 +1219,11 @@ class RunLedger:
             "model_id, request_type, provider, input_tokens, output_tokens, "
             "cache_read_tokens, cache_creation_tokens, total_tokens, "
             "duration_ms, cold_start, creation_unreported, created_at) "
-            "VALUES (?, ?, ?, ?, NULL, ?, NULL, NULL, 0, 0, 0, 0, 0, 0, 0, 0, ?)",
-            [str(uuid.uuid4()), agent_id, project_id, run_id, model_id, died_at_ms],
+            # P1-7：request_type 必须留形（此前为 NULL ⇒ 无法与正常调用区分），
+            # provider 能取到就写。
+            "VALUES (?, ?, ?, ?, NULL, ?, 'placeholder', ?, 0, 0, 0, 0, 0, 0, 0, 0, ?)",
+            [str(uuid.uuid4()), agent_id, project_id, run_id, model_id,
+             provider_name, died_at_ms],
         )
         log.warning(
             "run_ledger.placeholder_usage_inserted",
@@ -1724,7 +1821,13 @@ async def _sweep_running_rows_locked(
         conn = await project_db.ensure_project_db(workspace_path)
         cursor = await conn.execute(
             "SELECT id, agent_id, actual_llm_calls, result_summary, "
-            "started_at, lease_expires_at, inflight_request_started_at "
+            "started_at, lease_expires_at, inflight_request_started_at, "
+            # P1-6（TEST_DSH_94 轮）：三个 step 时间位，用于派生**真实**结束时刻。
+            # 不做 JOIN：run_steps 可能为空，相关子查询天然给出 NULL。
+            "(SELECT MAX(s.ended_at) FROM run_steps s WHERE s.run_id = agent_runs.id) "
+            "  AS step_ended_max, "
+            "(SELECT MAX(s.started_at) FROM run_steps s WHERE s.run_id = agent_runs.id) "
+            "  AS step_started_max "
             f"FROM agent_runs WHERE {base_where}",
             fparams,
         )
@@ -1769,15 +1872,29 @@ async def _sweep_running_rows_locked(
                 f"run_ledger.{steps_fail_event}",
                 workspace=str(workspace_path), error=str(e),
             )
-        cursor = await conn.execute(
-            "UPDATE agent_runs SET status = 'interrupted', ended_at = ?, "
-            "error_reason = ?, "
-            "inflight_request_started_at = NULL, "
-            "result_summary = COALESCE(NULLIF(result_summary, ''), ?) "
-            f"WHERE {base_where}",
-            [now, reason, reason, *fparams],
-        )
-        await cursor.close()
+        # P1-6（TEST_DSH_94 轮，2026-11-04）：终态时刻**逐行派生**，不再一律写
+        # 清扫时刻 —— 后者把两个 5 分钟的 run 报成 615 分钟（虚增墙钟 56%）。
+        # 派生规则见 `_derive_run_ended_at`（标量 MAX + 时钟保护 + 按胜出候选判源）。
+        for r in rows:
+            _ended, _source = _derive_run_ended_at(
+                r["step_ended_max"], r["step_started_max"], r["started_at"], now
+            )
+            try:
+                await conn.execute(
+                    "UPDATE agent_runs SET status = 'interrupted', ended_at = ?, "
+                    "ended_at_source = ?, error_reason = ?, "
+                    "inflight_request_started_at = NULL, "
+                    "result_summary = COALESCE(NULLIF(result_summary, ''), ?) "
+                    "WHERE id = ? AND status = 'running'",
+                    [_ended, _source, reason, reason, r["id"]],
+                )
+            except Exception as e:  # noqa: BLE001 — 单行失败不得吞掉整批
+                # 原批量 UPDATE 是原子的；改逐行后必须自带隔离，否则一行报错
+                # （如存量库补列失效）会让前面已 SET 的行一起回滚，调用方读到 0。
+                log.warning(
+                    "startup_sweep_row_failed",
+                    run_id=str(r["id"])[:8], error=str(e),
+                )
         # I8 (批7)：收尾 UPDATE 必须显式 commit —— 本函数共享连接（aiosqlite
         # 默认 deferred 事务），后续写者的 rollback（实例：`_ensure_fact_columns`
         # 的 duplicate-column 幂等路径在 `_execute_write_with_retry` 里
@@ -1919,8 +2036,9 @@ async def _insert_placeholder_usage_for_swept_runs(
     口径对齐 :meth:`RunLedger._insert_placeholder_usage_for_dead_run`：
     - 仅 ``actual_llm_calls > 0``（declared>0 必须有账）且 ``llm_usage``
       零行的 run 才补 —— 已有账的 run 不动，declared=0 的不涉及；
-    - 占位行机检位：``request_type IS NULL`` + ``provider IS NULL`` +
-      全 0 token + ``duration_ms = 0``；run 侧 ``result_summary`` 前置
+    - 占位行机检位：``request_type = 'placeholder'`` + 全 0 token +
+      ``duration_ms = 0``（P1-7 前是 ``request_type IS NULL``；NULL 与正常
+      调用同形、无法分组，故改为固定枚举值）；run 侧 ``result_summary`` 前置
       ``[llm_usage_placeholder]`` 标记（前置防 500 字符截断丢位）。
       来路归因由 ``error_reason``（close_reason）承担，不新造标记词表。
 
@@ -1951,6 +2069,14 @@ async def _insert_placeholder_usage_for_swept_runs(
             mrow = await cur.fetchone()
             await cur.close()
             model_ids[aid] = mrow["model_id"] if mrow is not None else None
+        # P1-7：换成正常行同款的 provider 模型串。**按去重后的引用**查一次
+        # Meta（同一模型往往被多个 agent 引用），避免逐 agent 往返。
+        _labels: dict[Any, tuple[str | None, str | None]] = {}
+        for aid in list(model_ids):
+            ref = model_ids[aid]
+            if ref not in _labels:
+                _labels[ref] = await _resolve_model_label(ref)
+            model_ids[aid] = _labels[ref]
         # project_id：sweep 以 workspace 为键，meta 里反查一次即可
         # （llm_usage.project_id 可空，查不到就 NULL —— 与 dead-run 同口径）。
         project_id: str | None = None
@@ -1991,13 +2117,14 @@ async def _insert_placeholder_usage_for_swept_runs(
                 "output_tokens, cache_read_tokens, cache_creation_tokens, "
                 "total_tokens, duration_ms, cold_start, creation_unreported, "
                 "created_at) "
-                "VALUES (?, ?, ?, ?, NULL, ?, NULL, NULL, 0, 0, 0, 0, 0, 0, 0, 0, ?)",
+                "VALUES (?, ?, ?, ?, NULL, ?, 'placeholder', ?, 0, 0, 0, 0, 0, 0, 0, 0, ?)",
                 [
                     str(uuid.uuid4()),
                     r["agent_id"],
                     project_id,
                     run_id,
-                    model_ids.get(r["agent_id"]),
+                    (model_ids.get(r["agent_id"]) or (None, None))[0],
+                    (model_ids.get(r["agent_id"]) or (None, None))[1],
                     died_at_ms,
                 ],
             )

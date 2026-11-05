@@ -311,10 +311,12 @@ async def test_dead_run_with_declared_calls_gets_placeholder_usage(seeded_projec
     assert u["cache_creation_tokens"] == 0
     assert u["total_tokens"] == 0
     assert u["duration_ms"] == 0
-    # 占位行可机检：无真实请求 ⇒ request_type / provider 保持 NULL
-    assert u["request_type"] is None
+    # 占位行可机检（P1-7，TEST_DSH_94 轮改口径）：此前 request_type/provider
+    # 一律 NULL ⇒ 与正常调用同形、无法分组；现固定写 'placeholder'。
+    assert u["request_type"] == "placeholder"
+    # Meta 库在单测环境不可达 ⇒ provider 取不到，仍为 NULL（回落不报错）。
     assert u["provider"] is None
-    # model 用该 run 实际模型（agents.model_id）
+    # model 用该 run 实际模型（agents.model_id）：Meta 查不到名字时原样回落。
     assert u["model_id"] == "gpt-x"
 
     cur = await conn.execute(

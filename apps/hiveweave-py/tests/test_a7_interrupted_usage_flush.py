@@ -147,7 +147,9 @@ async def test_sweep_inserts_placeholder_for_declared_zero_account_run(
     rows = await _usage_rows(conn, "a7-run-ghost")
     assert len(rows) == 1, "declared>0 零账 run 必须补一条占位"
     row = rows[0]
-    assert row["request_type"] is None and row["provider"] is None
+    # P1-7：占位行固定写 request_type='placeholder'（此前 NULL 与正常调用同形）
+    assert row["request_type"] == "placeholder"
+    assert row["provider"] is None
     assert int(row["total_tokens"] or 0) == 0
     assert int(row["duration_ms"] or 0) == 0
     assert row["agent_id"] == AGENT_ID
