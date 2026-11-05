@@ -227,7 +227,7 @@ async def test_shared_write_denied_without_shared_sid(project: Path) -> None:
         str(shared), policy.shared_sid_str, GRANT_MASK)
 
     runner = _ensure_runner()
-    env = _build_sandbox_env(str(wt), policy.cache_dir, policy.temp_dir)
+    env = _build_sandbox_env(str(wt),  policy.temp_dir)
 
     # 变异：restricting 去掉 shared_sid
     sids_no_shared = [s for s in policy.write_sids
@@ -312,7 +312,7 @@ async def test_shared_sid_isolation_and_cross_agent_share(project: Path) -> None
     token_b = RestrictedTokenFactory().create(
         policy_b.write_sids, policy_b.temp_sid)
     runner = _ensure_runner()
-    env_b = _build_sandbox_env(str(wt_b), policy_b.cache_dir, policy_b.temp_dir)
+    env_b = _build_sandbox_env(str(wt_b),  policy_b.temp_dir)
     try:
         # (b) B 写 A 的私有 temp 锚点 → 拒
         r_b = await asyncio.to_thread(

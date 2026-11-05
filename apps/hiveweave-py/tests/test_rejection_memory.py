@@ -259,7 +259,10 @@ def test_record_and_check_use_same_token_shape(tmp_path):
     key = str(Path(f).resolve())
     entry = file_mod._version_cache.get(key)
     assert entry is not None
-    assert len(entry) == 3, "版本戳必须是 (mtime_ns, size, digest) 三段"
+    # P1-10：版本戳扩成 5 段 (mtime_ns, size, digest, last_writer, written_at_ms)
+    # —— 后两位供 stale 回执回答「谁改的、什么时候」。判据仍要求登记侧就
+    # 算好摘要（第三段不能为空），否则比对失去基准。
+    assert len(entry) == 5, "版本戳必须是五段（含写者与写入时刻）"
     assert entry[2], "登记侧的内容摘要不能为空 —— 否则比对无意义"
 
 

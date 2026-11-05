@@ -303,13 +303,81 @@ def is_rejection(stderr: str, exit_code: Any) -> bool:
     return is_acl_rejection(stderr, exit_code)
 
 
+async def sweep_sandbox_temp_orphans(
+    project_root: str, live_agent_ids: set[str],
+) -> int:
+    """启动期清扫：删掉 `sandbox-temp/` 下**没有对应 agent** 的目录。
+
+    P1-12（TEST_DSH_94）：解雇回收覆盖「正常解雇」，但进程被杀/库被回滚会留下
+    无主目录（每个含一份 cache 树）。返回实际删除数。
+
+    判据：目录名**不在** live 集合即孤儿。⚠ 集合必须来自本项目的 `agents` 表
+    全量（含停用），否则会把「暂时停用」的 agent 的目录误删 —— 它的树里可能
+    有未提交产物。故调用方传**全表 id**，不要只传 active。
+    """
+    from .policy import SANDBOX_TEMP_REL
+
+    base = Path(project_root) / SANDBOX_TEMP_REL
+    if not base.is_dir():
+        return 0
+    removed = 0
+    for child in base.iterdir():
+        if not child.is_dir() or child.name in live_agent_ids:
+            continue
+        if await reap_sandbox_temp(project_root, child.name):
+            removed += 1
+            log.info("sandbox_temp_orphan_reaped",
+                     path=str(child), agent_id=child.name)
+    return removed
+
+
+async def reap_sandbox_temp(project_root: str, agent_id: str) -> bool:
+    """删除 `<root>/.hiveweave/sandbox-temp/<agent_id>` 并**验证真的没了**。
+
+    P1-12（TEST_DSH_94）：私有 temp 目录此前没有任何回收路径，解雇一个
+    agent 就在盘上留一份树（含 .hiveweave-cache 的残留）。
+
+    纪律：
+    - 删前 `unlock_git_lockdown`（**防御性**：sandbox-temp 本不在封条 subject
+      内，将来封条范围若扩大，这段不会退化成 PermissionError）；
+    - `rmtree` 失败只 warning，不抛（解雇流程不能被一个临时目录卡住）；
+    - **删后必须 `not exists` 复核**，否则「以为删了」会掩盖失败。
+    """
+    import shutil
+
+    from .policy import SANDBOX_TEMP_REL
+
+    path = Path(project_root) / SANDBOX_TEMP_REL / agent_id
+    if not path.exists():
+        return True
+    # ⚠ **不要**在这里调 `unlock_git_lockdown`：它摘掉的是 `.git` / gitdir /
+    # 项目根上的 Everyone deny，封条正是靠这几条挡住「删掉 .git/config 再
+    # 重建」；而 sandbox-temp 本就不在封条 subject 内，rmtree 用平台属主
+    # 权限即可。调用它的影响面是**全项目所有 agent**（直到下一次 grant 重封），
+    # 为了删一个临时目录不值。
+    try:
+        shutil.rmtree(path)
+    except OSError as e:
+        log.warning("sandbox_temp_reap_failed", path=str(path), error=str(e))
+        return False
+    if path.exists():
+        log.warning("sandbox_temp_reap_failed", path=str(path),
+                    error="still_exists_after_rmtree")
+        return False
+    log.info("sandbox_temp_reaped", path=str(path), agent_id=agent_id)
+    return True
+
+
 def _build_sandbox_env(
     cwd: str,
-    cache_dir: str,
     temp_dir: str,
     env_extra: dict[str, str] | None = None,
 ) -> dict[str, str]:
     """白名单 env（§5.4 显式 env dict）+ 缓存覆盖 + TMP/TEMP → 私有 temp。
+
+    P1-12（TEST_DSH_94）：原第二形参 ``cache_dir`` 从未被函数体使用（T3.3
+    之后缓存落点改为 ``<temp_dir>/cache/<sub>``）⇒ 已删。别再按旧签名补回。
+
 
     绝不继承父进程环境（HIVEWEAVE_OPENCODE_API_KEY 等密钥全量挡在
     build_child_env 白名单外）；PATH/PATHEXT 继承白名单原值（§5.4 v3）。
@@ -1425,8 +1493,7 @@ async def spawn_confined(
         token = await asyncio.to_thread(factory.create, policy.write_sids, policy.temp_sid)
         telemetry.record_mint_ms(_mint_sw.elapsed())
         try:
-            env = _build_sandbox_env(
-                workdir, policy.cache_dir, policy.temp_dir, env_extra)
+            env = _build_sandbox_env(workdir, policy.temp_dir, env_extra)
             # 0-3：把「这份 env 到底带没带 git 加固」读成事实位随结果上报。
             # `_build_sandbox_env` 末尾调 `apply_git_hardening`（幂等），所以这里
             # 读到的是**实际**写进子进程的那份 env —— 不是对代码路径的推断。

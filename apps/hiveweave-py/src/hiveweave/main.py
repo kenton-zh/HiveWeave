@@ -663,6 +663,28 @@ async def lifespan(app: FastAPI):
             async with sweep_sem:
                 n = await sweep_stale_agent_runs(p["workspace_path"])
                 swept += n  # await 后再累加（审计 M4：并发读改写丢计数）
+                # P1-12（TEST_DSH_94）：顺手清无主 sandbox-temp 目录。
+                # 判据用**全表** agent id（含停用）—— 只传 active 会误删停用
+                # agent 的目录，那里可能有未提交产物。best-effort，不阻断启动。
+                try:
+                    from hiveweave.db import project as project_db
+                    from hiveweave.services.acl_sandbox.service import (
+                        sweep_sandbox_temp_orphans,
+                    )
+
+                    conn = await project_db.ensure_project_db(p["workspace_path"])
+                    cur = await conn.execute("SELECT id FROM agents")
+                    live = {str(r[0]) for r in await cur.fetchall()}
+                    await cur.close()
+                    orphaned = await sweep_sandbox_temp_orphans(
+                        p["workspace_path"], live
+                    )
+                    if orphaned:
+                        log.info("sandbox_temp_orphans_swept",
+                                 project_id=p["id"], count=orphaned)
+                except Exception as e:  # noqa: BLE001
+                    log.debug("sandbox_temp_orphan_sweep_failed",
+                              project_id=p.get("id"), error=str(e))
 
         await asyncio.gather(*[_sweep_runs(p) for p in projects])
         if swept:

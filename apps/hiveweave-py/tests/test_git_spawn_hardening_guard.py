@@ -487,8 +487,8 @@ def test_sandbox_env_is_hardened(repo: Path, tmp_path: Path) -> None:
     for sub in ("cache", "temp"):
         (tmp_path / sub).mkdir()
 
-    sandbox_env = _build_sandbox_env(
-        str(work), str(tmp_path / "cache"), str(tmp_path / "temp"))
+    # P1-12：cache_dir 死形参已删
+    sandbox_env = _build_sandbox_env(str(work), str(tmp_path / "temp"))
 
     assert "GIT_CONFIG_COUNT" in sandbox_env, "沙箱 env 未接加固（P1-1 会静默失效）"
     got = {

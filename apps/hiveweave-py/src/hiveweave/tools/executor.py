@@ -482,9 +482,15 @@ TOOL_PARAM_SCHEMAS: dict[str, dict] = {
                 "description": (
                     "Optional. Another worktree's id in THIS project "
                     "(e.g. 'A461-b'): reads filePath from that tree "
-                    "(read-only). Use this instead of writing the other "
-                    "tree's path into your command — cross-tree paths are "
-                    "rejected for writes and shell."
+                    "(read-only). "
+                    # P1-11（TEST_DSH_94）：互斥条款必须写在**手写 schema** 里
+                    # —— `@tool` 上的文字模型看不见，所以同一条款写了也白发。
+                    "MUTUAL EXCLUSION: tree= accepts ONLY a normal project "
+                    "file path. `.hiveweave/{reports,shared,drafts,handoffs}/*` "
+                    "is looked up across trees automatically — do NOT pass "
+                    "tree= for those. Counter-example that is rejected: "
+                    "filePath='.hiveweave/reports/x.md' + tree='A730'. "
+                    "Cross-tree paths are also rejected for writes and shell."
                 ),
             },
         },

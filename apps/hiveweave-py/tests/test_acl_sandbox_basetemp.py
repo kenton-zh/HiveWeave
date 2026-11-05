@@ -257,8 +257,7 @@ async def test_sitecustomize_shim_written_and_in_env(ws: Path) -> None:
     assert shim.read_text(encoding="utf-8") == SHIM_SOURCE
 
     env = _build_sandbox_env(
-        str(ws), str(ws / ".hiveweave-cache"),
-        str(ws / ".hiveweave" / "sandbox-temp" / "A001"))
+        str(ws), str(ws / ".hiveweave" / "sandbox-temp" / "A001"))
     pp = env.get("PYTHONPATH", "")
     assert pp.split(os.pathsep)[0] == str(
         ws / ".hiveweave" / "sandbox-temp"), f"PYTHONPATH 应注入 shim 目录: {pp}"
@@ -268,8 +267,7 @@ async def test_env_pythonpath_merge_preserves_existing(ws: Path) -> None:
     """既有 PYTHONPATH（白名单透传）不丢 —— shim 目录前插。"""
     monkey_env_marker = r"D:\proj\sitefiles"
     env = _build_sandbox_env(
-        str(ws), str(ws / ".hiveweave-cache"),
-        str(ws / ".hiveweave" / "sandbox-temp" / "A001"),
+        str(ws), str(ws / ".hiveweave" / "sandbox-temp" / "A001"),
         env_extra={"PYTHONPATH": monkey_env_marker})
     parts = env["PYTHONPATH"].split(os.pathsep)
     assert parts[0] == str(ws / ".hiveweave" / "sandbox-temp")

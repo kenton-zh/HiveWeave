@@ -172,7 +172,7 @@ def _apply_single(patch: dict[str, Any], workspace_path: str) -> str:
             p.write_text(content, encoding="utf-8")
         except OSError as exc:
             return f"ERROR: {exc}"
-        record_file_version(p)
+        record_file_version(p, "apply_patch")
         size = len(content.encode("utf-8"))
         return f"Created {file_path} ({size} bytes)"
 
@@ -193,7 +193,7 @@ def _apply_single(patch: dict[str, Any], workspace_path: str) -> str:
         # #10（2026-09-11）：只给**动作**，不给版本证据（见
         # `check_file_version` 的 docstring —— 印两个相等的 size 是伪造
         # 证据）。typed code `FS_NOT_OBSERVED` 保留在文案里，便于机检/路由。
-        stale = check_file_version(p)
+        stale = check_file_version(p, with_writer=True)
         if stale:
             return (
                 f"ERROR: stale view: {file_path} changed since your last "
@@ -215,7 +215,7 @@ def _apply_single(patch: dict[str, Any], workspace_path: str) -> str:
                 p.write_text(new_content, encoding="utf-8")
             except OSError as exc:
                 return f"ERROR: {exc}"
-            record_file_version(p)
+            record_file_version(p, "apply_patch")
             return (f"Updated {file_path} ({count} occurrences replaced, "
                     f"replace_all=True)")
 
@@ -234,7 +234,7 @@ def _apply_single(patch: dict[str, Any], workspace_path: str) -> str:
                     p.write_text(new_content, encoding="utf-8")
                 except OSError as exc:
                     return f"ERROR: {exc}"
-                record_file_version(p)
+                record_file_version(p, "apply_patch")
                 old_lines = old_str.count("\n") + 1
                 new_lines = new_str.count("\n") + 1
                 line_diff = new_lines - old_lines
@@ -270,7 +270,7 @@ def _apply_single(patch: dict[str, Any], workspace_path: str) -> str:
             p.write_text(new_content, encoding="utf-8")
         except OSError as exc:
             return f"ERROR: {exc}"
-        record_file_version(p)
+        record_file_version(p, "apply_patch")
 
         old_lines = old_str.count("\n") + 1
         new_lines = new_str.count("\n") + 1

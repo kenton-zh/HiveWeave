@@ -152,7 +152,7 @@ async def test_m1_default_dacl_injection_required(ws: Path) -> None:
     token_no_inject = _create_restricted_token(
         policy.write_sids, policy.temp_sid, inject_default_dacl=False)
     try:
-        env = _build_sandbox_env(str(ws), policy.cache_dir, policy.temp_dir)
+        env = _build_sandbox_env(str(ws),  policy.temp_dir)
         r = await _run_token(runner, token_no_inject, ws, env,
                        _cmd("type f.txt | findstr alpha"))
         assert r["exit_code"] != 0, f"M1: 无注入管道应失败, got {r}"
@@ -187,7 +187,7 @@ async def test_m4_everyone_required_for_startup(ws: Path) -> None:
     token_no_everyone = _create_restricted_token(
         policy.write_sids, policy.temp_sid, include_everyone=False)
     try:
-        env = _build_sandbox_env(str(ws), policy.cache_dir, policy.temp_dir)
+        env = _build_sandbox_env(str(ws),  policy.temp_dir)
         r = await _run_token(runner, token_no_everyone, ws, env,
                              f'"{pwsh}" -NoProfile -Command "1+1"')
         assert r["exit_code"] != 0, f"M4: 无 Everyone pwsh 竟正常退出 {r}"
@@ -216,7 +216,7 @@ async def test_m5_workspace_sid_required_for_write(ws: Path) -> None:
     token_mut = _create_restricted_token(
         [policy.temp_sid], policy.temp_sid)
     try:
-        env = _build_sandbox_env(str(ws), policy.cache_dir, policy.temp_dir)
+        env = _build_sandbox_env(str(ws),  policy.temp_dir)
         r = await _run_token(runner, token_mut, ws, env,
                        _cmd(f"echo x > inside.txt"))
         assert r["exit_code"] != 0, "M5: 无 worktree SID 竟能写工作区"
@@ -249,7 +249,7 @@ async def test_m7_grant_mask_excludes_dacl_write(ws: Path) -> None:
 
     token = RestrictedTokenFactory().create(policy.write_sids, policy.temp_sid)
     try:
-        env = _build_sandbox_env(str(ws), policy.cache_dir, policy.temp_dir)
+        env = _build_sandbox_env(str(ws),  policy.temp_dir)
         # (a) icacls /grant 改 DACL 需要 WRITE_DAC
         r = await _run_token(runner, token, ws, env,
                        _cmd(f'icacls "{ws / "victim.txt"}" /grant everyone:F'))

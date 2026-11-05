@@ -97,7 +97,7 @@ def test_native_shaped_normalizes() -> None:
 def test_sandbox_env_env_extra() -> None:
     """env_extra 覆盖在白名单之上（dev server PORT 注入）。"""
     env = _build_sandbox_env(
-        r"D:\ws", r"D:\ws\.hiveweave-cache", r"D:\ws\tmp",
+        r"D:\ws", r"D:\ws\tmp",
         env_extra={"PORT": "3001", "VITE_PORT": "3001"},
     )
     assert env["PORT"] == "3001"

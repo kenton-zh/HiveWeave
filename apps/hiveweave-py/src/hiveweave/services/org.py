@@ -680,6 +680,18 @@ class OrgService:
             await cur.close()
 
             main_ws = await project_main_workspace(project_id)
+            # P1-12（TEST_DSH_94）：解雇时回收该 agent 的私有 sandbox-temp。
+            # best-effort —— 一个临时目录删不掉，不能把解雇流程卡住。
+            try:
+                from hiveweave.services.acl_sandbox.service import (
+                    reap_sandbox_temp,
+                )
+
+                if main_ws:
+                    await reap_sandbox_temp(str(main_ws), agent_id)
+            except Exception as e:  # noqa: BLE001
+                log.debug("dismiss_sandbox_temp_reap_failed",
+                          agent_id=(agent_id or "")[:12], error=str(e))
             dismissed_wt = (agent_before.get("workspace_path") or "").strip()
 
             async def _task_should_close_on_dismiss(t: dict) -> bool:

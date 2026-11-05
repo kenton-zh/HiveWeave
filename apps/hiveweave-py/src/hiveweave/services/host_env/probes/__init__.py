@@ -72,6 +72,10 @@ def register_builtin_probes() -> None:
         "workspace.cache_writable",
         _workspace_probes.probe_workspace_cache_writable,
         timing=ProbeTiming.LAZY,
-        description="项目缓存目录可写性（path 参数）；T3.3 前置",
+        # P1-12（TEST_DSH_94）：只说「目录可写」，不暗示缓存被使用 ——
+        # 实测 T3.3 后缓存落点已改到 agent 私有 temp，这个探针不证明任何
+        # 缓存命中。名字不改，避免历史探针清单断档。
+        description="项目缓存**目录**可创建可写性（path 参数）；"
+                    "只验目录可写，不证明缓存被使用",
     )
     _registered = True

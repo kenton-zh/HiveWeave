@@ -17,6 +17,7 @@ import hashlib
 import os
 import re
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -72,8 +73,11 @@ log = structlog.get_logger(__name__)
 # （MEMORY.md 纪律 #13）。
 _version_lock = threading.Lock()
 _VERSION_CACHE_CAP = 4096
-# 值 = (mtime_ns, size, digest)；digest 仅在"前两段相同"时才算，否则为 ""。
-_version_cache: dict[str, tuple[int, int, str]] = {}
+# 值 = (mtime_ns, size, digest, last_writer, written_at_ms)。
+# digest 仅在"前两段相同"时才算，否则为 ""。
+# P1-10（TEST_DSH_94）：后两位是「谁改的、什么时候」—— 回执靠它说人话，
+# 否则模型只知道「变了」，只能整份重读。
+_version_cache: dict[str, tuple[int, int, str, str, int]] = {}
 _HASH_CHUNK = 1 << 20  # 1MiB
 
 
@@ -103,7 +107,7 @@ def _stat_segments(path: str | Path) -> tuple[int, int]:
     return st.st_mtime_ns, st.st_size
 
 
-def record_file_version(path: str | Path) -> None:
+def record_file_version(path: str | Path, writer: str = "unknown") -> None:
     """登记一次成功访问后的文件版本（stat 失败静默跳过）。
 
     **记录时必须带内容摘要** —— 登记侧是"我看到了什么"，此处若懒惰不算
@@ -134,7 +138,9 @@ def record_file_version(path: str | Path) -> None:
     except OSError:
         return
     key = str(Path(path).resolve())
-    cur = (mtime_ns, size, _content_digest(path))
+    # P1-10：登记时记住「谁写的」。默认 unknown —— 漏改的调用点不会崩，
+    # 但回执会诚实地说「写入方未记录」。
+    cur = (mtime_ns, size, _content_digest(path), writer, int(time.time() * 1000))
     with _version_lock:
         if len(_version_cache) >= _VERSION_CACHE_CAP and key not in _version_cache:
             # 插入序淘汰最旧一半（dict 保插入序；audit P2-2 防无界增长）
@@ -143,7 +149,7 @@ def record_file_version(path: str | Path) -> None:
         _version_cache[key] = cur
 
 
-def check_file_version(path: str | Path) -> str | None:
+def check_file_version(path: str | Path, *, with_writer: bool = False) -> str | None:
     """返回「已变」的**动作指引**；无历史记录或未变化返回 None。
 
     #10（2026-09-11，用户拍板「只给动作，别叠加证据」）：**停止打印版本证据**。
@@ -177,8 +183,24 @@ def check_file_version(path: str | Path) -> str | None:
         known = _version_cache.get(key)
     if known is None:
         return None
-    # 前两段（廉价、O(1)）：不同即"确实变了"，无需读内容
+    # 前两段（廉价、O(1)）：不同 ⇒ **可能**变了，但不等于变。
+    # P1-10（TEST_DSH_94）：整文件重写（内容一字未改）会刷新 mtime/size ⇒
+    # 旧实现直接判 stale，模型被逼把同一份内容再读一遍（实测 16 次假拒里
+    # 5/5 全败形态就是这条）。这里补一次摘要比对：内容相同 ⇒ 放行并刷新 stat。
     if (known[0], known[1]) != (mtime_ns, size):
+        if known[2] and known[2] == _content_digest(path):
+            with _version_lock:
+                # 内容没变：刷新 stat，保留写者与时间
+                _version_cache[key] = (mtime_ns, size, known[2],
+                                       known[3], known[4])
+            return None
+        if with_writer:
+            _w = known[3] or "unknown"
+            _when = time.strftime("%H:%M:%S", time.localtime((known[4] or 0) / 1000))
+            if _w == "unknown":
+                return ("FS_NOT_OBSERVED — 有写入发生在你读过之后"
+                        f"（写入方未记录，约 {_when}）")
+            return (f"FS_NOT_OBSERVED — 自你读过之后，{_w} 在 {_when} 改过它")
         return "FS_NOT_OBSERVED"
     # 前两段相同 → 可能是"真的没变"，也可能是**同刻度同长度改写**。
     # 只有这里才付内容摘要的代价（原来会漏检的正是这个分支）。
@@ -1211,7 +1233,7 @@ async def read_file(
             f"\n\n[read from {cross_tree_src} via cross-tree read-only "
             "channel — writes stay confined to your own workspace]"
         )
-    record_file_version(full)
+    record_file_version(full, "read_file")
     return {"success": True, "output": body + suffix, "error": None}
 
 
@@ -1259,7 +1281,7 @@ async def write_file(
 
     size = len(content.encode("utf-8"))
     log.info("file.write", path=file_path, bytes=size)
-    record_file_version(p)
+    record_file_version(p, "write_file")
     return {"success": True,
             "output": (
                 f"Wrote {file_path} ({size} bytes)"

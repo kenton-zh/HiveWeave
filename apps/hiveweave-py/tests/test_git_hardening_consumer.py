@@ -237,9 +237,8 @@ def test_sandbox_env_carries_the_mark(tmp_path):
     `spawn_confined` 就是从这里读"实测"值的。"""
     from hiveweave.services.acl_sandbox.service import _build_sandbox_env
 
-    env = _build_sandbox_env(
-        str(tmp_path), str(tmp_path / "cache"), str(tmp_path / "temp"), None
-    )
+    # P1-12：第二形参 cache_dir 从未被使用，已删（T3.3 后缓存落点在 temp_dir）
+    env = _build_sandbox_env(str(tmp_path), str(tmp_path / "temp"), None)
     assert git_hardened(env) is True, sorted(env)[:5]
     assert env[GIT_HARDENING_MARK] == "1"
     assert env["GIT_CONFIG_COUNT"] not in ("", "0", None)

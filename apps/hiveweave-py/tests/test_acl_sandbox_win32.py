@@ -414,7 +414,7 @@ async def test_long_running_watcher_and_terminate(ws: Path) -> None:
     factory = svc.RestrictedTokenFactory()
     token = await asyncio.to_thread(factory.create, policy.write_sids, policy.temp_sid)
     try:
-        env = _build_sandbox_env(str(ws), policy.cache_dir, policy.temp_dir)
+        env = _build_sandbox_env(str(ws),  policy.temp_dir)
         job = await _ensure_runner().run_long_running(
             token, _cmd("ping -n 30 127.0.0.1 > nul"), str(ws), env)
         await asyncio.sleep(0.5)
@@ -449,7 +449,7 @@ async def test_m8_long_running_does_not_starve_foreground(ws: Path) -> None:
     factory = svc.RestrictedTokenFactory()
     token = await asyncio.to_thread(factory.create, policy.write_sids, policy.temp_sid)
     try:
-        env = _build_sandbox_env(str(ws), policy.cache_dir, policy.temp_dir)
+        env = _build_sandbox_env(str(ws),  policy.temp_dir)
         runner = _ensure_runner()
         jobs = []
         try:
