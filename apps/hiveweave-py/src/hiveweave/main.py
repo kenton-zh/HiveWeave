@@ -729,129 +729,156 @@ async def lifespan(app: FastAPI):
     # cleaned up by _migrate_meta_schema() in meta.py (DROP TABLE IF EXISTS).
     # Agent routing is now handled by AgentRouter (in-memory) rebuilt at startup.
 
-    # 2c. Recover stale git worktrees for executor agents
+    # 2c. Recover stale git worktrees for executor agents —— **后台执行**
     # If a worktree directory was deleted (e.g., by sandbox cleanup or manual
     # deletion), the git branch ref remains and blocks re-creation with -b.
     # Step 1: prune stale worktree metadata. Step 2: re-create missing worktrees
     # for active executor agents and update their workspace_path in DB.
-    try:
-        from hiveweave.services.git_worktree import GitWorktreeService, _git
-        from hiveweave.db import meta as meta_db
-        from hiveweave.db import project as project_db
-        import time as _wt_time
-        projects = await meta_db.query(
-            "SELECT id, workspace_path FROM projects WHERE 1=1"
-        )
-        recovered = 0
-        for p in projects:
-            ws = p["workspace_path"]
-            if not ws or not (Path(ws) / ".git").exists():
-                continue
-            # Prune stale worktree metadata
-            await _git(["worktree", "prune"], ws)
-            # Find writer agents (executor + builder coordinator) with missing
-            # worktrees (agents 表在 per-project DB)；CEO/HR 强制项目根，跳过
-            try:
-                proj_conn = await project_db.get_project_db_by_project_id(p["id"])
-            except project_db.ProjectDbError:
-                continue
-            agent_cursor = await proj_conn.execute(
-                "SELECT id, name, role, short_id, workspace_path, permission_type "
-                "FROM agents WHERE project_id=? AND status='active' "
-                "AND permission_type IN ('executor', 'coordinator')",
-                [p["id"]],
-            )
-            agents = await agent_cursor.fetchall()
-            await agent_cursor.close()
-            from hiveweave.services.git_worktree import agent_gets_write_worktree
-            agents = [a for a in agents if agent_gets_write_worktree(dict(a))]
-            gwt = GitWorktreeService()
-            for a in agents:
-                short_id = a["short_id"]
-                cur_ws = a["workspace_path"] or ""
-                # Check if worktree directory exists
-                if cur_ws and Path(cur_ws).exists() and (Path(cur_ws) / ".git").exists():
-                    # Clear stale worktree_error left by soft-fail races
-                    # (tree healthy but error string never wiped).
-                    try:
-                        row_err = await proj_conn.execute(
-                            "SELECT worktree_error FROM agents WHERE id=?",
-                            [a["id"]],
-                        )
-                        err_row = await row_err.fetchone()
-                        await row_err.close()
-                        if err_row and err_row[0]:
-                            await proj_conn.execute(
-                                "UPDATE agents SET worktree_error=NULL, "
-                                "updated_at=? WHERE id=?",
-                                [int(_wt_time.time() * 1000), a["id"]],
-                            )
-                            await proj_conn.commit()
-                            log.info(
-                                "worktree_error_cleared_healthy",
-                                agent_id=a["id"],
-                                short_id=short_id,
-                            )
-                    except Exception:
-                        pass
-                    continue  # Worktree is fine
-                # Recreate
-                role = a["role"] or "developer"
-                result = await gwt.create(
-                    workspace_path=ws,
-                    short_id=short_id,
-                    task_name=role,
+    #
+    # 关键路径纪律（2026-11-18 实测）：本段曾在 lifespan 里串行跑完全部项目，
+    # 单个空壳要 rmtree + 全量检出（实测 21349 文件 / 1.9 GB，单棵 3-5 min），
+    # 把 :4000 的 bind 一起堵住 ⇒ 外部表现是「后端没启动」（start-all.bat 8s
+    # 超时误报、隐藏窗口吞掉 stderr）。改为 create_task：**先绑口，再修复**。
+    # 修复窗口内该 agent 的 worktree 暂不可用 —— 与改造前语义一致（原本也是
+    # 启动尾段才建好），但不再拖累服务可用性。ACL 回填必须排在它之后（见下）。
+    async def _recover_worktrees(projs: list) -> None:
+        try:
+            from hiveweave.services.git_worktree import GitWorktreeService, _git
+            from hiveweave.db import project as project_db
+            import time as _wt_time
+            recovered = 0
+            for p in projs:
+                ws = p["workspace_path"]
+                if not ws or not (Path(ws) / ".git").exists():
+                    continue
+                # Prune stale worktree metadata
+                await _git(["worktree", "prune"], ws)
+                # Find writer agents (executor + builder coordinator) with missing
+                # worktrees (agents 表在 per-project DB)；CEO/HR 强制项目根，跳过
+                try:
+                    proj_conn = await project_db.get_project_db_by_project_id(p["id"])
+                except project_db.ProjectDbError:
+                    continue
+                agent_cursor = await proj_conn.execute(
+                    "SELECT id, name, role, short_id, workspace_path, permission_type "
+                    "FROM agents WHERE project_id=? AND status='active' "
+                    "AND permission_type IN ('executor', 'coordinator')",
+                    [p["id"]],
                 )
-                if result.get("success") and result.get("path"):
-                    # BUG-FIX: 直接用 proj_conn 更新，不走 project_db.execute(agent_id)。
-                    # 后者依赖 agent_router 内存映射，启动恢复时映射可能尚未包含
-                    # 新创建的 agent，导致 "No project DB found for agent" 错误。
-                    await proj_conn.execute(
-                        "UPDATE agents SET workspace_path=?, worktree_error=NULL, "
-                        "updated_at=? WHERE id=?",
-                        [result["path"], int(_wt_time.time() * 1000), a["id"]],
+                agents = await agent_cursor.fetchall()
+                await agent_cursor.close()
+                from hiveweave.services.git_worktree import agent_gets_write_worktree
+                agents = [a for a in agents if agent_gets_write_worktree(dict(a))]
+                gwt = GitWorktreeService()
+                for a in agents:
+                    short_id = a["short_id"]
+                    cur_ws = a["workspace_path"] or ""
+                    # Check if worktree directory exists
+                    if cur_ws and Path(cur_ws).exists() and (Path(cur_ws) / ".git").exists():
+                        # Clear stale worktree_error left by soft-fail races
+                        # (tree healthy but error string never wiped).
+                        try:
+                            row_err = await proj_conn.execute(
+                                "SELECT worktree_error FROM agents WHERE id=?",
+                                [a["id"]],
+                            )
+                            err_row = await row_err.fetchone()
+                            await row_err.close()
+                            if err_row and err_row[0]:
+                                await proj_conn.execute(
+                                    "UPDATE agents SET worktree_error=NULL, "
+                                    "updated_at=? WHERE id=?",
+                                    [int(_wt_time.time() * 1000), a["id"]],
+                                )
+                                await proj_conn.commit()
+                                log.info(
+                                    "worktree_error_cleared_healthy",
+                                    agent_id=a["id"],
+                                    short_id=short_id,
+                                )
+                        except Exception:
+                            pass
+                        continue  # Worktree is fine
+                    # Recreate
+                    role = a["role"] or "developer"
+                    result = await gwt.create(
+                        workspace_path=ws,
+                        short_id=short_id,
+                        task_name=role,
                     )
-                    await proj_conn.commit()
-                    recovered += 1
-                    log.info("worktree_recovered",
-                             agent_id=a["id"], short_id=short_id,
-                             path=result["path"])
-                else:
-                    err = result.get("message") or "worktree recover failed"
-                    # BUG-4: create may report failure while tree already exists
-                    from hiveweave.services.git_worktree import (
-                        _has_git,
-                        _worktree_path,
-                    )
-
-                    expected = _worktree_path(ws, short_id)
-                    if _has_git(expected):
+                    if result.get("success") and result.get("path"):
+                        # BUG-FIX: 直接用 proj_conn 更新，不走 project_db.execute(agent_id)。
+                        # 后者依赖 agent_router 内存映射，启动恢复时映射可能尚未包含
+                        # 新创建的 agent，导致 "No project DB found for agent" 错误。
                         await proj_conn.execute(
                             "UPDATE agents SET workspace_path=?, worktree_error=NULL, "
                             "updated_at=? WHERE id=?",
-                            [expected, int(_wt_time.time() * 1000), a["id"]],
+                            [result["path"], int(_wt_time.time() * 1000), a["id"]],
                         )
                         await proj_conn.commit()
                         recovered += 1
-                        log.info(
-                            "worktree_recovered_after_soft_fail",
-                            agent_id=a["id"],
-                            short_id=short_id,
-                            path=expected,
-                            soft_error=err,
-                        )
+                        log.info("worktree_recovered",
+                                 agent_id=a["id"], short_id=short_id,
+                                 path=result["path"])
                     else:
-                        await proj_conn.execute(
-                            "UPDATE agents SET worktree_error=?, updated_at=? WHERE id=?",
-                            [err, int(_wt_time.time() * 1000), a["id"]],
+                        err = result.get("message") or "worktree recover failed"
+                        # BUG-4: create may report failure while tree already exists
+                        from hiveweave.services.git_worktree import (
+                            _has_git,
+                            _worktree_path,
                         )
-                        await proj_conn.commit()
-                        log.warning("worktree_recover_failed",
-                                    agent_id=a["id"], short_id=short_id,
-                                    error=err)
-        log.info("worktree_recovery_done", recovered=recovered)
+
+                        expected = _worktree_path(ws, short_id)
+                        if _has_git(expected):
+                            await proj_conn.execute(
+                                "UPDATE agents SET workspace_path=?, worktree_error=NULL, "
+                                "updated_at=? WHERE id=?",
+                                [expected, int(_wt_time.time() * 1000), a["id"]],
+                            )
+                            await proj_conn.commit()
+                            recovered += 1
+                            log.info(
+                                "worktree_recovered_after_soft_fail",
+                                agent_id=a["id"],
+                                short_id=short_id,
+                                path=expected,
+                                soft_error=err,
+                            )
+                        else:
+                            await proj_conn.execute(
+                                "UPDATE agents SET worktree_error=?, updated_at=? WHERE id=?",
+                                [err, int(_wt_time.time() * 1000), a["id"]],
+                            )
+                            await proj_conn.commit()
+                            log.warning("worktree_recover_failed",
+                                        agent_id=a["id"], short_id=short_id,
+                                        error=err)
+            log.info("worktree_recovery_done", recovered=recovered)
+        except Exception as e:
+            log.warning("worktree_recovery_init_failed", error=str(e))
+
+    try:
+        from hiveweave.db import meta as meta_db
+
+        # ⚠ 必须在下面「4. 重启后全员下班」（UPDATE projects SET is_started=0）
+        # **之前**取快照 —— is_started 就是"上一轮在上班"的唯一来源，取晚了全是 0。
+        projects = await meta_db.query(
+            "SELECT id, workspace_path, is_started FROM projects WHERE 1=1"
+        )
     except Exception as e:
-        log.warning("worktree_recovery_init_failed", error=str(e))
+        log.warning("worktree_recovery_projects_query_failed", error=str(e))
+        projects = []
+    # 只恢复「上一轮在上班」的项目（is_started=1）。Bug K 之后重启即全员下班，
+    # worktree 有 lazy-ensure 按需创建路径 ⇒ 未上班项目不必在启动时全量检出。
+    # 实测本机存量：53 个项目 / 106 个代理缺树，按单棵 3-5 min 算是数小时磁盘，
+    # 这正是「启动很久 + 电脑卡死」的另一半来源（后台长跑，且无人在用）。
+    recovery_projects = [p for p in projects if p["is_started"]]
+    log.info(
+        "worktree_recovery_scope",
+        total=len(projects),
+        scheduled=len(recovery_projects),
+    )
+    recovery_task = asyncio.create_task(_recover_worktrees(recovery_projects))
 
     # P1 (spec §7.1 M-5)：ACL 沙箱启动回填 —— 存量项目 + worktree 逐个后台
     # verify-then-skip（串行防 IO 风暴；沙箱 off 时 no-op）。
@@ -868,6 +895,11 @@ async def lifespan(app: FastAPI):
                     from hiveweave.services.acl_sandbox.temppatch import (
                         probe_private_temp,
                     )
+
+                    # 顺序纪律（2026-11-18）：worktree 恢复已改为后台任务，封条与
+                    # 私有 temp 探针必须排在它之后 —— 否则本轮新建的工作树拿不到
+                    # ACL/锚点，要等下次重启才补（安全语义倒退）。
+                    await recovery_task
 
                     projs = await meta_db.query(
                         "SELECT id, workspace_path FROM projects WHERE 1=1"
@@ -1193,6 +1225,21 @@ async def lifespan(app: FastAPI):
         cache_warmer.cancel_all()
     except Exception as e:
         log.warning("cache_warmer_shutdown_cancel_failed", error=str(e))
+
+    # 后台 worktree 恢复任务必须先取消（2026-11-18 审计 B）：它持有 per-project
+    # aiosqlite 连接，若活到 close_project_dbs 之后，下一个 await 会撞「连接已
+    # 关闭」并产生未取回异常，task 还可能继续对外写。中途被杀只会留下没建完的
+    # 树 —— 由下次启动的 husk 修复路径收敛（不承诺"取消即干净"，只承诺不越界）。
+    try:
+        if not recovery_task.done():
+            recovery_task.cancel()
+            try:
+                await recovery_task
+            except asyncio.CancelledError:
+                pass
+            log.warning("worktree_recovery_cancelled_at_shutdown")
+    except Exception as e:
+        log.warning("worktree_recovery_cancel_failed", error=str(e))
 
     # Close DBs
     await close_project_dbs()
