@@ -1275,6 +1275,12 @@ Gemfile.lock -text
                     ),
                 })
             last_error = out
+            # 检出超时 ≠ 参数不对：换 base 重试只会把整棵检出（实测 3-5 min、
+            # WORKTREE_ADD_TIMEOUT=1800s）再付一次，三次尝试最坏 1.5h（审计 E）。
+            # 而且 Windows 上 proc.kill 杀不掉 git 子进程树，git 往往仍在写盘、
+            # 树最终是完好的 —— 直接落到下方 `_has_git(path)` 的 heal 判据。
+            if "timed out after" in (out or ""):
+                break
             # branch_exists detection can miss (format/race); -b then fails with
             # "a branch named X already exists" — or path husk left → clear + attach.
             err_l = (out or "").lower()

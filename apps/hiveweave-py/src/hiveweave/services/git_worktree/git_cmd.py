@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import os
 
-from .constants import GIT_TIMEOUT
+from .constants import GIT_TIMEOUT, WORKTREE_ADD_TIMEOUT
 from .git_anchor import anchor_for_git, ensure_gitdir_recorded, is_anchor_refusal
 
 
@@ -147,7 +147,8 @@ def _git_sync(args: list[str], cwd: str, timeout: float = GIT_TIMEOUT,
 
 
 async def git_worktree_add_recorded(
-    workspace_path: str, worktree_path: str, add_args: list[str]
+    workspace_path: str, worktree_path: str, add_args: list[str],
+    timeout: float = WORKTREE_ADD_TIMEOUT,
 ) -> tuple[bool, str]:
     """`git worktree add` 的**全库唯一出口**（批26-B / A673：add→record 单点）。
 
@@ -161,7 +162,7 @@ async def git_worktree_add_recorded(
     一律走本函数（`add_args` 不含前导 ``["worktree", "add"]``）。
     """
     ok, out = await _git(["worktree", "add", *add_args], workspace_path,
-                         project_root=workspace_path)
+                         timeout=timeout, project_root=workspace_path)
     if ok:
         ensure_gitdir_recorded(workspace_path, worktree_path,
                                source="git_worktree_add_recorded")

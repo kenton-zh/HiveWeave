@@ -177,6 +177,12 @@ _create_locks: dict[str, asyncio.Lock] = {}
 _create_locks_guard = asyncio.Lock()
 CHECKPOINT_PREFIX = "checkpoint:"
 GIT_TIMEOUT = 30.0
+# `git worktree add` 是**全量检出**，不是普通查询命令：实测 21349 文件 / 1.9 GB
+# 的仓库单棵要 3-5 min。沿用 GIT_TIMEOUT=30s 会让它必然"超时失败"，而 Windows 上
+# `proc.kill()` 并不会杀掉 git 的子进程树 ⇒ git 继续写盘、平台同时判失败并重试，
+# 两个 git 抢同一棵树（2026-11-18 实测：日志报 timed out，目录其实在继续增长，
+# 最后靠 create_healed_existing 兜住）。检出类命令单独给长超时。
+WORKTREE_ADD_TIMEOUT = 1800.0
 SLUG_MAX_LEN = 40
 
 # slugify regexes (契约 09: 保留 CJK \u4e00-\u9fff)
