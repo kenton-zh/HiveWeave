@@ -550,10 +550,14 @@ class HttpStreamMixin:
             isinstance(m, dict) and bool(m.get("images")) for m in req_messages
         )
         stripped_retry = False
-        body = provider.build_body(
+        from hiveweave.llm.provider import build_body_compat
+
+        body = build_body_compat(
+            provider,
             messages=req_messages,
             stream=True,
             tools=tools,
+            prompt_cache_key=agent_id,
         )
 
         body_json = json.dumps(body, ensure_ascii=False)
@@ -776,10 +780,12 @@ class HttpStreamMixin:
                 mark_image_unsupported(provider.base_url, provider.model_name)
                 stripped_retry = True
                 req_messages = _strip_images_for_retry(req_messages)
-                body = provider.build_body(
+                body = build_body_compat(
+                    provider,
                     messages=req_messages,
                     stream=True,
                     tools=tools,
+                    prompt_cache_key=agent_id,
                 )
                 try:
                     return await do_request()

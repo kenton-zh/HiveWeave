@@ -29,7 +29,7 @@ from unittest.mock import patch
 import pytest
 
 from hiveweave.llm.provider import ApiFormat, ProviderConfig, provider_factory
-from hiveweave.services.cache_warmer import cache_warmer
+from hiveweave.services.request_snapshot import request_snapshots
 
 TOOLS = [
     {"type": "function", "function": {"name": "read_file"}},
@@ -72,10 +72,10 @@ _SUMMARY_PAYLOAD = {
 
 @pytest.fixture(autouse=True)
 def _clean_warm_state():
-    """cache_warmer 快照是进程级单例 —— 用例间清场。"""
-    cache_warmer._latest.clear()
+    """request_snapshots 快照是进程级单例 —— 用例间清场。"""
+    request_snapshots._latest.clear()
     yield
-    cache_warmer._latest.clear()
+    request_snapshots._latest.clear()
 
 
 class _Resp:
@@ -119,7 +119,7 @@ def _provider(model_id: str = "m") -> ProviderConfig:
 
 def _arm_snapshot(agent_id: str, messages: list[dict], **mc_overrides):
     """arming：伪造「上次真实主请求」快照（observe_request 生产形态）。"""
-    cache_warmer.observe_request(
+    request_snapshots.observe_request(
         agent_id=agent_id,
         project_id=None,
         model_config={**_SNAPSHOT_MC, **mc_overrides},

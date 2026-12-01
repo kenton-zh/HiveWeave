@@ -1320,12 +1320,28 @@ async def escalate_turn_interruption(agent: Any, *, reason: str) -> None:
         )
 
 async def _flush_pending_usage(agent: Any, *, reason: str = "interrupted") -> None:
-    """P1-6：把 agent._pending_usage（streamer 实时推送的每轮 usage）补落库。
+    """P1-6 + P1-5：把 agent._pending_usage 未落库后缀补落库（零双计）。
 
     覆盖所有中断面（用户 cancel / safety timeout / force interrupt）——
-    stream 被中断时 result 永不返回，正常路径的 record_rounds 不会执行，
-    sink 里已累积的 usage 若不补写会蒸发。best-effort 不阻塞恢复流程。
+    stream 被中断时 result 永不返回，若存在 ``_usage_flusher`` 先等待其
+    在途异步单轮任务完成并仅补写未落尾部。best-effort 不阻塞恢复流程。
     """
+    flusher = getattr(agent, "_usage_flusher", None)
+    if flusher is not None:
+        agent._usage_flusher = None
+        try:
+            drained = await flusher.flush_and_drain(clear=True)
+        except Exception as e:
+            log.warning("interrupted_usage_flush_failed", agent_id=agent.id, error=str(e))
+            return
+        if drained:
+            log.info(
+                "interrupted_usage_flushed",
+                agent_id=agent.id,
+                reason=reason,
+                rounds=len(drained),
+            )
+            return
     _pending = getattr(agent, "_pending_usage", None)
     if not _pending:
         # R3 P2-3：流零 chunk 即被掐（请求已发起、无 round 返回）时 flush 为空。

@@ -361,6 +361,8 @@ class TokenMeter:
         run_id: str | None = None,
         task_id: str | None = None,
         request_type: str = "main",
+        *,
+        round_offset: int = 0,
     ) -> None:
         """批量落库一轮或多轮 usage（主对话 / 子代理路径）。
 
@@ -399,7 +401,8 @@ class TokenMeter:
         # 变成可查数字。
         first_round = rounds[0] if isinstance(rounds[0], dict) else None
         is_cold_start = bool(
-            first_round
+            round_offset == 0
+            and first_round
             and int(first_round.get("cache_read", 0) or 0) == 0
             and int(first_round.get("cache_creation", 0) or 0) == 0
             and int(first_round.get("input", 0) or 0) > 0
@@ -436,7 +439,7 @@ class TokenMeter:
                     int(r.get("cache_creation", 0) or 0),
                     int(r.get("total", 0) or 0),
                     int(r.get("duration_ms", 0) or 0),
-                    1 if (i == 0 and is_cold_start) else 0,
+                    1 if (round_offset == 0 and i == 0 and is_cold_start) else 0,
                     creation_unreported,
                     _timeout_layer,
                     # P2 观测（八轮 TEST_DSH_38）：优先用 streamer 逐次记录

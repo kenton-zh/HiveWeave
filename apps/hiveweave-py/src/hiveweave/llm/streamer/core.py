@@ -37,6 +37,20 @@ log = structlog.get_logger(__name__)
 _LAST_MODEL_BY_AGENT: dict[str, str] = {}
 
 
+def _classify_stream_exception(exc: BaseException) -> tuple[str | None, str, bool]:
+    """区分本地资源/内存异常与远端 provider 故障。
+
+    返回 ``(error_code, display_message, trip_circuit_breaker)``：
+    - ``MemoryError`` 等本地异常空串时兜底类名（不再变 ``Unknown LLM error``），
+      设稳定 ``local_memory_error`` 且 **不** 污染 provider 熔断器。
+    """
+    err_msg = str(exc).strip() or type(exc).__name__
+    err_code = getattr(exc, "error_code", None)
+    if isinstance(exc, MemoryError):
+        return (err_code or "local_memory_error", err_msg, False)
+    return (err_code, err_msg, True)
+
+
 def reset_model_cold_start_registry(agent_id: str | None = None) -> None:
     """清空 cold-start 检测基准（测试隔离用；None = 全量）。"""
     if agent_id is None:
@@ -156,7 +170,7 @@ class Streamer(
         # 同一 run 内 agent 主循环因 transport 错误重开 stream() 时，转移态
         # 跨调用续用（不回跳主模型）；下回合新实例自然恢复主模型。
         _fo = self._failover_state()
-        _fo.bind_primary(model_config)
+        _fo.bind_primary(model_config, agent_id=agent_id)
         model_config = _fo.effective_config(model_config)
         provider = self._provider_factory.create(model_config)
         provider_name = model_config.get("name") or "primary"
@@ -315,19 +329,24 @@ class Streamer(
             result["error_code"] = TURN_BUDGET_EXHAUSTED_ERROR_CODE
             return _stamp_error_identity(result)
         except Exception as e:
-            await self._circuit_breaker.report_failure(
-                provider_name, error_code=getattr(e, "error_code", None)
-            )
+            err_code, err_msg, trip_breaker = _classify_stream_exception(e)
+            if trip_breaker:
+                await self._circuit_breaker.report_failure(
+                    provider_name, error_code=err_code
+                )
             log.exception(
                 "stream_error",
                 agent_id=agent_id,
-                error=str(e),
-                error_code=getattr(e, "error_code", None),
+                error=err_msg,
+                error_code=err_code,
+                exc_type=type(e).__name__,
             )
             await self._fire_delta(on_delta, {
-                "type": "error", "content": str(e)
+                "type": "error", "content": err_msg
             })
-            return _stamp_error_identity(self._error_result(str(e), start_time))
+            return _stamp_error_identity(
+                self._error_result(err_msg, start_time, error_code=err_code)
+            )
         finally:
             await self._fire_delta(on_delta, {"type": "done"})
 
@@ -448,6 +467,7 @@ class Streamer(
         start_time: float,
         error_status: int | None = None,
         error_headers: dict[str, str] | None = None,
+        error_code: str | None = None,
     ) -> dict:
         """构建错误结果 dict。
 
@@ -473,5 +493,6 @@ class Streamer(
                 else {}
             ),
             **({"error_headers": error_headers} if error_headers else {}),
+            **({"error_code": error_code} if error_code else {}),
         }
 

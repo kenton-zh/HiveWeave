@@ -186,8 +186,8 @@ async def _assert_meta_columns(conn: aiosqlite.Connection) -> None:
     """Meta 侧建表自检（I6，fixplan 批 11）：关键列缺失 = 迁移断裂 = fail-loud。
 
     与 db/project.py 对 ``PROJECT_DB_COLUMN_CHECKS`` 的消费同构
-    （TEST_DSH_37 P0-① 防护）：价格列缺失 ⇒ 唯一价格源断裂 ⇒ cache_warmer
-    全量退化为「价格不可得 ⇒ 永不武装」，必须启动即崩而不是静默丢功能。
+    （TEST_DSH_37 P0-① 防护）：价格列缺失 ⇒ 迁移断裂 ⇒ 必须启动即崩
+    而不是静默丢列。
     ⚠ 为什么在 Meta 侧单独立检而不用 PROJECT_DB_COLUMN_CHECKS：llm_models
     是 Meta 表，per-project DB 没有它 —— 见 db/schema.py::META_DB_COLUMN_CHECKS。
     """

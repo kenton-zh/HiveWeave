@@ -49,13 +49,13 @@ def warm_main_prefix_gate(
       （默认开，config.compaction_working_set_warm_prefix；批25 一度
       让 compaction_conversation / compaction_memory 通道复用，批26
       回退后仅 working_set 通道消费本门）；
-    - **快照存在**：``cache_warmer.latest_snapshot`` —— 前缀来源 =
+    - **快照存在**：``request_snapshots.latest_snapshot`` —— 前缀来源 =
       agent 每次真实请求收尾时 observe 的 wire 形态（agent.py）；
     - **同缓存域**：快照的 model_id/base_url 与当前 provider 一致
       （failover 换模型 / 专用 compactor 模型不同 ⇒ 换域 ⇒ 前缀必然
       miss ⇒ 冷 run）；
     - **新鲜度**：距上次真实请求 ≤ 协议缓存窗口
-      （``estimate_prompt_cache_ttl_ms``，与 cache_warmer 同源推断；
+      （``request_snapshot.estimate_prompt_cache_ttl_ms``；
       无 TTL 证据的协议（google 等）不判暖）；
     - **前缀未被改写**：快照 messages 必须是当前 messages 的原样前缀
       （逐字节）—— 主链路 prune/trim 改写过 ⇒ 前缀缓存早已在那个点
@@ -100,12 +100,12 @@ def warm_main_prefix_gate(
             settings, "compaction_working_set_warm_prefix", True
         ):
             return None
-        from hiveweave.services.cache_warmer import (
-            cache_warmer,
+        from hiveweave.services.request_snapshot import (
             estimate_prompt_cache_ttl_ms,
+            request_snapshots,
         )
 
-        snap = cache_warmer.latest_snapshot(agent_id)
+        snap = request_snapshots.latest_snapshot(agent_id)
         if not snap:
             return None
         mc = snap.get("model_config") or {}
@@ -617,7 +617,10 @@ class ContextMixin:
         ]
         url = provider.build_url()
         headers = provider.build_headers(session_id=session_id)
-        body = provider.build_body(
+        from hiveweave.llm.provider import build_body_compat
+
+        body = build_body_compat(
+            provider,
             messages=summary_messages,
             stream=False,
             temperature=0.3,
@@ -629,7 +632,10 @@ class ContextMixin:
             # 本请求与主链路同 session（build_headers 已对齐），补上同源
             # tools 后不再平白换域。
             tools=tools,
+            prompt_cache_key=session_id,
         )
+        from hiveweave.conversation.compaction import COMPACTION_TIMEOUT_S
+
         client = provider.build_client()
         try:
             _t0 = time.monotonic()
@@ -639,7 +645,7 @@ class ContextMixin:
                     headers=headers,
                     content=json.dumps(body, ensure_ascii=False).encode("utf-8"),
                 ),
-                timeout=30.0,
+                timeout=COMPACTION_TIMEOUT_S,
             )
             _elapsed_ms = int((time.monotonic() - _t0) * 1000)
             if resp.status_code != 200:

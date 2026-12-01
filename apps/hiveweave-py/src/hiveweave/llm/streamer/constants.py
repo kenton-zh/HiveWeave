@@ -122,11 +122,11 @@ SAFETY_BUFFER_TOKENS = 20_000
 CONTEXT_TRIM_TRIGGER_RATIO = 0.95
 """输入预算占用达到该比例时才硬截断历史（保留 system 头 + 最近 turn）。"""
 
-CONTEXT_TRIM_RETAIN_RATIO = 0.85
+CONTEXT_TRIM_RETAIN_RATIO = 0.70
 """硬截断的目标保留线：裁到 usable × 此值，而非触发线 0.95。
 
-与触发线之间留 10% 滞回带——上下文持续贴近上限时不会连续轮次
-「涨一点→裁一点」每轮改写尾部前缀（opencode 历史改写滞回口径）。
+P1-1 (s3-clone_26): 从 0.85 拉宽至 0.70，与触发线之间留 25% 滞回带——避免
+上下文贴近上限时每隔几步就重剪前缀打碎 KV 缓存（opencode 历史改写滞回口径）。
 """
 
 # DSH compaction-basic: pressure at 0.8 × window, retain tail 0.16 × window.
@@ -196,8 +196,8 @@ ABORTED_STOP_REASON = "aborted"
 def continue_sentinel_text() -> str:
     """T16 三期：续跑哨兵的挂起话术按模式分流（auto 下 commit_turn 已下架）。
 
-    ⚠ 哨兵文本进入请求前缀（cache key）：http_stream 与 cache_warmer
-    重放**必须**同源调用本函数，勿各写一份文案（P1-3 教训）。
+    ⚠ 哨兵文本进入请求前缀（cache key）：任何需要复刻主链路 wire 形状的
+    调用方**必须**同源调用本函数，勿各写一份文案（P1-3 教训）。
 
     批26-A（回合收尾契约设计收敛）：auto 分支文案改为**形状真实**的机械
     续跑陈述 —— 旧文案「The platform treats your work as still open, so

@@ -10,7 +10,9 @@
 
 from typing import Awaitable, Callable
 
+import asyncio
 import inspect
+import json
 import os
 import structlog
 import time
@@ -47,6 +49,11 @@ def _compaction_ratio() -> float:
         return 0.99
     return r
 SUMMARY_TEMPERATURE = 0.3
+# P0-2 (s3-clone_26): 压缩单次调用总墙钟上限（默认 120s，旧值 30s 导致 19/37 次失败退硬剪）。
+COMPACTION_TIMEOUT_S = float(
+    os.environ.get("HIVEWEAVE_COMPACTION_TIMEOUT_S", "120.0")
+)
+COMPACTION_READ_TIMEOUT_S = min(COMPACTION_TIMEOUT_S, 90.0)
 # 摘要预算回退值：模型行没有 max_output_tokens（旧数据/未探测）时使用。
 # 对齐 opencode：压缩调用不设小 max_tokens，直接用模型配置的输出上限
 # （TEST18 巡检 P0：曾用 2000 首试，reasoning 模型把预算花在思考链上
@@ -270,18 +277,22 @@ class Compaction:
             return messages[-2:] if len(messages) > 2 else list(messages)
         result = list(messages)
         # 窗内有工具输出才启用保护；纯散文窗维持旧语义（裁到最少）
+        # P0-2 (s3-clone_26): protected_start 是原列表的下标，必须折算成受保护尾长
+        # protected_tail = len(result) - protected_start；旧实现拿变短后的
+        # len(result) 直接和 protected_start 比较，607 条消息只弹 5 条就停。
         if fresh_window_has_tool_output(result):
             protected_start = fresh_window_start(result)
+            protected_tail = len(result) - protected_start
         else:
-            protected_start = 0
+            protected_tail = 0
         total = estimate_tokens_for_messages(result)
-        while len(result) > protected_start and total > budget:
+        while len(result) > protected_tail and total > budget:
             # 尝试成对移除 tool_calls + tool_result
             drop_count = 1
             if len(result) > 1 and "tool_calls" in result[0] and "tool_call_id" in result[1]:
                 drop_count = 2
             # 成对丢弃不得越过保护窗起点（窗内第一条是工具结果时 drop=2 会吃进窗）
-            drop_count = min(drop_count, len(result) - protected_start)
+            drop_count = min(drop_count, len(result) - protected_tail)
             dropped = estimate_tokens_for_messages(result[:drop_count])
             result = result[drop_count:]
             total -= dropped
@@ -497,95 +508,159 @@ async def _call_compactor_llm(
     """
     import httpx
 
-    from hiveweave.llm.provider import provider_factory
+    from hiveweave.llm.failover import (
+        _pick_candidate,
+        get_sticky_override,
+        record_sticky_override,
+    )
+    from hiveweave.llm.provider import build_body_compat, provider_factory
     from hiveweave.llm.util import normalize_usage
     from hiveweave.llm.wire_endpoint import extract_nonstream_text
     from hiveweave.services.token_meter import token_meter
 
-    model_name = str(model.get("model_id") or "")
-    try:
-        config = provider_factory.create(model)
-    except ValueError as e:
-        logger.warning("compactor_provider_invalid", error=str(e), model=model_name)
-        return None
-    provider = config.api_format.value
-    url = config.build_url()
-    # ⭐ 批 G P1-7②（2026-09-26）：压缩请求与会话**同 session_id** ⇒ 同缓存域。
-    # 病灶：`build_headers()` 无参 → opencode 网关的 x-opencode-session 落到
-    # 模块级 uuid4 兜底（provider.py `_opencode_fallback_session`）⇒ 压缩
-    # 与主链路**不同会话路由**，前缀缓存域不同 ⇒ 61 次压缩请求 cache_read
-    # 恒 0（report P1-7）。主链路是 `build_headers(session_id=agent_id)`
-    # （llm/streamer/http_stream.py:272）——这里对齐同一取值。
-    # 上游机制（pi `packages/coding-agent/src/core/compaction/compaction.ts:649-655`
-    # 与 :985 注释，HEAD 2b0a123de）："Reuse caller-supplied routing when
-    # available; callers without a session ID … receive a fresh routing ID"。
-    # ⚠ 裁决=需适配：pi 压缩走 `cacheRetention:"none"`（一次性摘要不写缓存），
-    # 本仓**有意不用**——P1-2 起压缩请求带主前缀+真实 tools，目标就是命中
-    # 主链路前缀缓存（省压缩侧 input 钱），故同 session 而非关缓存。
-    headers = config.build_headers(session_id=agent_id)
+    active_model = get_sticky_override(agent_id, model) or model
+    tried_ids = {
+        str(x)
+        for x in (model.get("id"), active_model.get("id"))
+        if str(x or "").strip()
+    }
     budget = max_tokens if max_tokens is not None else SUMMARY_MAX_TOKENS_ESCALATED
+    max_attempts = 4  # 兼容截断重跑 1 次 + 最多 2 次 429/5xx failover
+    truncation_retried = False
 
-    # ⚠ 批26 修复4（2026-10-07）：批25 修复3 曾在此接**已暖主前缀**
-    # （``warm_compaction_prefix`` 五重暖门 → compaction_conversation /
-    # compaction_memory 两通道）。第五轮 d89 实测证伪，接线**回退**，
-    # 两通道恢复冷形态（`prefix_messages=None` ⇒ 请求与 P1-2 前行为
-    # 逐字节一致）。诊断结论（详细版见 ``llm/streamer/context.py::
-    # warm_main_prefix_gate`` docstring「批26 结论」）：
-    #   1) conversation 通道：completion.py 的 P1-2 接线恒显式传入
-    #      ``prefix_messages=[identity system]`` ⇒ 批25 的「仅当
-    #      prefix_messages is None 才判暖」分支**结构性死代码** —— 主路径
-    #      上暖门从未执行；实测命中恰好 = 身份提示大小（space-bunny
-    #      cr=128-142 / longcat cr=32512-35840 恒定），其余全价。
-    #   2) memory 通道：暖门确实 attach 了全量快照前缀（唯一干净样本
-    #      13:33：gap=1.4min 新鲜、575 条消息、inp=491861），provider 端
-    #      cr=143 —— **即便前缀逐字节同源，opencode zen 免费档对非主链路
-    #      请求形态（stream=False / 跨请求）前缀缓存实测不命中**。该窗口
-    #      另有 400/429 风暴（13:54-16:58 全部 compaction 请求被网关拒，
-    #      冷暖皆灭），与暖前缀无关但同窗污染。
-    #   3) 换域判冷（压缩模型≠主模型）**不是**主因：30/30 压缩行与该
-    #      agent 主链路模型一致（compactor_model_id=""，source=agent）。
-    #   ⇒ 结构上救不了：修法不存在于请求侧（前缀已对），provider 侧
-    #     行为不可控 ⇒ 回退，避免「带全量前缀零命中白烧 input 钱」。
-
-    for attempt in (1, 2):
-        # ⭐ P1-2（2026-09-21）：**带上主前缀**（`prefix_messages`）+ **真实 tools**。
-        # 现状 `[{user,prompt}]` + `tools=None` ⇒ 第 0 个 token 就与主请求不同 ⇒
-        # provider 前缀缓存必然 miss（`cache_read=0`，基线 `inp=110802`）。
-        # 参数**可选**：不传则维持原行为（7 处直调 `_call_compactor_llm(model, "prompt")`
-        # 与旧回调都不受影响）。
-        # ⚠ **不是**独立 summarizer system prompt —— 前缀必须与主请求**逐字相同**才有意义。
-        body = config.build_body(
-            messages=[*(prefix_messages or []), {"role": "user", "content": prompt}],
-            stream=False,
-            temperature=SUMMARY_TEMPERATURE,
-            max_tokens=budget,
-            tools=tools,
-        )
+    for attempt in range(1, max_attempts + 1):
+        model_name = str(active_model.get("model_id") or "")
         try:
-            # 批 D 第 2 步（审计 §6 第 2 步④）：压缩调用实测计时。
-            # 此前 record_compaction 的 INSERT 里 duration_ms 是**字面量 0**
-            # —— 压缩耗时占比在 Token 页恒不可见，聚合 duration 对压缩流量
-            # 说谎。monotonic 计时经新增的 duration_ms 参数落账（token_meter
-            # 侧字面量已改占位符）。
+            config = provider_factory.create(active_model)
+        except ValueError as e:
+            logger.warning("compactor_provider_invalid", error=str(e), model=model_name)
+            return None
+        provider = config.api_format.value
+        url = config.build_url()
+        headers = config.build_headers(session_id=agent_id)
+        client_timeout = httpx.Timeout(
+            connect=15.0,
+            read=COMPACTION_READ_TIMEOUT_S,
+            write=30.0,
+            pool=15.0,
+        )
+        data: dict = {}
+        content: str | None = None
+        usage: dict | None = None
+        truncated_stream = False
+        try:
             _t0 = time.monotonic()
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                resp = await client.post(url, json=body, headers=headers)
+            async with httpx.AsyncClient(timeout=client_timeout) as client:
+                use_stream = callable(getattr(client, "stream", None))
+                body = build_body_compat(
+                    config,
+                    messages=[*(prefix_messages or []), {"role": "user", "content": prompt}],
+                    stream=use_stream,
+                    temperature=SUMMARY_TEMPERATURE,
+                    max_tokens=budget,
+                    tools=tools,
+                    prompt_cache_key=agent_id,
+                )
+                if use_stream:
+                    text_parts: list[str] = []
+                    stream_usage: dict | None = None
+                    stream_finish: str | None = None
+
+                    async def _consume_stream() -> tuple[int, bool]:
+                        nonlocal data, stream_usage, stream_finish
+                        async with client.stream("POST", url, json=body, headers=headers) as resp:
+                            if resp.status_code != 200:
+                                return resp.status_code, False
+                            ctype = (resp.headers.get("content-type") or "").lower()
+                            if "application/json" in ctype and "event-stream" not in ctype:
+                                raw_bytes = await resp.aread()
+                                data = json.loads(raw_bytes.decode("utf-8", errors="replace"))
+                                return 200, False
+                            async for line in resp.aiter_lines():
+                                if not line:
+                                    continue
+                                s = line.strip()
+                                if not s.startswith("data:"):
+                                    continue
+                                payload = s[5:].strip()
+                                if not payload or payload == "[DONE]":
+                                    continue
+                                try:
+                                    raw_evt = json.loads(payload)
+                                except Exception:
+                                    continue
+                                u = config.extract_usage(raw_evt)
+                                if u:
+                                    if stream_usage is None:
+                                        stream_usage = dict(u)
+                                    else:
+                                        stream_usage.update(u)
+                                for ch in config.parse_stream_chunk(raw_evt):
+                                    ctype_ch = ch.get("type")
+                                    if ctype_ch == "text" and ch.get("content"):
+                                        text_parts.append(str(ch["content"]))
+                                    elif ctype_ch == "finish" and ch.get("reason"):
+                                        stream_finish = str(ch["reason"])
+                            return 200, True
+
+                    status_code, was_sse = await asyncio.wait_for(
+                        _consume_stream(), timeout=COMPACTION_TIMEOUT_S
+                    )
+                    if status_code != 200:
+                        logger.warning(
+                            "compactor_llm_http_error",
+                            status=status_code,
+                            model=model_name,
+                        )
+                        if (status_code == 429 or status_code >= 500) and attempt < max_attempts:
+                            cand = await _pick_candidate(active_model, tried_ids)
+                            if cand is not None:
+                                tried_ids.add(str(cand.get("id") or ""))
+                                record_sticky_override(agent_id, model, cand)
+                                active_model = cand
+                                continue
+                        return None
+                    if was_sse:
+                        content = "".join(text_parts).strip() or None
+                        usage = stream_usage
+                        truncated_stream = stream_finish in ("length", "max_tokens", "incomplete")
+                else:
+                    resp = await client.post(url, json=body, headers=headers)
+                    if resp.status_code != 200:
+                        logger.warning(
+                            "compactor_llm_http_error",
+                            status=resp.status_code,
+                            model=model_name,
+                        )
+                        if (resp.status_code == 429 or resp.status_code >= 500) and attempt < max_attempts:
+                            cand = await _pick_candidate(active_model, tried_ids)
+                            if cand is not None:
+                                tried_ids.add(str(cand.get("id") or ""))
+                                record_sticky_override(agent_id, model, cand)
+                                active_model = cand
+                                continue
+                        return None
+                    try:
+                        data = resp.json()
+                    except Exception as e:
+                        logger.warning("compactor_llm_bad_json", error=str(e))
+                        return None
             _elapsed_ms = int((time.monotonic() - _t0) * 1000)
         except Exception as e:
-            logger.warning("compactor_llm_call_failed", error=str(e))
+            logger.warning("compactor_llm_call_failed", error=str(e), model=model_name)
+            cand = await _pick_candidate(active_model, tried_ids) if attempt < max_attempts else None
+            if cand is not None:
+                tried_ids.add(str(cand.get("id") or ""))
+                record_sticky_override(agent_id, model, cand)
+                active_model = cand
+                continue
             return None
-        if resp.status_code != 200:
-            logger.warning("compactor_llm_http_error", status=resp.status_code)
-            return None
-        try:
-            data = resp.json()
-        except Exception as e:
-            logger.warning("compactor_llm_bad_json", error=str(e))
-            return None
-        content = extract_nonstream_text(data)
-        usage = data.get("usage")
-        if not usage and isinstance(data.get("response"), dict):
-            usage = data["response"].get("usage")
+        if content is None and data:
+            content = extract_nonstream_text(data)
+        if usage is None and data:
+            usage = data.get("usage")
+            if not usage and isinstance(data.get("response"), dict):
+                usage = data["response"].get("usage")
         if agent_id and usage:
             try:
                 details = (
@@ -593,12 +668,24 @@ async def _call_compactor_llm(
                     or usage.get("input_tokens_details")
                 )
                 raw_usage = {
-                    "input": usage.get("prompt_tokens") or usage.get("input_tokens") or 0,
-                    "output": usage.get("completion_tokens") or usage.get("output_tokens") or 0,
+                    "input": (
+                        usage.get("input")
+                        if usage.get("input") is not None
+                        else (usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
+                    ),
+                    "output": (
+                        usage.get("output")
+                        if usage.get("output") is not None
+                        else (usage.get("completion_tokens") or usage.get("output_tokens") or 0)
+                    ),
                     "prompt_tokens_details": details,
                     "prompt_cache_hit_tokens": usage.get("prompt_cache_hit_tokens"),
                     "prompt_cache_miss_tokens": usage.get("prompt_cache_miss_tokens"),
                 }
+                if usage.get("cache_read") is not None:
+                    raw_usage["cache_read"] = usage.get("cache_read")
+                if usage.get("cache_creation") is not None:
+                    raw_usage["cache_creation"] = usage.get("cache_creation")
                 # 透传 cache 写入原字段：仅在上游真的带值时加键 ——
                 # usage_has_cache_creation_field 按键存在判定 reported，
                 # 恒加键会把「没回传」误标成「真回传 0」（42 轮 P2-9）。
@@ -633,8 +720,9 @@ async def _call_compactor_llm(
                                agent_id=agent_id, error=str(meter_err))
         if content:
             return content
-        truncated = _compaction_looks_truncated(data)
-        if truncated and attempt == 1:
+        truncated = truncated_stream or _compaction_looks_truncated(data)
+        if truncated and not truncation_retried:
+            truncation_retried = True
             logger.info(
                 "compactor_llm_retry",
                 model=model_name,

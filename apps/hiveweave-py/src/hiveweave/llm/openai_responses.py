@@ -132,9 +132,11 @@ class OpenAIResponsesHandler(FormatHandler):
         thinking_format: str | None = None,
         supports_prompt_cache: bool = False,
         supports_images: bool = True,
+        prompt_cache_key: str | None = None,
     ) -> dict[str, Any]:
         del include_usage, supports_prompt_cache, top_k  # usage arrives on completed;
         # top_k: Responses API 无此参数（统一签名收下，不发）
+        import os as _os
         normalized = OpenAIHandler._normalize_messages_with_images(
             messages, supports_images=supports_images
         )
@@ -166,6 +168,12 @@ class OpenAIResponsesHandler(FormatHandler):
         )
         if tools:
             body["tools"] = self.normalize_tools(tools)
+        if (
+            prompt_cache_key
+            and _os.environ.get("HIVEWEAVE_PROMPT_CACHE_KEY", "1").strip().lower()
+            not in ("0", "false", "off")
+        ):
+            body["prompt_cache_key"] = str(prompt_cache_key).strip()
         if extra:
             body.update(extra)
         return body

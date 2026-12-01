@@ -426,6 +426,8 @@ async def on_tool_call(
                 # 0-3：git 加固事实位（`HIVEWEAVE_GIT_HARDENED` 的消费者）。
                 # 工具层给不出（None）⇒ 列留 NULL = 不适用/未判定，不回填 0。
                 git_hardened=result.get("git_hardened"),
+                exception_type=result.get("exception_type"),
+                is_platform_bug=result.get("is_platform_bug"),
                 # F5（2026-09-17 审计必修）：**执行面事实独立落库**。
                 #
                 # ⚠ 上一版只把「executed is False ⇒ enforcement 落 NULL」，

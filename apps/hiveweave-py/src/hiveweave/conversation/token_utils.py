@@ -46,14 +46,10 @@ PRUNE_PLACEHOLDER = "[Old tool result content cleared]"
 TOOL_OUTPUT_MAX_CHARS = 2_000
 
 # 有效上下文封顶（HIVEWEAVE_EFFECTIVE_CONTEXT_WINDOW，0 = 关闭封顶）。
-# TEST_DSH_33 实证：模型行声明 context_window=1M，压缩线
-# (1M - COMPACTION_BUFFER) * 0.70 ≈ 686K，而实测单请求 prompt 峰值仅 409K ——
-# 压缩/裁剪链路整轮不触发，compacted_prefix 恒为空。声明值是计费上限，不是
-# 「能有效利用」的上限；预算按 min(声明值, 本封顶) 取。
-# 默认 256_000：与主流大窗口档位（262144）同量级，且减去 COMPACTION_BUFFER
-# 后压缩线落在 165K 附近（远高于 PRUNE_PROTECT_TOKENS 40K，压缩早于 in-loop
-# prune 生效）；同时对 max_output=128K 的模型仍留出正输入预算。
-EFFECTIVE_CONTEXT_CAP = 256_000
+# P1-1 (s3-clone_26): 默认改为 0（信任用户在模型表单配置的 context_window，
+# 如 1,000,000）。旧值 256_000 在无 UI 提示的情况下把 1M 窗口暗中压成 108K
+# 可用输入，制造高频锯齿与 36.92% 缓存未命中。需要显式封顶时设环境变量即可。
+EFFECTIVE_CONTEXT_CAP = 0
 
 # 工具输出智能截断限制（镜像 OpenCode ToolOutputStore）
 # 分层：工具侧先收成短契约；此处只是最后兜底（须按行+字节双封顶）

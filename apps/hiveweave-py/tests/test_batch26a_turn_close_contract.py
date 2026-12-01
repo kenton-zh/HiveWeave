@@ -22,9 +22,8 @@ r"""批26-A（回合收尾契约设计收敛，第五轮诊断 C5 头号）回�
 - **S2（哨兵侧）**：``continue_sentinel_text()`` auto 分支改为形状真实的
   机械续跑陈述 —— 不再断言「工作未收口」，并给已停泊/无事可做的模型一条
   确定出口（输出收尾文本并停止，平台自动收口）。legacy 分支逐字节不动。
-- **同源纪律**：http_stream 与 cache_warmer 必须同源调用
-  ``continue_sentinel_text()``（P1-3 教训；cache_warmer 行为级断言见
-  ``test_cache_warmer.py::test_warm_body_replicates_continue_sentinel``）。
+- **同源纪律**：http_stream 必须调用 ``continue_sentinel_text()``，不得内联
+  文案（P1-3 教训；原第二调用方 cache_warmer 已于 2026-12-01 删除）。
 
 wait 契约 / 义务结算本体不动（那是正确的）；出口侧对停泊事实的尊重由既有
 ``test_t16_turn_exit_auto.py`` 覆盖（平台合成 waiting phase ⇒ 门禁放行）。
@@ -258,28 +257,19 @@ def test_sentinel_legacy_text_byte_identical_to_constant(monkeypatch):
 
 
 def test_sentinel_same_source_call_sites():
-    """同源纪律（P1-3）：http_stream 与 cache_warmer 都必须调用
-    ``continue_sentinel_text()``，不得各写一份文案。行为级断言见
-    ``test_cache_warmer.py::test_warm_body_replicates_continue_sentinel``；
-    此处钉住另一侧（http_stream 注入点）的调用存在性。"""
+    """同源纪律（P1-3）：http_stream 必须调用 ``continue_sentinel_text()``，
+    不得内联哨兵文案（原第二调用方 cache_warmer 已于 2026-12-01 删除）。"""
     import inspect
 
     import hiveweave.llm.streamer.http_stream as http_stream_mod
-    import hiveweave.services.cache_warmer as cache_warmer_mod
 
     hs_src = inspect.getsource(http_stream_mod)
-    cw_src = inspect.getsource(cache_warmer_mod)
     assert "continue_sentinel_text()" in hs_src, (
         "http_stream 必须调用 continue_sentinel_text()（同源纪律）"
     )
-    assert "continue_sentinel_text()" in cw_src, (
-        "cache_warmer 必须调用 continue_sentinel_text()（同源纪律）"
+    assert "Re-invoking this turn" not in hs_src, (
+        "http_stream 内联了哨兵文案 —— 违反同源纪律（P1-3 教训）"
     )
-    # 两侧都不得再内联哨兵文案本体（防漂移的静态判据）
-    for name, src in (("http_stream", hs_src), ("cache_warmer", cw_src)):
-        assert "Re-invoking this turn" not in src, (
-            f"{name} 内联了哨兵文案 —— 违反同源纪律（P1-3 教训）"
-        )
 
 
 # ── 不变式的边界：正常「干一半被续跑」不受影响 ─────────────────

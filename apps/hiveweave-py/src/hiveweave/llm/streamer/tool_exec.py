@@ -79,6 +79,7 @@ _PLATFORM_BUG_EXC_TYPES: tuple[type[BaseException], ...] = (
     UnboundLocalError,
     RecursionError,
     SystemError,
+    MemoryError,
     OSError,
 )
 

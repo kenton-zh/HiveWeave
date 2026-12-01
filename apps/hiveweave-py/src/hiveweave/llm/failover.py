@@ -48,6 +48,77 @@ log = structlog.get_logger(__name__)
 FAILOVER_THRESHOLD_DEFAULT = 3
 """连续上游级故障触发转移的阈值（次）。"""
 
+STICKY_FAILOVER_COOLDOWN_S_DEFAULT = 300.0
+"""P1-4：切换后在 agent 侧粘性保持降级目标模型的默认冷却时间（秒，0=关闭）。"""
+
+_STICKY_OVERRIDES: dict[tuple[str, str], tuple[dict, float]] = {}
+
+
+def sticky_failover_cooldown_s() -> float:
+    """粘性冷却时长（秒）：env ``HIVEWEAVE_LLM_FAILOVER_STICKY_COOLDOWN_S``（默认 300）。"""
+    raw = _os.environ.get("HIVEWEAVE_LLM_FAILOVER_STICKY_COOLDOWN_S")
+    if raw is None or not str(raw).strip():
+        return STICKY_FAILOVER_COOLDOWN_S_DEFAULT
+    try:
+        v = float(str(raw).strip())
+    except (TypeError, ValueError):
+        return STICKY_FAILOVER_COOLDOWN_S_DEFAULT
+    return max(0.0, v)
+
+
+def _primary_sticky_key(cfg: dict | None) -> str:
+    if not cfg:
+        return ""
+    return str(cfg.get("id") or cfg.get("model_id") or "")
+
+
+def record_sticky_override(
+    agent_id: str | None,
+    primary_config: dict | None,
+    fallback_config: dict | None,
+    *,
+    cooldown_s: float | None = None,
+) -> None:
+    """P1-4：为 (agent, primary) 登记短期粘性 failover 目标，避免下回合/压缩重撞 429。"""
+    if not agent_id or not primary_config or not fallback_config:
+        return
+    pkey = _primary_sticky_key(primary_config)
+    if not pkey:
+        return
+    ttl = sticky_failover_cooldown_s() if cooldown_s is None else max(0.0, float(cooldown_s))
+    if ttl <= 0:
+        return
+    _STICKY_OVERRIDES[(agent_id, pkey)] = (fallback_config, _time.monotonic() + ttl)
+
+
+def get_sticky_override(
+    agent_id: str | None,
+    primary_config: dict | None,
+) -> dict | None:
+    """读取仍在冷却期内的粘性替代模型；到期自动淘汰并返回 None。"""
+    if not agent_id or not primary_config:
+        return None
+    pkey = _primary_sticky_key(primary_config)
+    if not pkey:
+        return None
+    entry = _STICKY_OVERRIDES.get((agent_id, pkey))
+    if not entry:
+        return None
+    cfg, expires_at = entry
+    if _time.monotonic() >= expires_at:
+        _STICKY_OVERRIDES.pop((agent_id, pkey), None)
+        return None
+    return cfg
+
+
+def clear_sticky_overrides(agent_id: str | None = None) -> None:
+    """清理粘性冷却登记（测试隔离/手动重置用；None=全清）。"""
+    if agent_id is None:
+        _STICKY_OVERRIDES.clear()
+        return
+    for k in [k for k in _STICKY_OVERRIDES if k[0] == agent_id]:
+        _STICKY_OVERRIDES.pop(k, None)
+
 SKIP_MODELS: frozenset[str] = frozenset({"open_ds_v"})
 """默认禁用名单（**小写**存储；匹配对 model_id / name 大小写不敏感）。
 
@@ -193,18 +264,34 @@ class RunFailover:
         self.tried_ids: set[str] = set()
         self.active_config: dict | None = None
         self.current_config: dict | None = None
+        self.primary_config: dict | None = None
+        self.agent_id: str | None = None
 
     # ── 状态登记 ─────────────────────────────────────────────
 
-    def bind_primary(self, model_config: dict | None) -> None:
+    def bind_primary(
+        self, model_config: dict | None, *, agent_id: str | None = None
+    ) -> None:
         """登记本 run 的主模型（stream() 入口调用；幂等，不清已切换态）。"""
+        if agent_id and not self.agent_id:
+            self.agent_id = agent_id
         if not model_config:
             return
+        if self.primary_config is None:
+            self.primary_config = model_config
         mid = str(model_config.get("id") or "")
         if mid:
             self.tried_ids.add(mid)
         if self.current_config is None:
             self.current_config = model_config
+        if agent_id and self.active_config is None:
+            sticky = get_sticky_override(agent_id, model_config)
+            if sticky and str(sticky.get("id") or "") != mid:
+                self.active_config = sticky
+                self.current_config = sticky
+                sid = str(sticky.get("id") or "")
+                if sid:
+                    self.tried_ids.add(sid)
 
     def effective_config(self, default_config: dict | None) -> dict | None:
         """当前生效的模型配置：已切换 ⇒ 切换后配置；否则原配置。"""
@@ -261,6 +348,11 @@ class RunFailover:
         self.active_config = candidate
         self.current_config = candidate
         self.streak = 0  # 新模型新梯：连败计数归零重算
+        record_sticky_override(
+            agent_id or self.agent_id,
+            self.primary_config or prev,
+            candidate,
+        )
         log.warning(
             "llm_failover_switched",
             agent_id=agent_id,

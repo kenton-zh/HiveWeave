@@ -619,11 +619,10 @@ async def test_concurrent_execute_transaction_serialized(task_env):
 
 
 def test_compaction_trigger_ratio_default_070():
-    """默认压缩阈值 = 70%，量纲 = **有效**窗口（min(声明, 256K 封顶)）。
+    """默认压缩阈值 = 70%，默认不暗中封顶（尊重用户配置的 context_window）。
 
-    512K 声明 → 有效 256K → budget=236000，70%≈165.2K。
-    150K（<70%）不触发；180K（>70%）触发。回归 50%→70% 的调高，
-    同时锁住 P1-⑤：声明值不再直接决定压缩线。
+    P1-1 (s3-clone_26): EFFECTIVE_CONTEXT_CAP 默认为 0，512K 声明 → 有效 512K
+    → budget=492000，70%≈344.4K。300K（<70%）不触发；360K（>70%）触发。
     """
     from hiveweave.conversation import compaction as comp
     from hiveweave.conversation.token_utils import (
@@ -632,16 +631,17 @@ def test_compaction_trigger_ratio_default_070():
     )
 
     assert comp.COMPACTION_TRIGGER_RATIO == 0.70
-    assert resolve_effective_context_window(524_288) == EFFECTIVE_CONTEXT_CAP
+    assert EFFECTIVE_CONTEXT_CAP == 0
+    assert resolve_effective_context_window(524_288) == 524_288
     c = comp.Compaction()
-    effective_budget = EFFECTIVE_CONTEXT_CAP - comp.COMPACTION_BUFFER
+    effective_budget = 524_288 - comp.COMPACTION_BUFFER
     # <70% → 不压缩
-    assert c.check_overflow(150_000, 524_288) is None
-    assert c.should_compact(150_000, 524_288) is False
+    assert c.check_overflow(300_000, 524_288) is None
+    assert c.should_compact(300_000, 524_288) is False
     # >70% → 压缩，返回按有效窗口算的 budget
-    budget = c.check_overflow(180_000, 524_288)
+    budget = c.check_overflow(360_000, 524_288)
     assert budget == effective_budget
-    assert c.should_compact(180_000, 524_288) is True
+    assert c.should_compact(360_000, 524_288) is True
 
 
 def test_compaction_trigger_ratio_env_override():
@@ -654,42 +654,40 @@ def test_compaction_trigger_ratio_env_override():
         comp = importlib.import_module("hiveweave.conversation.compaction")
         importlib.reload(comp)
         c = comp.Compaction()
-        # 有效窗口 256K → budget=236000, 85%≈200.6K
-        assert c.check_overflow(190_000, 524_288) is None
-        assert c.should_compact(210_000, 524_288) is True
+        # 524288 - 20000 = 504288, 85% ≈ 428.6K
+        assert c.check_overflow(400_000, 524_288) is None
+        assert c.should_compact(440_000, 524_288) is True
     # 恢复默认（重载）
     comp = importlib.import_module("hiveweave.conversation.compaction")
     importlib.reload(comp)
     assert comp.COMPACTION_TRIGGER_RATIO == 0.70
 
 
-# ── P1-⑤：有效上下文封顶（1M 声明不得让压缩永不触发） ─────────────
+# ── P1-1 (s3-clone_26)：默认尊重 1M 声明；显式 env 仍可封顶 ─────────
 
 
-def test_effective_context_cap_clamps_million_window():
-    """1M 声明 → 有效 256K；实测 409K 峰值必须触发压缩。
-
-    修复前：压缩线 = (1M − 20K) × 0.70 ≈ 686K > 409K，全项目零压缩。
-    修复后：压缩线 = (256K − 20K) × 0.70 = 165.2K，409K 远超线。
-    """
+def test_effective_context_cap_respects_declared_and_supports_explicit_cap():
+    """默认 EFFECTIVE_CONTEXT_CAP=0 尊重 1M 声明；设 env=256000 时按封顶裁剪。"""
     from hiveweave.conversation.compaction import Compaction
     from hiveweave.conversation.token_utils import (
-        EFFECTIVE_CONTEXT_CAP,
         calculate_history_budget,
         resolve_effective_context_window,
     )
 
-    assert resolve_effective_context_window(1_000_000) == EFFECTIVE_CONTEXT_CAP
-    # 声明值小于封顶时原样透传（不抬高小窗口）
+    assert resolve_effective_context_window(1_000_000) == 1_000_000
     assert resolve_effective_context_window(128_000) == 128_000
-    assert calculate_history_budget([], 1_000_000) == EFFECTIVE_CONTEXT_CAP - 20_000
+    assert calculate_history_budget([], 1_000_000) == 980_000
 
     c = Compaction()
-    assert c.should_compact(409_299, 1_000_000) is True
-    # 修复前的旧压缩线之下、新压缩线之上的区间同样触发
-    assert c.should_compact(257_000, 1_000_000) is True
-    # 低于新压缩线仍不触发（未把压缩变成常态）
-    assert c.should_compact(100_000, 1_000_000) is False
+    assert c.should_compact(409_299, 1_000_000) is False
+    assert c.should_compact(700_000, 1_000_000) is True
+
+    # 显式设 HIVEWEAVE_EFFECTIVE_CONTEXT_WINDOW=256000 仍按 256K 封顶生效
+    with patch.dict("os.environ", {"HIVEWEAVE_EFFECTIVE_CONTEXT_WINDOW": "256000"}):
+        assert resolve_effective_context_window(1_000_000) == 256_000
+        assert calculate_history_budget([], 1_000_000) == 236_000
+        assert c.should_compact(257_000, 1_000_000) is True
+        assert c.should_compact(100_000, 1_000_000) is False
 
 
 def test_effective_context_cap_env_override_and_disable():

@@ -1645,25 +1645,15 @@ class Agent:
                     except Exception:
                         pass  # best-effort
 
-                # P1-6：取消路径记账 —— streamer 每轮 usage 实时推到这里，
-                # 用户取消（stream 不返回 result）时 handle_cancel 仍能 flush。
-                if getattr(self, "_pending_usage", None) is None:
-                    self._pending_usage = []
-                pending_sink = self._pending_usage.append
+                # P1-6 + P1-5（TEST_DSH_96）：streamer 每轮 usage 实时推送并增量
+                # 异步单条落库（带游标去重），防进程崩溃/OOM 蒸发前几轮账。
+                from hiveweave.agents.helpers.usage_flush import (
+                    IncrementalUsageFlusher,
+                )
 
-                # 批 G P1-7③：agent 再次活动 ⇒ 取消在武装的缓存续暖任务
-                # （cache_warmer.on_agent_settled 在 _go_idle 武装；新请求
-                # 即续跑概率 1，续暖让位给真实请求）。best-effort。
-                try:
-                    from hiveweave.services.cache_warmer import cache_warmer
-
-                    cache_warmer.cancel(self.id)
-                except Exception as warm_err:
-                    log.debug(
-                        "cache_warmer_cancel_failed",
-                        agent_id=self.id,
-                        error=str(warm_err),
-                    )
+                _usage_flusher = IncrementalUsageFlusher(self, model_config)
+                self._usage_flusher: IncrementalUsageFlusher | None = _usage_flusher
+                pending_sink = _usage_flusher.on_usage
 
                 # 批 C 第1步②：出口门禁同 run 补步回调 —— run 关闭前
                 # （tool loop 末轮收尾文本出口）评估门禁，可修复违规时在
@@ -1737,22 +1727,35 @@ class Agent:
                             error=str(_te),
                         )
                 _rounds_this_attempt = list(self._pending_usage)
+                await _usage_flusher.flush_and_drain(clear=True)
+                self._usage_flusher = None
                 if _rounds_this_attempt:
                     # 有 usage 轮 = 有真实 chunk 到达（empty_stream 判据，
                     # TEST_DSH_64 #7）。置于 record_rounds/clear 之前：
                     # 清空后这个事实只剩这里能作证。
                     self._run_saw_stream_chunk = True
-                # 批 G P1-7③：记录本 attempt 最后一次真实请求快照（run 收尾
-                # `_go_idle` 据此武装跨 run 续暖）。prompt_tokens 取末轮
-                # usage（input+cache_read+cache_creation，pi
-                # ``lastPromptTokens`` 同口径）。best-effort。
+                else:
+                    await token_meter.record_rounds(
+                        agent_id=self.id,
+                        project_id=self.project_id,
+                        run_id=self._current_run_id,
+                        task_id=getattr(self, "_current_task_id", None),
+                        rounds=[],
+                        model_id=model_config.get("model_id"),
+                        provider=model_config.get("provider_type"),
+                        request_type="main",
+                    )
+                # 记录本 attempt 最后一次真实请求快照（working_set 压缩暖前缀门
+                # 据此判断主前缀是否仍在缓存窗口内；不发起任何请求）。
+                # prompt_tokens 取末轮 usage（input+cache_read+cache_creation）。
+                # best-effort。
                 try:
-                    from hiveweave.services.cache_warmer import cache_warmer
+                    from hiveweave.services.request_snapshot import request_snapshots
 
                     _warm_last_round = (
                         _rounds_this_attempt[-1] if _rounds_this_attempt else {}
                     )
-                    cache_warmer.observe_request(
+                    request_snapshots.observe_request(
                         agent_id=self.id,
                         project_id=self.project_id,
                         model_config=model_config,
@@ -1766,32 +1769,10 @@ class Agent:
                     )
                 except Exception as warm_err:
                     log.debug(
-                        "cache_warmer_observe_failed",
+                        "request_snapshot_observe_failed",
                         agent_id=self.id,
                         error=str(warm_err),
                     )
-                await token_meter.record_rounds(
-                    agent_id=self.id,
-                    project_id=self.project_id,
-                    run_id=self._current_run_id,
-                    task_id=getattr(self, "_current_task_id", None),
-                    rounds=_rounds_this_attempt,
-                    model_id=model_config.get("model_id"),
-                    provider=model_config.get("provider_type"),
-                    request_type="main",
-                )
-                # P1-6：正常路径已整批落库 —— 清空 sink，否则后续 turn 被
-                # 取消时会 flush 到跨 turn 的陈旧 usage 造成双计。
-                #
-                # L4（2026-09-11）根因修复：**清空的条件不再是「result 交了没」**
-                # （那个 gate 本身就是在补偿分叉），而是「本 attempt 的轮次是否
-                # 已全部推完」——而 sink 快照被 record_rounds 消费这件事就是
-                # 那个事实本身。record_rounds 对空列表只留 info 日志（留痕），
-                # 所以这里无条件 clear 是安全的：**没有账可丢**。
-                # 历史（供回溯）：原 `_usage_rounds_delivered(result)` 门控 +
-                # `_error_result` 恒空键的组合曾把 sink 里已累积的 usage 销毁，
-                # 导致 50 的 9 个终止 run 中 7 个零账、51 的 7 个全零账。
-                self._pending_usage.clear()
 
                 # P1-3 Phase 0：首请求 usage 回读，与前缀指纹 verdict
                 # 联合合成最终分类（hit_ok / cache_window_expired /
@@ -2125,14 +2106,16 @@ class Agent:
                 f"{message}\n\n"
                 "[系统提示] 上一轮响应为空。请确保输出有效内容或调用工具。"
             )
-        # 5a. 回合出口条件前置注入 — 收工决策前可见本轮 gate 要求。
-        # best-effort：任何失败静默跳过，不阻塞回合开始。
+        # 5a. 回合出口条件 & 失败记忆：走独立尾插 ephemeral user message
+        # （与 5b 同契约：不拼接进 user_content / 永不污染 chat_messages 历史），
+        # 使已发送的用户消息正文在后续轮次字节恒定，避免首轮即触发 index-0 KV 漂移。
+        _ephemeral_turn_hints: list[str] = []
         try:
             from hiveweave.services.turn_exit import build_exit_contract_hint
 
             exit_hint = await build_exit_contract_hint(self.id, self.project_id)
             if exit_hint:
-                user_content = f"{user_content}\n\n{exit_hint}"
+                _ephemeral_turn_hints.append(exit_hint)
         except Exception as e:
             log.debug(
                 "exit_contract_hint_inject_failed",
@@ -2153,7 +2136,7 @@ class Agent:
                 self.id, self.project_id
             )
             if fm_hint:
-                user_content = f"{user_content}\n\n{fm_hint}"
+                _ephemeral_turn_hints.append(fm_hint)
         except Exception as e:
             log.debug(
                 "failure_memory_inject_failed",
@@ -2177,7 +2160,11 @@ class Agent:
             user_entry["images"] = turn_images
         messages.append(user_entry)
 
-        # 5b. Ephemeral RESUME CHECKPOINT — once per interrupt, not into history
+        # 5b. Ephemeral hints & RESUME CHECKPOINT — once per turn, not into history
+        if _ephemeral_turn_hints:
+            messages.append(
+                {"role": "user", "content": "\n\n".join(_ephemeral_turn_hints)}
+            )
         hint = self._pending_resume_hint
         if hint:
             messages.append({"role": "user", "content": hint})
@@ -2311,6 +2298,29 @@ class Agent:
         # 追加 org directory (仅 org chart 变更后首次对话注入)
         if org_directory:
             context = f"{context}\n\n{org_directory}"
+
+        # P2-11：为决策者（CEO/Coordinator）注入一次性的只读工具链边界提示，
+        # 按实例缓存保持跨 turn 字节恒定（不引发 System 2 漂移）。
+        try:
+            from hiveweave.services.policy import infer_role_family
+
+            if infer_role_family(self.config) in ("ceo", "coordinator"):
+                adv = getattr(self, "_host_env_advisory_cache", None)
+                if adv is None:
+                    from hiveweave.services.host_env.probes.toolchain import (
+                        build_sandbox_toolchain_advisory,
+                    )
+
+                    adv = build_sandbox_toolchain_advisory()
+                    self._host_env_advisory_cache = adv
+                if adv:
+                    context = f"{context}\n\n{adv}"
+        except Exception as _adv_err:
+            log.debug(
+                "host_env_advisory_failed",
+                agent_id=self.id,
+                error=str(_adv_err),
+            )
 
         return context
 
@@ -3952,21 +3962,6 @@ class Agent:
                     agent_id=self.id,
                     error=str(e),
                 )
-        # 批 G P1-7③：run 收尾 = pi ``onAgentSettled`` 等价点 —— 此处武装
-        # 跨 run 缓存续暖（idle 阶段，按 TTL×90% + $0.05 预期省钱阈值决策；
-        # 下一次 _run_llm 发请求前会 cancel）。本函数是 completion 与
-        # recovery 全部出口的共同汇点，挂在它上面成功/失败 run 一视同仁
-        # （失败 run 的请求同样写过缓存条目）。best-effort。
-        try:
-            from hiveweave.services.cache_warmer import cache_warmer
-
-            cache_warmer.on_agent_settled(self.id)
-        except Exception as warm_err:
-            log.debug(
-                "cache_warmer_settle_failed",
-                agent_id=self.id,
-                error=str(warm_err),
-            )
         try:
             await self._org.touch_last_active(self.id)
         except Exception as e:

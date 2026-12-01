@@ -27,7 +27,7 @@ import pytest
 
 from hiveweave.llm.provider import ApiFormat, ProviderConfig
 from hiveweave.llm.streamer.context import ContextMixin
-from hiveweave.services.cache_warmer import cache_warmer
+from hiveweave.services.request_snapshot import request_snapshots
 
 TOOLS = [
     {"type": "function", "function": {"name": "read_file"}},
@@ -58,10 +58,10 @@ _MODEL_CONFIG = {
 
 @pytest.fixture(autouse=True)
 def _clean_warm_state():
-    """cache_warmer 快照是进程级单例 —— 用例间清场。"""
-    cache_warmer._latest.clear()
+    """request_snapshots 快照是进程级单例 —— 用例间清场。"""
+    request_snapshots._latest.clear()
     yield
-    cache_warmer._latest.clear()
+    request_snapshots._latest.clear()
 
 
 _SUMMARY_PAYLOAD = {
@@ -114,7 +114,7 @@ def _provider(
 def _arm_snapshot(agent_id: str, messages: list[dict], **mc_overrides):
     """arming：伪造「上次真实请求」快照（observe_request 的生产调用形态）。"""
     mc = {**_MODEL_CONFIG, **mc_overrides}
-    cache_warmer.observe_request(
+    request_snapshots.observe_request(
         agent_id=agent_id,
         project_id=None,
         model_config=mc,
@@ -252,7 +252,7 @@ def test_gate_stale_snapshot_is_cold():
     ctx = ContextMixin()
     provider = _provider()
     _arm_snapshot("a1", MESSAGES)
-    cache_warmer._latest["a1"]["ts"] = time.monotonic() - 400.0
+    request_snapshots._latest["a1"]["ts"] = time.monotonic() - 400.0
     assert ctx._warm_main_prefix_for_working_set(
         "a1", provider, list(MESSAGES)
     ) is None

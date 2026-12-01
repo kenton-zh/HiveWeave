@@ -564,8 +564,7 @@ class ModelCreate(BaseModel):
     thinkingMode: str | None = None  # ''=跟随默认 | 'on' | 'off'
     isActive: bool | None = None
     tier: str | None = None  # management | executor (None = 未分类)
-    # I6（批 11）：单价（USD / 1M tokens）。NULL = 价格不可得（cache_warmer
-    # 对不可得 fail-closed 不武装）；0.0 = 免费模型（合法值，与 NULL 不同形）。
+    # I6（批 11）：单价（USD / 1M tokens）。NULL = 未配置；0.0 = 配置为 0。
     priceInput: float | None = None
     priceOutput: float | None = None
     priceCacheRead: float | None = None

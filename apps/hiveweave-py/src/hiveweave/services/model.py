@@ -31,15 +31,15 @@ _VALID_THINKING_MODES = ("", "on", "off")
 
 # SELECT 列表共用的扩展列（2026-08-26 模型配置重构新增；2026-09-27 I6 并入
 # 单价四列 —— get / find_by_name / list_all / list_active_full 四条读路都要
-# 带出价格，cache_warmer 的 model_config 才有唯一价格源可用）。
+# 带出价格）。
 _EXT_COLUMNS = (
     "supports_vision, top_p, top_k, tool_call_rounds, model_family, thinking_mode, "
     "price_input, price_output, price_cache_read, price_cache_write"
 )
 
 # I6（fixplan 批 11，2026-09-27）：单价四列 —— 全仓唯一价格源（单位 =
-# USD / 1M tokens）。NULL = 价格不可得（未配置），0.0 = 免费模型（真实
-# 可得）；消费方 cache_warmer.extract_model_prices 据此 fail-closed。
+# USD / 1M tokens）。NULL = 价格未配置，0.0 = 配置为 0。2026-12-01 续暖
+# 功能删除后暂无运行时消费方（列与 API 读写保留）。
 # 列语义详见 db/schema.py llm_models 建表注释。
 _PRICE_KEYS = ("price_input", "price_output", "price_cache_read", "price_cache_write")
 
@@ -297,7 +297,7 @@ class ModelService:
         # I6：单价四列同「可空数值」语义（键存在即写，None = 清回 NULL =
         # 价格不可得）。⚠ 与 top_p 的差异：API 层对 update 用 exclude_unset
         # （不是 exclude_none），显式 null 会穿透到这 ⇒ 用户可经 PATCH 把
-        # 价格清回「不可得」（cache_warmer 随之 fail-closed 不武装）。
+        # 价格清回 NULL（未配置）。
         for key in _PRICE_KEYS:
             if key in attrs:
                 fields.append(f"{key} = ?")

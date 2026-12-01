@@ -73,15 +73,11 @@ META_DB_TABLES = [
         tool_call_rounds INTEGER,
         model_family TEXT DEFAULT '',
         thinking_mode TEXT DEFAULT '',
-        -- I6（fixplan 批 11，2026-09-27）：全仓**唯一价格源**。单位 =
+        -- I6（fixplan 批 11，2026-09-27）：模型单价四列。单位 =
         -- USD / 1M tokens（与上游 pi ``model.cost.{input,output,cacheRead,
-        -- cacheWrite}`` 同口径，cache_warmer.DEFAULT_PRICES 的文档锚也是这档）。
-        -- ⚠ **NULL = 价格不可得（未配置）**，与 0.0「免费模型（真实可得，
-        -- 价为零）」**不同形** —— cache_warmer 据此 fail-closed：任一必需价
-        -- NULL ⇒ 不武装（I6 验收：不武装且 reason 可判定，不许「看起来在跑」）。
-        -- 此前无任何价格数据 ⇒ 续暖判据恒用 DEFAULT_PRICES 硬编码 Anthropic
-        -- 档价，把 11.9 万 token 的 DeepSeek 前缀按 Sonnet 档判「不到 5 美分
-        -- 门槛」⇒ 40 次武装 / 0 次触发（s3-clone_13 实测）。
+        -- cacheWrite}`` 同口径）。NULL = 未配置，0.0 = 配置为 0。
+        -- 2026-12-01：唯一消费方 cache_warmer 已随续暖功能整体删除，
+        -- 列保留（用户配置数据，API 仍可读写）。
         price_input REAL,
         price_output REAL,
         price_cache_read REAL,
@@ -1196,8 +1192,7 @@ PROJECT_DB_COLUMN_CHECKS: dict[str, set[str]] = {
 # （PRAGMA 对不存在的表返回空集、不报错）⇒ 全部列判 missing ⇒ **恒 fail-loud
 # 假阳性炸掉所有项目库**。故立 Meta 侧同构自检（消费方 = db/meta.py::
 # init_meta_db，启动时执行），fail-loud 语义与 PROJECT 侧一致：价格列缺失 =
-# 唯一价格源断裂 = cache_warmer 全量退化为「价格不可得 ⇒ 永不武装」，
-# 必须启动即崩而不是静默丢功能。
+# 迁移断裂，必须启动即崩而不是静默丢列。
 META_DB_COLUMN_CHECKS: dict[str, set[str]] = {
     "llm_models": {
         "price_input", "price_output", "price_cache_read", "price_cache_write",

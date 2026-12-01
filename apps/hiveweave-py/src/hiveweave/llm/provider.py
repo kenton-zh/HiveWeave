@@ -18,7 +18,9 @@ Inspired by OpenCode's Protocol/Endpoint/Auth/Framing separation
 
 from __future__ import annotations
 
+import inspect
 import json
+import os
 import uuid
 from abc import ABC, abstractmethod
 from enum import Enum
@@ -184,6 +186,7 @@ class FormatHandler(ABC):
         thinking_format: str | None = None,
         supports_prompt_cache: bool = False,
         supports_images: bool = True,
+        prompt_cache_key: str | None = None,
     ) -> dict[str, Any]:
         """Build the provider-native request body.
 
@@ -347,6 +350,7 @@ class OpenAIHandler(FormatHandler):
         thinking_format: str | None = None,
         supports_prompt_cache: bool = False,
         supports_images: bool = True,
+        prompt_cache_key: str | None = None,
     ) -> dict[str, Any]:
         # OpenAI 用隐式 prefix caching，不接受 inline cache_control markers。
         # supports_prompt_cache 参数在此为 no-op，仅为统一接口签名。
@@ -394,6 +398,13 @@ class OpenAIHandler(FormatHandler):
 
         if tools:
             body["tools"] = tools
+
+        if (
+            prompt_cache_key
+            and os.environ.get("HIVEWEAVE_PROMPT_CACHE_KEY", "1").strip().lower()
+            not in ("0", "false", "off")
+        ):
+            body["prompt_cache_key"] = str(prompt_cache_key).strip()
 
         if extra:
             body.update(extra)
@@ -699,6 +710,7 @@ class AnthropicHandler(FormatHandler):
         thinking_format: str | None = None,
         supports_prompt_cache: bool = False,
         supports_images: bool = True,
+        prompt_cache_key: str | None = None,
     ) -> dict[str, Any]:
         """Build Anthropic-format request body.
 
@@ -1142,6 +1154,7 @@ class GoogleHandler(FormatHandler):
         thinking_format: str | None = None,
         supports_prompt_cache: bool = False,
         supports_images: bool = True,
+        prompt_cache_key: str | None = None,
     ) -> dict[str, Any]:
         """Build Google Gemini-format request body.
 
@@ -1544,6 +1557,7 @@ class ProviderConfig:
         tools: list[dict] | None = None,
         include_usage: bool = True,
         extra: dict[str, Any] | None = None,
+        prompt_cache_key: str | None = None,
     ) -> dict[str, Any]:
         return self._handler.build_body(
             messages=messages,
@@ -1561,6 +1575,7 @@ class ProviderConfig:
             thinking_format=self.thinking_format,
             supports_prompt_cache=self.supports_prompt_cache,
             supports_images=self.supports_images,
+            prompt_cache_key=prompt_cache_key,
         )
 
     def parse_stream_chunk(self, raw_json: dict) -> list[dict]:
@@ -1581,6 +1596,26 @@ class ProviderConfig:
             f"model={self.model_name!r}, "
             f"base_url={self.base_url!r})"
         )
+
+
+def build_body_compat(
+    provider: Any,
+    *,
+    prompt_cache_key: str | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """Call provider.build_body, forwarding prompt_cache_key only if its signature accepts it."""
+    fn = provider.build_body
+    if prompt_cache_key:
+        try:
+            params = inspect.signature(fn).parameters
+            if "prompt_cache_key" in params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+            ):
+                kwargs["prompt_cache_key"] = prompt_cache_key
+        except (TypeError, ValueError) as exc:
+            log.debug("build_body_signature_inspect_failed", error=str(exc))
+    return fn(**kwargs)
 
 
 # ── ProviderFactory ────────────────────────────────────────────
