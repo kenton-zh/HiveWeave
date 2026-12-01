@@ -341,7 +341,7 @@ async def execute_grep(
     try:
         rel_to_root = Path(search_path).resolve().relative_to(Path(root).resolve())
         if len(rel_to_root.parts) >= 2 and rel_to_root.parts[0] == ".hiveweave" \
-           and rel_to_root.parts[1] == "worktrees":
+           and rel_to_root.parts[1] in ("worktrees", "tool_outputs", "merge-quarantine"):
             include_ignored = True
     except ValueError:
         pass

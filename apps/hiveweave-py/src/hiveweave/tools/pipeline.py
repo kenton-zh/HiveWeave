@@ -424,6 +424,7 @@ async def execute_registered_tool(
             f"You provided these parameters: {received_keys}. "
             f"Check the parameter names and make sure all required fields are included."
             f"{format_invalid_args_detail(violations)}{example_seg}",
+            fact="bad_args",
             # P2-1：结构化违规清单（`path` 为方括号形态，如 files[0].path）。
             # ⚠ 口径：**落库/进模型可见面的只有 `error` 文本**（点号形态
             # `files.0.path`，见 streaming 的 excerpt 取 result_content/error）；

@@ -15,14 +15,22 @@ log = structlog.get_logger(__name__)
 
 
 async def validate_dispatch_span(
-    from_agent_id: str, to_agent_id: str, org_service: Any = None
+    from_agent_id: str,
+    to_agent_id: str,
+    org_service: Any = None,
+    *,
+    allow_peer_qa_verify: bool = False,
 ) -> str | None:
-    """Dispatch only to direct reports. Returns error text or None if OK."""
+    """Dispatch only to direct reports (or peer qa_lead for VERIFY tasks).
+
+    Returns error text or None if OK.
+    """
     return await _validate_span(
         from_agent_id,
         to_agent_id,
         org_service=org_service,
         allow_peer=False,
+        allow_peer_qa_verify=allow_peer_qa_verify,
         allow_superior=False,
         action="派活",
     )
@@ -50,6 +58,7 @@ async def _validate_span(
     allow_peer: bool,
     allow_superior: bool,
     action: str,
+    allow_peer_qa_verify: bool = False,
 ) -> str | None:
     if not from_agent_id or not to_agent_id:
         return f"拒绝{action}：缺少 from/to agent id"
@@ -84,13 +93,20 @@ async def _validate_span(
         return None
 
     # Peer (same non-null parent)
-    if (
-        allow_peer
-        and sender
+    same_parent = bool(
+        sender
         and sender.get("parent_id")
         and sender.get("parent_id") == target.get("parent_id")
-    ):
+    )
+    if allow_peer and same_parent:
         return None
+    # P0-5 (s3-clone_26): 同级中层（如 Tech Lead）向同级 qa_lead 直派 VERIFY
+    # 验收任务时放行，避免跨级死锁逼迫转派叶子或由 CEO 手工中转。
+    if allow_peer_qa_verify and same_parent:
+        from hiveweave.services.policy import is_qa_lead_role
+
+        if is_qa_lead_role(target.get("role")):
+            return None
 
     tname = target.get("name") or to_agent_id[:8]
     allowed = ["直属下属"]

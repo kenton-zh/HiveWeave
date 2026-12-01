@@ -30,8 +30,10 @@ def agent_gets_write_worktree(agent: dict) -> bool:
         return True
     if perm != "coordinator":
         return False
-    from hiveweave.services.policy import infer_role_family
+    from hiveweave.services.policy import infer_role_family, is_qa_lead_role
 
+    if is_qa_lead_role(agent.get("role")):
+        return False
     return infer_role_family(agent) == "coordinator"
 
 

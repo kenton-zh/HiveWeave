@@ -213,7 +213,8 @@ async def waive_attestation_tool(
     if not evidence_id and not ceo_override:
         return ToolResult.err(
             "waive_attestation requires evidenceAttestationId — cite a "
-            "test_run / browse_e2e / visual_check / doc_review attestation. "
+            "test_run / browse_e2e / visual_check / doc_review attestation "
+            "(valid reasonKind: 'tool_failure' if infra/tool blocked, or 'quality' default). "
             "Only CEO may omit evidence after looking at this one task."
         )
 

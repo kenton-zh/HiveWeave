@@ -2049,10 +2049,15 @@ class SkillRegistryService:
             if detail is None:
                 return {"ok": False, "error": f"Skill '{skill_name}' not found"}
 
-        # 2. 去重
+        # 2. 去重（P1-2 s3-clone_26: 幂等成功，避免模板预绑后 HR 重复绑定连报错）
         bound = await self.get_bound_skills(agent_id)
         if skill_name in bound:
-            return {"ok": False, "error": f"Skill '{skill_name}' is already bound"}
+            return {
+                "ok": True,
+                "skill": skill_name,
+                "already_bound": True,
+                "bound_skills": bound,
+            }
 
         # 3. UPDATE bound_skills（skills 字段为不可变入职快照，不动）
         bound.append(skill_name)

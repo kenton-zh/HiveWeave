@@ -131,12 +131,6 @@ class Settings(BaseSettings):
     # HIVEWEAVE_CACHE_CONTROL_LONG_TTL=0（或 false/off）一键回退。
     cache_control_long_ttl: bool = True
 
-    # 批 G P1-7③（2026-09-26）：跨 run 续暖 cache-warmer（默认开）。
-    # agent run 收尾后按 TTL×90% 用会话前缀发 min-token 真实请求续住
-    # provider 前缀缓存（治「唤醒间隔 > 缓存窗口」的命中率坍缩）。
-    # HIVEWEAVE_CACHE_WARMER_ENABLED=0 关闭。
-    cache_warmer_enabled: bool = True
-
     # 批23 P1-9（2026-10-03）：working_set 压缩请求携带已暖主前缀（默认开）。
     # 压缩旁路此前刻意不带主前缀（批10/I5 只对齐了 tools 半）⇒ 每次
     # 全价重写长 transcript（实测 compaction_working_set 命中仅 33-43%）。
@@ -230,6 +224,10 @@ class Settings(BaseSettings):
     acl_js_toolchain: str = "confined"
     # 哨兵探针周期（秒，P1 §13 判据；沙箱 on 时后端周期注入 S-1-4 探针）。
     acl_sentinel_interval_s: int = 300
+    # P0-1（TEST_DSH_96）：受限子进程 Win32 Job 整树内存上限（MB，0=不限）。
+    # 默认 4096 MB：兼容 Vite/Playwright/Godot 正常构建，同时阻断单命令无限增长
+    # 拖垮同进程/宿主物理内存导致 Backend MemoryError。
+    sandbox_job_memory_limit_mb: int = 4096
 
     model_config = {
         "env_prefix": "HIVEWEAVE_",

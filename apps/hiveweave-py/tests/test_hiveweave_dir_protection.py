@@ -228,10 +228,11 @@ class TestCheckHiveweaveDir:
         ) is True
 
     def test_blocks_tool_outputs(self, tmp_path: Path):
+        """P0-4 (s3-clone_26): tool_outputs 写保护保持严格拦截，只读通道放行供诊断。"""
         from hiveweave.tools.file import _check_hiveweave_dir
-        assert _check_hiveweave_dir(
-            str(tmp_path / ".hiveweave" / "tool_outputs" / "log.txt"), str(tmp_path)
-        ) is True
+        target = str(tmp_path / ".hiveweave" / "tool_outputs" / "log.txt")
+        assert _check_hiveweave_dir(target, str(tmp_path), write=True) is True
+        assert _check_hiveweave_dir(target, str(tmp_path), write=False) is False
 
     def test_allows_reports(self, tmp_path: Path):
         from hiveweave.tools.file import _check_hiveweave_dir
@@ -694,7 +695,11 @@ class TestHiveweaveAllowlistConsistency:
         from hiveweave.tools.bash import _check_hiveweave_command
         from hiveweave.tools.file import _check_hiveweave_dir
 
-        for probe in (".hiveweave/tool_outputs/x.txt", ".hiveweave/data.db"):
-            assert _check_hiveweave_dir(str(Path("/w") / probe), "/w") is True
-            assert _check_hiveweave_command(f"cat {probe}") is True
+        assert _check_hiveweave_dir(str(Path("/w") / ".hiveweave/data.db"), "/w") is True
+        assert _check_hiveweave_command("cat .hiveweave/data.db") is True
+        # tool_outputs 写路径与 bash 侧仍严格保护（file 读路径为 P0-4 只读诊断放行）
+        assert _check_hiveweave_dir(
+            str(Path("/w") / ".hiveweave/tool_outputs/x.txt"), "/w", write=True
+        ) is True
+        assert _check_hiveweave_command("cat .hiveweave/tool_outputs/x.txt") is True
 

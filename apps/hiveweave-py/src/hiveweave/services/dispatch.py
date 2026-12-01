@@ -215,7 +215,30 @@ class DispatchService:
             validate_executor_assignee,
         )
 
-        span_err = await validate_dispatch_span(from_agent_id, to_agent_id)
+        from hiveweave.services.tasks.verify import VERIFY_KIND, is_verify_task
+
+        _is_verify_dispatch = (kind or "").strip().lower() == VERIFY_KIND
+        if not _is_verify_dispatch and existing_task_id:
+            try:
+                from hiveweave.services.task import TaskService
+
+                _existing_t = await TaskService().get_task(
+                    project_id, existing_task_id
+                )
+                if is_verify_task(_existing_t):
+                    _is_verify_dispatch = True
+            except Exception as exc:
+                log.debug(
+                    "dispatch_verify_task_lookup_failed",
+                    task_id=existing_task_id,
+                    error=str(exc),
+                )
+
+        span_err = await validate_dispatch_span(
+            from_agent_id,
+            to_agent_id,
+            allow_peer_qa_verify=_is_verify_dispatch,
+        )
         if span_err:
             return {
                 "success": False,

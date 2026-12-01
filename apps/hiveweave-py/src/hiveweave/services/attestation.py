@@ -2205,8 +2205,15 @@ REVIEWER_REQUIRED_KINDS: dict[str, frozenset[str] | None] = {
 
 
 def reviewer_required_kinds(policy_id: str) -> frozenset[str] | None:
-    """Kinds the REVIEWER must personally hold to approve, or None (exempt)."""
-    return REVIEWER_REQUIRED_KINDS.get(policy_id)
+    """Kinds the REVIEWER must personally hold to approve, or None (exempt).
+
+    T42/P1-6：与 ``required_attestation_kinds`` / ``submit`` 侧同源，统一经
+    ``strip_code_audit_kind_for_gate`` 处理——``submit_audit_gate == 'off'`` 时
+    不再因 ``code_audit`` 门卡死 approve（仅留其他必需凭证，全剥空则视作空集豁免）。
+    """
+    from hiveweave.services.code_audit import strip_code_audit_kind_for_gate
+
+    return strip_code_audit_kind_for_gate(REVIEWER_REQUIRED_KINDS.get(policy_id))
 
 
 async def ancestor_task_ids(

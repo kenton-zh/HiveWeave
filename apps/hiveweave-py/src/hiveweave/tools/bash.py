@@ -899,13 +899,17 @@ _SPAWN_EPERM_PRESCRIPTION = (
 
 
 def _maybe_append_spawn_eperm_hint(command: str, error_msg: str) -> str:
-    """spawn 痕迹 + EPERM ⇒ 追加"Windows 沙箱 spawn 边界"处方（幂等）。
-
-    幂等：同回执已带处方（mark 在场）不重复追加——链上的其他提示（node
-    隔离 / 锚点）可能先改写过 error_msg，本函数可能被喂进已含处方的文本。
-    """
+    """spawn 痕迹 + EPERM / Git Bash signal pipe Win32 error 5 ⇒ 追加受限环境处方（幂等）。"""
     if not error_msg or _SPAWN_EPERM_PRESCRIPTION_MARK in error_msg:
         return error_msg
+    low = error_msg.lower()
+    if "couldn't create signal pipe" in low and "win32 error 5" in low:
+        return (
+            error_msg
+            + f"\n\n{_SPAWN_EPERM_PRESCRIPTION_MARK} Git Bash (bash.exe) MSYS "
+            "signal pipe is blocked under the Windows restricted token (Win32 error 5). "
+            "Do not invoke bash.exe (.sh scripts); run equivalent steps directly via pwsh or python."
+        )
     if not _SPAWN_EPERM_RE.search(error_msg):
         return error_msg
     return error_msg + _SPAWN_EPERM_PRESCRIPTION
@@ -1244,6 +1248,7 @@ async def _run_sandboxed(
                 result.get("stderr", "") or "",
                 result.get("exit_code"),
                 boundary_root=workspace_path,
+                stdout=result.get("stdout", "") or "",
             )
         except Exception as e:  # noqa: BLE001 — 判定失败不挡执行结果
             log.debug("native_denied_classify_failed", error=str(e))

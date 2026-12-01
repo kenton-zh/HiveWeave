@@ -330,6 +330,24 @@ def is_test_engineer_role(role: str) -> bool:
     return False
 
 
+def is_qa_lead_role(role: str | None) -> bool:
+    """P0-5 (s3-clone_26): 识别 QA 主管（qa_lead）角色。
+
+    QA 主管保留 coordinator family（拥有 STAFFING/DISPATCH 招叶子 QA），
+    但工作在项目根 MAIN、不分配独立写 worktree（避免未合并分支卡死交付终审），
+    且允许同级中层向其直派 VERIFY 验收任务。
+    """
+    original = (role or "").strip()
+    if not original:
+        return False
+    r = original.lower()
+    if r in {"qa_lead", "qa lead", "qa-lead", "test_lead", "test lead"}:
+        return True
+    if "测试主管" in original or "测试负责人" in original or "质量负责人" in original:
+        return True
+    return False
+
+
 def infer_role_family(agent: dict[str, Any]) -> RoleFamily:
     """Derive role family from agent row.
 

@@ -533,7 +533,90 @@ class LifecycleMixin:
                         },
                     }
 
+                # P2-10（TEST_DSH_96 + s3-clone_25）：活跃 agent 的长生命周期工作分支
+                # （hw/<sid> 或 hw/<sid>/work）不急删，避免下次提交落入 detached HEAD
+                # 触发 branch_gone_unmerged_head。
+                if target == f"hw/{short_id}" or target.endswith("/work"):
+                    _active = False
+                    try:
+                        from .reconcile import _open_project_db_raw, _project_db_if_exists
+
+                        _conn = await _project_db_if_exists(workspace_path)
+                        _close_raw = False
+                        if _conn is None:
+                            _conn = await _open_project_db_raw(workspace_path)
+                            _close_raw = _conn is not None
+                        if _conn is not None:
+                            try:
+                                _cur = await _conn.execute(
+                                    "SELECT 1 FROM agents WHERE short_id = ? "
+                                    "AND LOWER(COALESCE(status, '')) = 'active' LIMIT 1",
+                                    [short_id],
+                                )
+                                _active = (await _cur.fetchone()) is not None
+                                await _cur.close()
+                            finally:
+                                if _close_raw:
+                                    await _conn.close()
+                    except Exception:
+                        _active = False
+                    if _active:
+                        log.info(
+                            "git_worktree.release_skipped_active_agent",
+                            short_id=short_id,
+                            branch=target,
+                        )
+                        return {
+                            "success": True,
+                            "released": False,
+                            "kept_worktree": kept,
+                            "detached": False,
+                            "branch": target,
+                            "preserved_branch": {
+                                "branch": target,
+                                "reason": "active_work_branch",
+                            },
+                        }
+
                 base = base_branch or await _resolve_base_branch(workspace_path)
+                # 未合并或工作区存在源码/已跟踪脏改动（排除 .hiveweave 运行目录）时不 detach
+                _dirty = False
+                _unmerged_head = False
+                ok_st, st_out = await _git(["status", "--porcelain"], path)
+                if ok_st and st_out:
+                    _dirty_lines = [
+                        ln
+                        for ln in st_out.splitlines()
+                        if ln.strip()
+                        and not ln[3:].strip().strip('"').startswith(".hiveweave/")
+                        and ln[3:].strip().strip('"') != ".hiveweave"
+                    ]
+                    _dirty = bool(_dirty_lines)
+                if not _dirty and base:
+                    ok_anc, _ = await _git(
+                        ["merge-base", "--is-ancestor", "HEAD", base], path
+                    )
+                    if not ok_anc:
+                        _unmerged_head = True
+                if _dirty or _unmerged_head:
+                    log.warning(
+                        "git_worktree.release_skipped_unmerged_or_dirty",
+                        short_id=short_id,
+                        branch=target,
+                        dirty=_dirty,
+                        unmerged_head=_unmerged_head,
+                    )
+                    return {
+                        "success": True,
+                        "released": False,
+                        "kept_worktree": kept,
+                        "detached": False,
+                        "branch": target,
+                        "preserved_branch": {
+                            "branch": target,
+                            "reason": "worktree_unmerged_or_dirty",
+                        },
+                    }
                 if not base:
                     # 诊断（复审 ②）：detach 到 HEAD 是合法兜底，但树会停在
                     # 旧分支 tip 上；没有 base 说明仓库既无 main 也无 master，

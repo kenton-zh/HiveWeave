@@ -593,10 +593,10 @@ async def review_task_tool(
                             f"1) Require the assignee to hang the gate's attestations "
                             f"(rework if missing). Do not dispatch QA to unlock "
                             f"this mid-level gate.\n"
-                            f"2) waive_attestation(taskId=\"{tid}\", …) — "
-                            f"then a *different* agent must approve, unless "
-                            f"you are the sole REVIEW holder beside assignee "
-                            f"(small-team exemption)."
+                            f"2) waive_attestation(taskId=\"{tid}\", reasonKind=\"tool_failure\" | \"quality\", …) — "
+                            f"pass reasonKind=\"tool_failure\" when blocked by tool/infra error "
+                            f"(retains approver right); otherwise \"quality\" requires a *different* "
+                            f"agent to approve unless sole REVIEW holder."
                             + deadlock_line
                         )
                     return ToolResult.err(
@@ -612,10 +612,11 @@ async def review_task_tool(
                         f"code_audit→request_code_audit).\n"
                         f"2) waive_attestation(taskId=\"{tid}\", "
                         f"evidenceAttestationId=\"<id>\", "
+                        f"reasonKind=\"tool_failure\" | \"quality\", "
                         f"reason=\"...\"). Coordinators must cite evidence; "
                         f"CEO may omit it for THIS task only (not all tasks). "
-                        f"Then a *different* agent must approve "
-                        f"(you cannot approve your own waiver)."
+                        f"tool_failure retains your approver right; quality requires a "
+                        f"*different* agent to approve."
                         + deadlock_line
                     )
 

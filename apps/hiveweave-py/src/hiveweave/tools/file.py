@@ -474,6 +474,24 @@ def _is_platform_reports_read(file_path: str) -> bool:
     return _platform_shared_read_subdir(file_path) == "reports"
 
 
+_PLATFORM_READONLY_SUBDIRS: frozenset[str] = frozenset(
+    {"merge-quarantine", "tool_outputs"}
+)
+
+
+def _is_platform_readonly_dir(file_path: str) -> bool:
+    """P0-4 (s3-clone_26): 平台自管只读诊断目录（tool_outputs / merge-quarantine）。
+
+    这些目录落盘在 MAIN 的 ``.hiveweave/`` 下，worktree 内相对路径查不到。
+    读侧（read_file / list_files / grep）按 MAIN 优先解析，写侧仍严格拒绝。
+    """
+    rel = normalize_shared_rel(strip_dot_slash_prefix(file_path))
+    if not rel.startswith(f"{HIVEWEAVE_DIR}/"):
+        return False
+    parts = rel.split("/")
+    return len(parts) >= 2 and parts[1] in _PLATFORM_READONLY_SUBDIRS
+
+
 def _resolve_for_read_detail(
     write_workspace: str,
     file_path: str,
@@ -511,6 +529,14 @@ def _resolve_for_read_detail(
             # 40 轮 P0-1：.hiveweave/reports/** 同理——平台自管产物在 MAIN，
             # 从 worktree cwd 相对读取必须走项目根。
             full = (root / file_path.replace("\\", "/")).resolve()
+        elif _is_platform_readonly_dir(file_path):
+            # P0-4 (s3-clone_26): tool_outputs / merge-quarantine 落盘在 MAIN；
+            # 若本树已有则读本树，否则直接解析到项目根 MAIN（覆盖 read/list/grep）。
+            local_cand = (write_ws / file_path).resolve()
+            if local_cand.exists():
+                full = local_cand
+            else:
+                full = (root / file_path.replace("\\", "/")).resolve()
         else:
             full = (write_ws / file_path).resolve()
         if not _inside_any(full, bases):
@@ -613,16 +639,14 @@ def _check_hiveweave_dir(
                 pass
 
         # 只读放行的平台自管子目录 —— 读可以（诊断），写不行（平台自管）。
-        if not write:
-            readonly_subdirs = {"merge-quarantine"}
-            for sub in readonly_subdirs:
-                try:
-                    target.relative_to(hw_root / sub)
-                    return False  # 只读放行
-                except ValueError:
-                    pass
+        # P0-4 (s3-clone_26): tool_outputs 与 merge-quarantine 同为只读诊断通道，
+        # 写路径（write=True）仍然严格拒绝。
+        if not write and any(
+            target.is_relative_to(hw_root / sub) for sub in _PLATFORM_READONLY_SUBDIRS
+        ):
+            return False  # 只读放行
 
-        # tool_outputs/ 保护
+        # tool_outputs/ 写保护（仅 write=True 走到这里）
         try:
             target.relative_to(hw_root / "tool_outputs")
             return True
@@ -842,7 +866,26 @@ def _resolve_shared_across_trees(
     if not rel:
         return None
     ws_key = os.path.normcase(os.path.realpath(workspace_path)) if workspace_path else ""
-    for _tag, cand in _shared_read_scope(subdir, rel, root, workspace_path):
+    candidates = _shared_read_scope(subdir, rel, root, workspace_path)
+    # P0-6 (s3-clone_26): reports 写侧实际落在调用方自己的 worktree；若本树
+    # 已存在更新的本地副本（mtime 严格新于 MAIN），优先读本树并刷新本树版本锁，
+    # 避免作者刚写完 reports 却读回 MAIN 旧版、随后 apply_patch 死循环撞 stale view。
+    if subdir == "reports" and ws_key:
+        local_cand = next(
+            (c for _t, c in candidates if _path_within(c, ws_key) and os.path.isfile(c)),
+            None,
+        )
+        main_cand = next(
+            (c for t, c in candidates if t == "MAIN" and os.path.isfile(c)),
+            None,
+        )
+        if local_cand and main_cand and os.path.normcase(local_cand) != os.path.normcase(main_cand):
+            try:
+                if os.stat(local_cand).st_mtime_ns > os.stat(main_cand).st_mtime_ns:
+                    return local_cand, None
+            except OSError as exc:
+                log.debug("reports_mtime_compare_failed", error=str(exc))
+    for _tag, cand in candidates:
         try:
             if not os.path.isfile(cand):
                 continue
@@ -1129,6 +1172,7 @@ async def read_file(
             return {"success": False, "output": "",
                     "error": f"Error: File not found: {file_path}."
                              f"{ev_hint}{miss_hint_for(_shared_sub, _tried)}",
+                    "fact": "bad_args",
                     fs_errors.ERROR_CODE_KEY: fs_errors.NOT_FOUND}
         full, read_tree_tag = got
         p = Path(full)
@@ -1162,6 +1206,7 @@ async def read_file(
         return {"success": False, "output": "",
                 "error": f"Error: File not found: {file_path}."
                          f"{READ_MISS_HINT}",
+                "fact": "bad_args",
                 fs_errors.ERROR_CODE_KEY: fs_errors.NOT_FOUND}
     if p.is_dir():
         from hiveweave.services import fs_errors
@@ -1234,6 +1279,19 @@ async def read_file(
             "channel — writes stay confined to your own workspace]"
         )
     record_file_version(full, "read_file")
+    # P0-6 (s3-clone_26): 跨树命中（如 reports 读了 MAIN）且本树存在内容完全相同
+    # 的副本时，同步刷新本树路径的版本锁，避免紧随其后的 apply_patch 假报 stale view。
+    if read_tree_tag and _shared_sub in ("reports", "shared") and workspace_path:
+        try:
+            local_copy = (Path(workspace_path) / readonly_rel).resolve()
+            if (
+                local_copy.is_file()
+                and str(local_copy) != str(Path(full).resolve())
+                and _content_digest(local_copy) == _content_digest(full)
+            ):
+                record_file_version(local_copy, "read_file")
+        except OSError as exc:
+            log.debug("sync_local_file_version_failed", error=str(exc))
     return {"success": True, "output": body + suffix, "error": None}
 
 
@@ -1411,7 +1469,10 @@ async def list_files(
            _check_hiveweave_dir(full, root):
             # Listing .hiveweave root — show only accessible subdirectories
             hw_root = Path(full)
-            allowed_subs = ["shared", "worktrees", "reports", "drafts"]
+            allowed_subs = [
+                "shared", "worktrees", "reports", "drafts",
+                "merge-quarantine", "tool_outputs",
+            ]
             hw_lines: list[str] = []
             for sub in allowed_subs:
                 sub_path = hw_root / sub
@@ -1491,10 +1552,12 @@ async def list_files(
                 shared_hint = _list_miss_hint(p, root)
             return {"success": False, "output": "",
                     "error": f"Error: Directory not found: {path}."
-                             f"{shared_hint}"}
+                             f"{shared_hint}",
+                    "fact": "bad_args"}
     if not p.is_dir():
         return {"success": False, "output": "",
-                "error": f"Error: Not a directory: {path}"}
+                "error": f"Error: Not a directory: {path}",
+                "fact": "bad_args"}
 
     # worktrees 内的列表自动放开 ignore 过滤（审查场景）。
     # ⚠ 必须在跨树替换**之后**算：判据是"实际要列的那棵树"，用替换前的
@@ -1631,7 +1694,6 @@ class ListFilesParams(BaseModel):
     maxdepth: int = Field(
         default=1,
         ge=1,
-        le=3,
         description="Max depth when recursive (1-3). Default: 1. Values above 3 "
         "are clamped to 3 — deeper recursion is not supported.",
     )
@@ -1762,7 +1824,7 @@ async def list_files_tool(params: ListFilesParams, agent_id: str, workspace: str
         path=params.dir_path or "",
         workspace_path=workspace,
         recursive=params.recursive,
-        maxdepth=params.maxdepth,
+        maxdepth=max(1, min(params.maxdepth, 3)),
         include_ignored=params.include_ignored,
         extra_read_dirs=extra,
     )

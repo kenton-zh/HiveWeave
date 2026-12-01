@@ -626,6 +626,9 @@ async def lifespan(app: FastAPI):
         zombie_failed: list[str] = []
 
         async def _clear_zombie(p: dict) -> None:
+            ws = p["workspace_path"]
+            if not ws or not Path(ws).exists():
+                return
             async with zombie_sem:
                 try:
                     # 审计 M3：ChatMessageService.clear_stuck_streaming 内部
@@ -660,6 +663,9 @@ async def lifespan(app: FastAPI):
 
         async def _sweep_runs(p: dict) -> None:
             nonlocal swept
+            ws = p["workspace_path"]
+            if not ws or not Path(ws).exists():
+                return
             async with sweep_sem:
                 n = await sweep_stale_agent_runs(p["workspace_path"])
                 swept += n  # await 后再累加（审计 M4：并发读改写丢计数）
@@ -796,8 +802,12 @@ async def lifespan(app: FastAPI):
                                     agent_id=a["id"],
                                     short_id=short_id,
                                 )
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            log.debug(
+                                "worktree_error_clear_failed",
+                                agent_id=a["id"],
+                                error=str(exc),
+                            )
                         continue  # Worktree is fine
                     # Recreate
                     role = a["role"] or "developer"
@@ -902,7 +912,7 @@ async def lifespan(app: FastAPI):
                     await recovery_task
 
                     projs = await meta_db.query(
-                        "SELECT id, workspace_path FROM projects WHERE 1=1"
+                        "SELECT id, workspace_path FROM projects WHERE is_started = 1"
                     )
                     backfilled = 0
                     for p in projs:
@@ -1216,15 +1226,6 @@ async def lifespan(app: FastAPI):
         log.info("agents_stopped", count=len(agent_ids))
     except Exception as e:
         log.warning("agent_stop_failed", error=str(e))
-
-    # 批 G P1-7③：取消全部在武装的缓存续暖任务 —— 必须排在 stop_agent
-    # 之后（stop_agent 路径会经 _go_idle 武装新任务）。
-    try:
-        from hiveweave.services.cache_warmer import cache_warmer
-
-        cache_warmer.cancel_all()
-    except Exception as e:
-        log.warning("cache_warmer_shutdown_cancel_failed", error=str(e))
 
     # 后台 worktree 恢复任务必须先取消（2026-11-18 审计 B）：它持有 per-project
     # aiosqlite 连接，若活到 close_project_dbs 之后，下一个 await 会撞「连接已

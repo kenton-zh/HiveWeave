@@ -413,12 +413,44 @@ def sealed_match(stderr: str, sealed) -> str | None:
     return None
 
 
+def is_sandbox_spawn_block(text: str, exit_code: object) -> bool:
+    """P2-9：识别受限令牌导致的子进程/管道启动阻塞（如 spawn EPERM / Git Bash signal pipe Win32 error 5）。
+
+    非零退出且输出含以下固定系统签名之一即命中（仅读 inline 判据，不增加模块级正则债务）：
+    1) Node/libuv 子进程 pipe 阻塞：``spawn ... EPERM``；
+    2) Cygwin/MSYS Git Bash 信号管道阻塞：``couldn't create signal pipe, Win32 error 5``。
+    """
+    if exit_code is None:
+        return False
+    try:
+        if int(exit_code) == 0:  # type: ignore[call-overload]
+            return False
+    except (TypeError, ValueError):
+        return False
+    if not text:
+        return False
+    low = text.lower()
+    if "couldn't create signal pipe" in low and "win32 error 5" in low:
+        return True
+    if "eperm" in low and (
+        re.search(
+            r"spawn\w*[\s\S]{0,80}?eperm|eperm[\s\S]{0,80}?(?:spawn|child_process)",
+            text,
+            re.IGNORECASE,
+        )
+        is not None
+    ):
+        return True
+    return False
+
+
 def classify_denied_by(
     stderr: str,
     exit_code: object,
     *,
     boundary_root: str | None = None,
     sealed=None,
+    stdout: str = "",
 ) -> str | None:
     """把一次沙箱拒绝细分成 `DeniedBy` 之一。
 
@@ -429,6 +461,9 @@ def classify_denied_by(
     「封条返回值 → 执行阶段」的携带（`sealed_by` 位）是下一阶段，尚未接线。
     """
     if not is_acl_rejection(stderr, exit_code):
+        combined = "\n".join(x for x in (stderr or "", stdout or "") if x)
+        if is_sandbox_spawn_block(combined, exit_code):
+            return "unknown_acl"
         return None
     paths = extract_denied_paths(stderr)
     if not paths:
@@ -1084,9 +1119,11 @@ def dispatch_failure_result(tool_name: str, exc: BaseException) -> dict:
     )
     # 延迟导入：bash.py 模块级反向导入本模块（classify_error_text），
     # 顶层导入会成环；调用期两侧都已初始化，安全。
+    from hiveweave.llm.streamer.tool_exec import exception_fact_flags
     from hiveweave.tools.bash import _executed_stamp
     from hiveweave.tools.result import ToolResult
 
+    exc_flags = exception_fact_flags(exc)
     message = f"Error: {type(exc).__name__}: {exc}"
     if isinstance(exc, SandboxUnavailableError):
         if is_platform_side(exc):
@@ -1094,6 +1131,7 @@ def dispatch_failure_result(tool_name: str, exc: BaseException) -> dict:
                 message,
                 fact="runner_failed",
                 **_executed_stamp(exc),
+                **exc_flags,
             )
         else:
             # 缺口 7（prompt-authoring §3「失败处置步骤 → 报错文案自带处方」）：
@@ -1108,9 +1146,10 @@ def dispatch_failure_result(tool_name: str, exc: BaseException) -> dict:
                 "与实现，不要当作平台故障",
                 fact="outcome_unknown",
                 **_executed_stamp(exc),
+                **exc_flags,
             )
     else:
-        stamped = ToolResult.err(message)
+        stamped = ToolResult.err(message, **exc_flags)
     return finalize_tool_result(tool_name, stamped)
 
 

@@ -1608,13 +1608,16 @@ async def test_late_answer_orphan_cleanup_wakes_wait_on_waiter(auto_mode, env):
     assert r.success is True
 
     # 用户答复走 API：DB 已写、future 不在 ⇒ resolve_question=False → 清扫
+    # wake_question_waiters 先清 wait 行再发 inbox，轮询需同时等收件箱落库。
     assert qmod.resolve_question(qid, "晚到的答复") is False
+    bodies: list[str] = []
     for _ in range(50):
         if not await wait_contract_service.list_active(PROJECT_ID, AGENT_ID):
-            break
+            bodies = await _inbox_bodies(AGENT_ID)
+            if any("[QUESTION ANSWERED]" in b and "晚到的答复" in b for b in bodies):
+                break
         await asyncio.sleep(0.02)
     assert await wait_contract_service.list_active(PROJECT_ID, AGENT_ID) == []
-    bodies = await _inbox_bodies(AGENT_ID)
     assert any("[QUESTION ANSWERED]" in b and "晚到的答复" in b for b in bodies)
     qmod._question_projects.pop(qid, None)
 

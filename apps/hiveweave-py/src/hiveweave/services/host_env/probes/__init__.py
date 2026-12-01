@@ -69,6 +69,12 @@ def register_builtin_probes() -> None:
         description="npm 版本",
     )
     registry.register(
+        "toolchain.sandbox_env",
+        _toolchain_probes.probe_toolchain_sandbox_env,
+        timing=ProbeTiming.LAZY,
+        description="P2-11 工具链与沙箱边界只读提示",
+    )
+    registry.register(
         "workspace.cache_writable",
         _workspace_probes.probe_workspace_cache_writable,
         timing=ProbeTiming.LAZY,

@@ -1362,6 +1362,7 @@ def _maybe_append_rejection_hint(agent_id: str, boundary: str, result: dict) -> 
     denied_by = classify_denied_by(
         stderr_in, result.get("exit_code"), boundary_root=boundary,
         sealed=sealed,
+        stdout=result.get("stdout", "") or "",
     )
     telemetry.record_rejection(denied_by is not None)
     if denied_by is None:

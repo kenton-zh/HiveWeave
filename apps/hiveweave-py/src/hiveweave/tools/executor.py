@@ -3890,7 +3890,9 @@ class ToolExecutor:
         if validation_error:
             log.info("tool.args_invalid", agent_id=agent_id, tool=name,
                      error=validation_error[:200])
-            return self._error(f"Parameter error in '{name}': {validation_error}")
+            _err = self._error(f"Parameter error in '{name}': {validation_error}")
+            _err["fact"] = "bad_args"
+            return _err
         tool_args = normalized_args
 
         # 2. Permission evaluation

@@ -195,10 +195,19 @@ def _apply_single(patch: dict[str, Any], workspace_path: str) -> str:
         # 证据）。typed code `FS_NOT_OBSERVED` 保留在文案里，便于机检/路由。
         stale = check_file_version(p, with_writer=True)
         if stale:
+            from hiveweave.tools.file import _platform_shared_read_subdir
+
+            tree_note = ""
+            if _platform_shared_read_subdir(file_path) in ("reports", "shared"):
+                tree_note = (
+                    " (note: edits write to your own worktree copy; if MAIN "
+                    "and your worktree diverged, re-read your local copy or "
+                    "overwrite with write_file)"
+                )
             return (
                 f"ERROR: stale view: {file_path} changed since your last "
                 f"read. Re-read the file, then re-apply. "
-                f"RETRY[action=reread_file_then_reapply] ({stale})"
+                f"RETRY[action=reread_file_then_reapply] ({stale}){tree_note}"
             )
         try:
             content = p.read_text(encoding="utf-8", errors="replace")

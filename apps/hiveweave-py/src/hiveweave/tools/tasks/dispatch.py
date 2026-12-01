@@ -327,7 +327,32 @@ async def dispatch_task_tool(
             f"Use the agent's name, short_id (e.g. A009), or UUID."
         )
 
-    span_err = await validate_dispatch_span(agent_id, resolved_id, org_service)
+    from hiveweave.services.tasks.verify import VERIFY_KIND, is_verify_task
+
+    _is_verify_dispatch = bool(
+        (getattr(params, "kind", None) or "").strip().lower() == VERIFY_KIND
+        or getattr(params, "milestone_verify", False)
+    )
+    if not _is_verify_dispatch and params.task_id:
+        try:
+            _existing_t = await _task_svc.TaskService().get_task(
+                project_id, params.task_id
+            )
+            if is_verify_task(_existing_t):
+                _is_verify_dispatch = True
+        except Exception as exc:
+            log.debug(
+                "dispatch_verify_task_lookup_failed",
+                task_id=params.task_id,
+                error=str(exc),
+            )
+
+    span_err = await validate_dispatch_span(
+        agent_id,
+        resolved_id,
+        org_service,
+        allow_peer_qa_verify=_is_verify_dispatch,
+    )
     if span_err:
         return ToolResult.err(span_err)
 
@@ -451,23 +476,23 @@ async def dispatch_task_tool(
     # **平台自动核验快照在绝大多数派单上是死的**（日志可见
     # `dispatch_auto_facts_failed error="cannot access local variable 'meta_db'"`）。
     # 提到分支外 import，让两条路径都绑定。
+    from pathlib import Path as _P
+
     from hiveweave.db import meta as meta_db
+    from hiveweave.services.worktree_review import (
+        agent_worktree_path,
+        normalize_evidence_path,
+    )
+
+    main_ws = await meta_db.get_project_workspace(project_id)
+    assignee_wt: str | None = None
+    dispatcher_wt: str | None = None
+    try:
+        assignee_wt = await agent_worktree_path(resolved_id)
+    except Exception:
+        pass
 
     if params.artifact_refs:
-        from pathlib import Path as _P
-
-        main_ws = await meta_db.get_project_workspace(project_id)
-        from hiveweave.services.worktree_review import (
-            agent_worktree_path,
-            normalize_evidence_path,
-        )
-
-        assignee_wt: str | None = None
-        dispatcher_wt: str | None = None
-        try:
-            assignee_wt = await agent_worktree_path(resolved_id)
-        except Exception:
-            pass
         try:
             dispatcher_wt = await agent_worktree_path(agent_id)
         except Exception:
@@ -608,6 +633,49 @@ async def dispatch_task_tool(
         return ToolResult.err(
             "milestoneVerify only applies when creating a new task (omit taskId)."
         )
+
+    # P1-7（TEST_DSH_96）：派单前双前置守卫
+    # 1) MAIN 上 docs/ 存在未提交规格且承接方运行在独立 worktree ⇒ 隔离树看
+    #    不到未提交文档（36 轮 NotFound 死循环），派前硬拒并附 git commit 处方。
+    # 2) 新建非 milestone_verify 的 generic_tests / ui_browser_e2e 任务不得
+    #    派给只读或无 TEST_RUN 权限的角色。
+    if not params.milestone_verify:
+        if main_ws and assignee_wt:
+            _iso_wt = False
+            try:
+                _iso_wt = _P(assignee_wt).resolve() != _P(main_ws).resolve()
+            except (OSError, ValueError):
+                _iso_wt = False
+            if _iso_wt:
+                from hiveweave.services.dispatch_facts import find_uncommitted_docs
+
+                dirty_docs = find_uncommitted_docs(main_ws)
+                if dirty_docs:
+                    preview = ", ".join(dirty_docs[:5])
+                    sample_add = " ".join(dirty_docs[:3])
+                    return ToolResult.err(
+                        f"Cannot dispatch to isolated worktree while MAIN has "
+                        f"uncommitted docs/ file(s): {preview}. Assignee worktrees "
+                        f"branch from HEAD and cannot see uncommitted MAIN docs. "
+                        f"Commit them first (`git add {sample_add} && "
+                        f"git commit -m 'docs: commit specs before dispatch'`), "
+                        f"then retry dispatch_task.",
+                        remedy=f"git add {sample_add} && git commit on MAIN first, then retry dispatch_task.",
+                    )
+        if not params.task_id and policy_id in ("generic_tests", "ui_browser_e2e"):
+            from hiveweave.services.org import OrgService
+            from hiveweave.services.policy import Capability, has_capability
+
+            _asg_row = await (org_service or OrgService()).get_agent(resolved_id)
+            _perm_ro = str((_asg_row or {}).get("permission_type") or "").lower() == "readonly"
+            if _asg_row is not None and (_perm_ro or not has_capability(_asg_row, Capability.TEST_RUN)):
+                return ToolResult.err(
+                    f"Cannot dispatch '{policy_id}' task to read-only / non-testing "
+                    f"agent '{params.target}'. Use submitGate=\"docs\" for doc-only work "
+                    f"or dispatch code/test deliverables to an executor/builder coordinator.",
+                    remedy='Use submitGate="docs" or dispatch to an executor/coordinator with TEST_RUN capability.',
+                )
+
     # verifiedFacts L1：派单方核验过的现场事实钉进任务描述——执行者免盲
     # 探索（40 轮实测：事实打包直派效率高一个数量级）。
     # A6（批 2）：task 在「复用 taskId 且未带描述」时为 None —— 复用路径

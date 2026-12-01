@@ -580,6 +580,7 @@ async def _record_subagent_step(
     error_status: int | None = None,
     error_code: str | None = None,
     child_status: str | None = None,
+    summary: str | None = None,
 ) -> None:
     """P1-6/P2-5：子代理在父 run 的 run_steps 留一条步骤。
 
@@ -601,11 +602,9 @@ async def _record_subagent_step(
         return
     try:
         idx = counter if counter is not None else getattr(parent, "_run_step_counter", 0)
-        if counter is not None:
-            # 快照路径：计数器由 spawn 侧递增，避免回写已收口父对象
-            pass
+        parent_ref = getattr(parent, "id", None) or getattr(parent, "short_id", None)
         step_id = await _rl.record_step_start(
-            getattr(parent, "id", None) or getattr(parent, "short_id", None),
+            parent_ref,
             run_id,
             idx,
             "subagent",
@@ -618,13 +617,14 @@ async def _record_subagent_step(
             # 清扫会把它判成 not_started（"从未执行、无副作用、可直接重试"），
             # 而子代理其实已经跑过、可能已产生副作用 ⇒ 副作用双发。
             await _rl.mark_step_started(
-                getattr(parent, "id", None) or getattr(parent, "short_id", None),
+                parent_ref,
                 step_id,
             )
             # 42 轮 P1：失败不能只写「subagent failed」——带子 run 终止
             # status/reason（截 200 字符防泄漏/超长）+ 上游/逻辑分类位，
             # 父代理据此区分「环境瞬断可原样重试」与「子逻辑错误需改 prompt」。
             error = None
+            fact = None
             if status != "completed":
                 reason_text = (reason or "unknown reason").strip()
                 # 分类用原始 reason/error_code（_subagent_failure_class
@@ -634,15 +634,32 @@ async def _record_subagent_step(
                 failure_class = _subagent_failure_class(
                     reason, error_status, error_code
                 )
+                fact = (
+                    "runner_failed"
+                    if failure_class == "upstream"
+                    else "command_failed"
+                )
                 error = (
                     f"subagent failed (status={child_status or status}, "
                     f"class={failure_class}, reason={reason_text[:200]})"
                 )
+            # P0-8 (s3-clone_26): 补全 result_size / result_excerpt，避免
+            # completed 子代理步骤被记成无结果空壳行（vacuous G9）。
+            summary_text = (summary or "").strip()
+            if not summary_text:
+                summary_text = (
+                    error
+                    if error
+                    else f"subagent {status} (child_status={child_status or status})"
+                )
             await _rl.record_step_end(
-                getattr(parent, "id", None) or getattr(parent, "short_id", None),
+                parent_ref,
                 step_id,
                 status=status,
+                result_size=len(summary_text),
+                result_excerpt=summary_text[:500],
                 error=error,
+                fact=fact,
             )
     except Exception:
         pass  # best-effort
@@ -908,6 +925,11 @@ async def _run_subagent(
 
     # P1-6/P2-5：子代理步骤留痕（父 run 的 run_steps，off-turn 用快照落账）
     child_ok = result.get("status") == "ok"
+    _child_summary = (
+        str(result.get("content") or result.get("summary") or "").strip()
+        if child_ok
+        else None
+    )
     await _record_subagent_step(
         parent,
         status="completed" if child_ok else "failed",
@@ -925,6 +947,7 @@ async def _run_subagent(
         # streamer 现未产出该键时为 None，判据自动落回文本层。
         error_code=None if child_ok else result.get("error_code"),
         child_status=None if child_ok else str(result.get("status") or "error"),
+        summary=_child_summary,
     )
 
     if result.get("status") != "ok":

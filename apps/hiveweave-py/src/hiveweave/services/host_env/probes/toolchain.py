@@ -39,3 +39,34 @@ def probe_toolchain_node(*, timeout_s: float = 5.0, **_) -> ProbeResult:
 
 def probe_toolchain_npm(*, timeout_s: float = 5.0, **_) -> ProbeResult:
     return _version_probe("toolchain.npm", ["npm", "--version"], timeout_s=timeout_s)
+
+
+def build_sandbox_toolchain_advisory() -> str:
+    """生成一次性只读宿主工具链与受限令牌边界提示（绝不阻断启动）。"""
+    import sys
+    from hiveweave.config import settings
+
+    bins = {name: bool(shutil.which(name)) for name in ("git", "node", "npm", "uv", "python")}
+    present = [k for k, ok in bins.items() if ok]
+    missing = [k for k, ok in bins.items() if not ok]
+    parts = [f"Host tools detected: {', '.join(present) or 'none'}"]
+    if missing:
+        parts.append(f"missing: {', '.join(missing)}")
+    if sys.platform == "win32" and getattr(settings, "acl_sandbox", True):
+        parts.append(
+            "Windows ACL sandbox notes: avoid bash.exe (.sh signal pipe Win32 error 5) "
+            "and piped child-process runners; use native pwsh/python or "
+            "`node --test --experimental-test-isolation=none` when needed."
+        )
+    return "[Host Env Advisory] " + "; ".join(parts) + "."
+
+
+def probe_toolchain_sandbox_env(*, timeout_s: float = 5.0, **_) -> ProbeResult:
+    """P2-11（TEST_DSH_96）：汇总当前可用工具链与受限沙箱注意事项（不阻断）。"""
+    detail = build_sandbox_toolchain_advisory()
+    return ProbeResult(
+        name="toolchain.sandbox_env",
+        level=CapabilityLevel.FULL,
+        detail=detail,
+        data={"advisory": detail},
+    )

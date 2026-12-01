@@ -457,6 +457,18 @@ class GameTimeService:
             return
 
         state = await self._load_state(project_id)
+        try:
+            from hiveweave.db import project as project_db
+
+            ws = await meta_db.get_project_workspace(project_id)
+            if ws:
+                project_db.pin_workspace(ws)
+        except Exception as exc:
+            log.debug(
+                "game_time_pin_workspace_failed",
+                project_id=project_id,
+                error=str(exc),
+            )
         # Preserve in-memory trackers across restart of a finished task
         if existing:
             for key in ("stall_trackers", "task_stall_trackers", "stall_cooldowns",
@@ -509,6 +521,18 @@ class GameTimeService:
                 pass
             state["task"] = None
         await self._persist_time(project_id)
+        try:
+            from hiveweave.db import project as project_db
+
+            ws = await meta_db.get_project_workspace(project_id)
+            if ws:
+                project_db.unpin_workspace(ws)
+        except Exception as exc:
+            log.debug(
+                "game_time_unpin_workspace_failed",
+                project_id=project_id,
+                error=str(exc),
+            )
         log.info("game_time_stop", project_id=project_id)
 
     async def schedule_alarm(self, project_id: str, from_agent_id: str,

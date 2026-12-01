@@ -43,6 +43,10 @@ except ImportError:  # non-Windows
 from hiveweave.services.acl_sandbox.errors import SandboxUnavailableError
 from hiveweave.util.subprocess_decode import decode_subprocess_output
 
+import structlog
+
+_log = structlog.get_logger(__name__)
+
 CREATE_SUSPENDED = win32con.CREATE_SUSPENDED if win32con is not None else 0
 STARTF_USESTDHANDLES = win32con.STARTF_USESTDHANDLES if win32con is not None else 0
 # frozen EXE 是 GUI 子系统进程（console=False），自身无控制台：受限子进程若
@@ -54,6 +58,9 @@ STARTF_USESHOWWINDOW = win32con.STARTF_USESHOWWINDOW if win32con is not None els
 SW_HIDE = win32con.SW_HIDE if win32con is not None else 0
 HANDLE_FLAG_INHERIT = win32con.HANDLE_FLAG_INHERIT if win32con is not None else 0
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+JOB_OBJECT_LIMIT_JOB_MEMORY = (
+    win32job.JOB_OBJECT_LIMIT_JOB_MEMORY if win32job is not None else 0x200
+)
 _JOB_INFO_CLASS = 9  # JobObjectExtendedLimitInformation
 # win32process.STILL_ACTIVE：进程未退出时 GetExitCodeProcess 返回的哨兵码。
 # 手写数值 —— non-Windows 分支 win32process 为 None，模块导入期不能取属性。
@@ -104,11 +111,51 @@ class _JOBOBJECT_EXTENDED_LIMIT(ctypes.Structure):
     ]
 
 
-def _make_kill_on_close_job():
-    """KILL_ON_CLOSE Job（win32job 句柄 + ctypes 设置限制 —— pywin32 未导出）。"""
+def _job_memory_limit_bytes() -> int:
+    """读取受限 Job 内存上限（字节）；0 表示禁用。"""
+    try:
+        from hiveweave.config import settings
+
+        mb = int(getattr(settings, "sandbox_job_memory_limit_mb", 4096) or 0)
+    except Exception:
+        mb = 4096
+    return max(0, mb) * 1024 * 1024
+
+
+def _query_job_peak_memory(job) -> int | None:
+    """关闭 Job 前读取整树 PeakJobMemoryUsed（字节）；失败/非 Windows 返回 None。"""
+    if job is None:
+        return None
+    try:
+        info = _JOBOBJECT_EXTENDED_LIMIT()
+        ok = ctypes.windll.kernel32.QueryInformationJobObject(
+            int(job),
+            _JOB_INFO_CLASS,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+            None,
+        )
+        if not ok:
+            return None
+        return int(info.PeakJobMemoryUsed)
+    except Exception:
+        return None
+
+
+def _make_kill_on_close_job(memory_limit_bytes: int | None = None):
+    """KILL_ON_CLOSE + 可选整树 JOB_MEMORY 上限 Job（win32job + ctypes）。"""
     job = win32job.CreateJobObject(None, "")
     info = _JOBOBJECT_EXTENDED_LIMIT()
-    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    limit_bytes = (
+        _job_memory_limit_bytes()
+        if memory_limit_bytes is None
+        else max(0, int(memory_limit_bytes))
+    )
+    if limit_bytes > 0:
+        flags |= JOB_OBJECT_LIMIT_JOB_MEMORY
+        info.JobMemoryLimit = limit_bytes
+    info.BasicLimitInformation.LimitFlags = flags
     ok = ctypes.windll.kernel32.SetInformationJobObject(
         int(job), _JOB_INFO_CLASS, ctypes.byref(info), ctypes.sizeof(info))
     if not ok:
@@ -318,6 +365,7 @@ class ConfinedRunner:
         out_buf: list[bytes] = []
         err_buf: list[bytes] = []
         _disk_facts = None
+        _peak_job_mem: int | None = None
         try:
             while True:
                 rc = win32event.WaitForSingleObject(spawned.h_proc, 50)
@@ -332,6 +380,19 @@ class ConfinedRunner:
                     break
             exit_code = win32process.GetExitCodeProcess(spawned.h_proc)
         finally:
+            _peak_job_mem = _query_job_peak_memory(spawned.job)
+            _mem_limit = _job_memory_limit_bytes()
+            if (
+                _peak_job_mem is not None
+                and _mem_limit > 0
+                and _peak_job_mem >= int(_mem_limit * 0.9)
+            ):
+                _log.warning(
+                    "acl_sandbox.job_memory_near_or_at_limit",
+                    peak_job_memory_bytes=_peak_job_mem,
+                    job_memory_limit_bytes=_mem_limit,
+                    exit_code=locals().get("exit_code"),
+                )
             spawned.close()
             # 收尾必须无条件执行：不注销会话 + 不补终读数 = 三个正交事实位
             # 永远取不到（审计 ①-3：没有消费者的机制等于没有）。
@@ -343,6 +404,11 @@ class ConfinedRunner:
             "stdout": decode_subprocess_output(b"".join(out_buf)),
             "stderr": decode_subprocess_output(b"".join(err_buf)),
             "timed_out": timed_out,
+            **(
+                {"peak_job_memory_bytes": _peak_job_mem}
+                if _peak_job_mem is not None
+                else {}
+            ),
             # I1（2026-09-27）：三正交位**随回执上报**（受限侧同样要能看见
             # 「这一步写了多少 / 是否触顶 / 树有没有回收」）。消费链：
             # `_native_shaped` 归一化 → `_SHELL_FACT_FLAG_KEYS` → run_steps。

@@ -58,6 +58,28 @@ def _main_git_facts(main_ws: str) -> list[str]:
     return facts
 
 
+def find_uncommitted_docs(main_ws: str | None) -> list[str]:
+    """检测 MAIN 工作区 `docs/` 下未提交或未跟踪的规格/文档文件路径（锚点安全）。
+
+    非 git 目录或查询失败返回 ``[]``（fail-open），不阻断单元测试 mock 路径。
+    """
+    if not main_ws:
+        return []
+    ok, out = _git(["status", "--porcelain", "--", "docs"], main_ws)
+    if not ok or not out:
+        return []
+    paths: list[str] = []
+    for line in out.splitlines():
+        if len(line) < 4:
+            continue
+        raw = line[3:].strip().strip('"')
+        if " -> " in raw:
+            raw = raw.split(" -> ", 1)[1].strip().strip('"')
+        if raw:
+            paths.append(raw)
+    return paths
+
+
 def _worktree_git_facts(main_ws: str, wt: str, label: str) -> list[str]:
     facts: list[str] = []
     # ⚠ cwd 是 worktree、项目根是 main_ws ⇒ 两者必须分开传，否则锚会把

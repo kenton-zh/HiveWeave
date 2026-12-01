@@ -453,6 +453,7 @@ class MergeMixin:
                 return {
                     "success": False,
                     "reason": "merge_in_progress",
+                    "error_code": "merge_in_progress",
                     "conflicts": conflicts,
                     "message": (
                         f"Merge refused: worktree for {short_id} ({branch}) is "
@@ -489,6 +490,7 @@ class MergeMixin:
                 return {
                     "success": False,
                     "reason": "precondition_failed",
+                    "error_code": "merge_husk_unrepaired",
                     "recovery_code": repair_diag.get("code"),
                     "holders": repair_diag.get("holders") or [],
                     "message": (
@@ -528,6 +530,7 @@ class MergeMixin:
                         return {
                             "success": False,
                             "reason": "precondition_failed",
+                            "error_code": "merge_worktree_unregistered",
                             "message": (
                                 f"Merge precondition failed: worktree directory "
                                 f"for {short_id} ({path}) is not registered in "
@@ -559,6 +562,7 @@ class MergeMixin:
                 return {
                     "success": False,
                     "reason": "anchor_refused",
+                    "error_code": "merge_anchor_refused",
                     "anchor_refused": True,
                     "message": (
                         f"Merge precondition failed: 信任锚拒绝在 worktree "
@@ -589,6 +593,7 @@ class MergeMixin:
                     return {
                         "success": False,
                         "reason": "precondition_failed",
+                        "error_code": "merge_detached_head",
                         "head_state": "detached",
                         "head_sha": _ra.get("head_sha"),
                         "message": (
@@ -1304,6 +1309,7 @@ class MergeMixin:
                         fail2 = {
                             **fail2,
                             "reason": "merge_conflict",
+                            "error_code": "merge_conflict",
                             "conflicts": conflict_files,
                             "message": format_merge_conflict_message(
                                 branch=branch,

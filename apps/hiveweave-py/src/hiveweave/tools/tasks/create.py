@@ -205,7 +205,17 @@ async def create_task_tool(
         resolved = await _helpers.resolve_agent_id(project_id, assignee_id, org_service)
         if resolved:
             assignee_id = resolved
-            span_err = await validate_dispatch_span(agent_id, assignee_id, org_service)
+            from hiveweave.services.tasks.verify import VERIFY_KIND
+
+            _is_verify_create = bool(
+                (getattr(params, "kind", None) or "").strip().lower() == VERIFY_KIND
+            )
+            span_err = await validate_dispatch_span(
+                agent_id,
+                assignee_id,
+                org_service,
+                allow_peer_qa_verify=_is_verify_create,
+            )
             if span_err:
                 return ToolResult.err(span_err)
             ceo_err = await validate_ceo_dispatch_target(

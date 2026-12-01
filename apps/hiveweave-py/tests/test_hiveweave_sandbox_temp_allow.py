@@ -27,7 +27,7 @@ def test_file_layer_allows_sandbox_temp():
 
 def test_file_layer_still_protects_system_files():
     assert _check_hiveweave_dir(f"{WS}/.hiveweave/data.db", WS) is True
-    assert _check_hiveweave_dir(f"{WS}/.hiveweave/tool_outputs/x", WS) is True
+    assert _check_hiveweave_dir(f"{WS}/.hiveweave/tool_outputs/x", WS, write=True) is True
     assert _check_hiveweave_dir(f"{WS}/.hiveweave/env.sh", WS) is True
 
 

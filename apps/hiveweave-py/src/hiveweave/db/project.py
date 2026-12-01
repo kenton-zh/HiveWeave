@@ -12,6 +12,7 @@
 import asyncio
 from collections import OrderedDict
 from contextlib import asynccontextmanager
+import os
 import sqlite3
 
 import aiosqlite
@@ -45,9 +46,38 @@ class ProjectDbError(RuntimeError):
 # ── Connection cache ────────────────────────────────────────
 # key: workspace_path (normalized absolute path)
 # value: aiosqlite.Connection
-# R3: OrderedDict 实现 LRU — 访问时 move_to_end，超限时 evict 最旧的（popitem(last=False)）
-MAX_CACHED_CONNECTIONS = 50
+# R3: OrderedDict 实现 LRU — 访问时 move_to_end，超限时 evict 最旧的空闲连接
+# P0-1 (s3-clone_26): 默认池容从 50 扩至 256，且淘汰跳过已 pin 的运行中项目与
+# 持写锁中的连接，避免后台多项目扫库把当前活跃项目的句柄当场 close()。
+def _default_max_cached_connections() -> int:
+    raw = os.environ.get("HIVEWEAVE_MAX_CACHED_PROJECT_DBS", "").strip()
+    if raw:
+        try:
+            return max(50, int(raw))
+        except ValueError:
+            log.warning("invalid_max_cached_project_dbs", raw=raw)
+    return 256
+
+
+MAX_CACHED_CONNECTIONS = _default_max_cached_connections()
 _cache: OrderedDict[str, aiosqlite.Connection] = OrderedDict()
+
+# 活跃运行中的 workspace 集合（由 game_time start/stop 等登记），LRU 淘汰必须跳过
+_pinned_workspaces: set[str] = set()
+
+
+def pin_workspace(workspace_path: str) -> None:
+    """标记运行中项目的 workspace：LRU 淘汰时禁止关闭其 DB 连接。"""
+    if not workspace_path:
+        return
+    _pinned_workspaces.add(str(Path(workspace_path).resolve()))
+
+
+def unpin_workspace(workspace_path: str) -> None:
+    """解除运行中项目的 workspace pin 标记。"""
+    if not workspace_path:
+        return
+    _pinned_workspaces.discard(str(Path(workspace_path).resolve()))
 
 # agent_id → workspace_path cache (avoids Meta DB lookup on every query)
 _agent_cache: dict[str, str] = {}
@@ -249,15 +279,31 @@ async def ensure_project_db(workspace_path: str) -> aiosqlite.Connection:
 
         _cache[ws] = conn
 
-        # R3: LRU evict — 超过上限时关闭并移除最久未用的连接
-        while len(_cache) > MAX_CACHED_CONNECTIONS:
-            _, old_conn = _cache.popitem(last=False)
-            try:
-                await old_conn.close()
-            except Exception as exc:
-                # LRU 驱逐时的 best-effort 关闭：失败不改变"该 ws 已不在缓存"
-                # 这一事实，但要留痕（否则连接泄漏无痕可查）
-                log.debug("project_db_lru_close_failed", error=str(exc))
+        # R3 / P0-1: LRU evict — 超过上限时只关闭最旧的「非活跃」连接，
+        # 跳过刚打开的本连接、已 pin 的运行中项目、以及正持写锁的连接。
+        if len(_cache) > MAX_CACHED_CONNECTIONS:
+            for cand_ws in list(_cache.keys()):
+                if len(_cache) <= MAX_CACHED_CONNECTIONS:
+                    break
+                if cand_ws == ws or cand_ws in _pinned_workspaces:
+                    continue
+                wlock = _write_locks.get(cand_ws)
+                if wlock is not None and wlock.locked():
+                    continue
+                old_conn = _cache.pop(cand_ws)
+                try:
+                    await old_conn.close()
+                except Exception as exc:
+                    # LRU 驱逐时的 best-effort 关闭：失败不改变"该 ws 已不在缓存"
+                    # 这一事实，但要留痕（否则连接泄漏无痕可查）
+                    log.debug("project_db_lru_close_failed", error=str(exc))
+            if len(_cache) > MAX_CACHED_CONNECTIONS:
+                log.warning(
+                    "project_db_lru_evict_deferred",
+                    cached=len(_cache),
+                    limit=MAX_CACHED_CONNECTIONS,
+                    pinned=len(_pinned_workspaces),
+                )
 
         return conn
 
@@ -285,6 +331,7 @@ async def get_project_db_for_agent(agent_id: str) -> aiosqlite.Connection:
                 f"Workspace evicted (project deletion in progress): {ws}"
             )
         if ws in _cache:
+            _cache.move_to_end(ws)  # P0-1: 热路径命中必须刷新 LRU，否则活跃项目成头号淘汰目标
             return _cache[ws]
 
     # Query Meta DB for project_id
@@ -490,6 +537,7 @@ async def evict_project_db(workspace_path: str) -> None:
     """
     ws = str(Path(workspace_path).resolve())
     _evicted_workspaces.add(ws)  # 标记 — 拒绝后续重连
+    _pinned_workspaces.discard(ws)
     async with _ensure_lock:
         conn = _cache.pop(ws, None)
     _write_locks.pop(ws, None)
@@ -544,6 +592,7 @@ async def close_all() -> None:
     _cache.clear()
     _agent_cache.clear()
     _evicted_workspaces.clear()
+    _pinned_workspaces.clear()
     _write_locks.clear()
     _project_ws_cache.clear()  # 与 _agent_cache 同进退，避免关停后残留陈旧解析
     # Timeline v4 §4.4: 关停只读池
