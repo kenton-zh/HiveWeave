@@ -631,12 +631,13 @@ async def _seed_default_agents(project_id: str) -> list[str]:
     log.info("seed_existing_agents", project_id=project_id, count=len(existing))
 
     # 获取默认模型 ID — 按 tier 主备解析:
-    # CEO → management tier; HR → executor tier
+    # CEO → management tier; QA 主管 → qa tier（未配时回退 management，不落便宜 executor）
     # 回退: 选最新添加的 active 模型
     from hiveweave.services.model import ModelService
     ms = ModelService()
 
     mgmt_model_id = None
+    qa_model_id = None
     exec_model_id = None
     try:
         mgmt = await ms.resolve_model(tier="management")
@@ -644,6 +645,10 @@ async def _seed_default_agents(project_id: str) -> list[str]:
             # 唯一 ID 优先：model_id 名称可重复（同名多渠道），存 UUID 避免运行时漂移
             mgmt_model_id = mgmt.get("id") or mgmt.get("model_id")
             log.info("seed_model_tier_resolved", tier="management", model_id=mgmt_model_id)
+        qa_m = await ms.resolve_model(tier="qa")
+        if qa_m:
+            qa_model_id = qa_m.get("id") or qa_m.get("model_id")
+            log.info("seed_model_tier_resolved", tier="qa", model_id=qa_model_id)
         exec_m = await ms.resolve_model(tier="executor")
         if exec_m:
             exec_model_id = exec_m.get("id") or exec_m.get("model_id")
@@ -652,18 +657,22 @@ async def _seed_default_agents(project_id: str) -> list[str]:
         log.warning("seed_tier_resolve_failed", error=str(e))
 
     # Fallback: pick latest active model for any unresolved tier
-    if not mgmt_model_id or not exec_model_id:
+    if not mgmt_model_id or not qa_model_id or not exec_model_id:
         try:
             active_models = await ms.list_active()
             if active_models:
                 fallback_id = (active_models[-1].get("id") or active_models[-1].get("model_id"))
                 mgmt_model_id = mgmt_model_id or fallback_id
+                qa_model_id = qa_model_id or mgmt_model_id or fallback_id
                 exec_model_id = exec_model_id or fallback_id
                 log.info("seed_default_model_fallback", default_model_id=fallback_id, total_models=len(active_models))
             else:
                 log.warning("seed_no_active_models")
         except Exception as e:
             log.warning("seed_default_model_failed", error=str(e))
+
+    # QA 兜底绝不掉到便宜 executor：优先 qa_model_id，否则 mgmt_model_id
+    qa_model_id = qa_model_id or mgmt_model_id or exec_model_id
 
     default_model_id = mgmt_model_id  # backward compat variable
 
@@ -704,22 +713,9 @@ async def _seed_default_agents(project_id: str) -> list[str]:
         ceo_id = ceo["id"]
         created_ids.append(ceo_id)
         log.info("seed_ceo_created", ceo_id=ceo_id, model_id=default_model_id, returned_model_id=ceo.get("model_id"))
-        await org.create_agent(
-            {
-                "project_id": project_id,
-                "name": "天线",
-                "role": "hr",
-                "goal": "根据项目需求精准招聘人才，管理组织架构和人员变动。",
-                "backstory": "前猎头顾问转行 AI HR，自称「人形天线」——总能接收到哪里有合适人才的信号。面试过上千人，练就了从三句话判断候选人是否靠谱的本事。相信好的团队不是管出来的，是招出来的。桌面上养了一盆仙人掌，说是唯一不需要她照顾的东西。",
-                "permission_type": "coordinator",
-                "status": "active",
-                "parent_id": ceo_id,
-                "model_id": exec_model_id,
-                "language": seed_language,
-                "skills": ["interview-me", "documentation-and-adrs", "task-advance"],
-            },
-            bootstrap=True,
-        )
+        # 管理层瘦身 P3（2026-12-01）：不再默认创建独立 HR Agent（天线），
+        # CEO 与中层（含 qa_lead）已直接具备 STAFFING/hire_agent 权限，
+        # 避免跨 Agent 异步传话招人链；已有老项目里的 HR 仍向后兼容。
         # 用户钦定（09-01）：项目创建即有的 QA 主管——验收权独立（契约驱动）。
         # 从 spec 写装配级验收测试（拉起服务+真协议客户端，tests/smoke/），
         # 禁直调内部函数作验收结论；与架构师共同维护 service_smoke 冻结探针
@@ -734,7 +730,7 @@ async def _seed_default_agents(project_id: str) -> list[str]:
                 "permission_type": "coordinator",
                 "status": "active",
                 "parent_id": ceo_id,
-                "model_id": exec_model_id,
+                "model_id": qa_model_id,
                 "language": seed_language,
                 "skills": ["planning-and-task-breakdown", "code-review-and-quality", "task-advance"],
             },

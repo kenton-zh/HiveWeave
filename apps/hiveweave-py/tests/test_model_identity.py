@@ -134,7 +134,9 @@ async def test_seed_default_agents_stores_uuid_not_name():
     }
 
     async def fake_resolve(*, tier, skip_model_ids=None, prefer_latest=False):
-        return mgmt_row if tier == "management" else exec_row
+        if tier in ("management", "qa", "expert"):
+            return mgmt_row
+        return exec_row
 
     created_models: list[str] = []
 
@@ -162,4 +164,4 @@ async def test_seed_default_agents_stores_uuid_not_name():
     ):
         await _seed_default_agents("proj-1")
 
-    assert created_models == ["uuid-mgmt", "uuid-exec", "uuid-exec"], created_models # 09-02: +QA 主管验真（exec tier）
+    assert created_models == ["uuid-mgmt", "uuid-mgmt"], created_models  # P3+P4: 砍 HR，CEO(mgmt) + QA 主管(qa→mgmt)

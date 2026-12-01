@@ -3,11 +3,9 @@
   "_regenerate": "cd apps/hiveweave-py && uv run python -m tests.test_prompt_sync_tripwires_b5 --write [--allow-grow]",
   "family_tool_gap": {
     "ceo": [
-      "hire_agent",
       "run_tests"
     ],
     "coordinator_builder": [
-      "hire_agent",
       "message_user",
       "run_smoke"
     ],

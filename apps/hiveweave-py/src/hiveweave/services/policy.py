@@ -56,10 +56,10 @@ RoleFamily = str  # "ceo" | "hr" | "coordinator" | "executor" | "qa"
 # Default capability matrix — hard coded.
 FAMILY_CAPABILITIES: dict[str, frozenset[Capability]] = {
     "ceo": frozenset({
-        # CEO: 行政 + 里程碑验收 + 文档权 + MAIN 本地写码/执行（批 A 第 0 步，
-        # 2026-09-26：一行代码的修复不再走整条派单链）。仍无 STAFFING /
-        # MCP_BIND / TEST_RUN —— MCP_BIND 的理由见枚举处注释（绑 stdio server
-        # = 开执行通道，CEO 的执行通道只有受沙箱约束的 shell）；测试责任归 QA。
+        # CEO: 行政 + 组织直招（P3 管理层瘦身，2026-12-01：砍默认 HR 中间商，
+        # CEO 与中层直接同步 hire_agent）+ 里程碑验收 + 文档权 + MAIN 本地写码/执行。
+        # 仍无 MCP_BIND / TEST_RUN —— 测试责任归 QA。
+        Capability.STAFFING,
         Capability.DISPATCH,
         Capability.REVIEW,
         Capability.MERGE,  # 升级兜底（中层缺席时救场合并）
@@ -80,6 +80,7 @@ FAMILY_CAPABILITIES: dict[str, frozenset[Capability]] = {
         Capability.SOURCE_READ,
     }),
     "coordinator": frozenset({
+        Capability.STAFFING,
         Capability.DISPATCH,
         Capability.REVIEW,
         Capability.MERGE,
@@ -132,6 +133,8 @@ TOOL_CAPABILITY: dict[str, frozenset[Capability]] = {
     "review_task": frozenset({Capability.REVIEW}),
     "waive_attestation": frozenset({Capability.REVIEW}),
     "waive_merge": frozenset({Capability.REVIEW}),
+    # 专家会诊（蓝图 §2 ②）：仅管理/验收层（CEO/Coordinator/QA Lead）可调用，防叶子滥用贵模型
+    "consult_expert": frozenset({Capability.DISPATCH, Capability.REVIEW}),
     "git_worktree_create": frozenset({Capability.MERGE}),
     "git_worktree_merge": frozenset({Capability.MERGE}),
     "git_worktree_remove": frozenset({Capability.MERGE}),
@@ -500,9 +503,9 @@ def tool_hard_deny(agent: dict[str, Any], tool_name: str) -> str | None:
             f"{sorted(c.value for c in required)}; "
             f"role_family={family} has {[c.value for c in sorted(caps, key=lambda x: x.value)]}"
         )
-    # Extra: hire_agent is HR-only even though STAFFING is HR-only already
-    if tool_name == "hire_agent" and infer_role_family(agent) != "hr":
-        return "Hard capability deny: only HR may hire_agent"
+    # P3 管理层瘦身（2026-12-01）：hire_agent 由 TOOL_CAPABILITY[STAFFING]
+    # 统一门禁 —— ceo / coordinator / 遗留 hr 均持有 STAFFING 可直接同步招人，
+    # executor / qa 无 STAFFING 仍被硬拒。
     # BROWSE OR BROWSER_ACCEPTANCE lets CEO pass the cap check for stamp
     # tools. Look-only browse is not test duty — allowed_tools must not elevate.
     if tool_name in _VISUAL_STAMP_TOOLS and not has_visual_test_duty(agent):

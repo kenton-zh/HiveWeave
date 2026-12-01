@@ -113,6 +113,16 @@ class HireAgentParams(BaseModel):
         ),
         json_schema_extra={"aliases": ["templateId", "template_id"]},
     )
+    model_tier: str | None = Field(
+        default=None,
+        alias="modelTier",
+        description=(
+            "Optional model tier override: 'management' | 'qa' | 'executor' | 'expert'. "
+            "Defaults to 'management' for coordinators/CEO, 'qa' for QA roles "
+            "(falls back to management, never cheap executor), and 'executor' for leaf devs."
+        ),
+        json_schema_extra={"aliases": ["modelTier", "model_tier", "tier"]},
+    )
 
 
 def _hire_permission_mode(perm_type: str, role: str) -> str:
@@ -319,13 +329,24 @@ async def hire_agent_tool(
     # existing_agents 已在上方 parent_id 解析时获取（all_agents）
     existing_agents = all_agents
 
-    # ── 默认模型分配（tier 主备） ──
-    # 按角色等级解析: coordinator → management tier; else → executor tier
-    # 解析链: tier primary → backup → tier column match → legacy pool
+    # ── 默认模型分配（4 档 tier 主备） ──
+    # 显式 modelTier 优先；否则按角色等级解析:
+    #   ceo / coordinator → management
+    #   qa (含测试工程师) → qa（未单独配置时严格回退 management，绝不掉便宜 executor）
+    #   其他（executor/hr） → executor
     from hiveweave.services.model import ModelService
+    from hiveweave.services.policy import is_test_engineer_role
 
     ms = ModelService()
-    tier = "management" if perm_type == "coordinator" else "executor"
+    explicit_tier = (params.model_tier or "").strip().lower()
+    if explicit_tier in ModelService.VALID_TIERS:
+        tier = explicit_tier
+    elif perm_type in ("ceo", "coordinator"):
+        tier = "management"
+    elif perm_type == "qa" or is_test_engineer_role(role):
+        tier = "qa"
+    else:
+        tier = "executor"
     model_id = None
 
     try:

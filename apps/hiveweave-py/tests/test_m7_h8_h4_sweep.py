@@ -50,7 +50,7 @@ async def test_seed_arrays_include_task_advance():
 
     assert created, "seed 应至少创建默认 agent"
     by_role = {a["role"]: a for a in created}
-    for role in ("ceo", "hr"):
+    for role in ("ceo", "qa_lead"):
         assert role in by_role, f"缺 {role} 种子: {by_role}"
         assert "task-advance" in by_role[role]["skills"], (
             f"{role} 种子 skills 缺 task-advance: {by_role[role]['skills']}"
@@ -102,7 +102,7 @@ async def test_seed_agents_inherit_project_language():
 
     assert created, "seed 应至少创建默认 agent"
     by_role = {a["role"]: a for a in created}
-    for role in ("ceo", "hr"):
+    for role in ("ceo", "qa_lead"):
         assert by_role[role]["language"] == "zh", (
             f"{role} 未继承项目 language: {by_role[role].get('language')}"
         )

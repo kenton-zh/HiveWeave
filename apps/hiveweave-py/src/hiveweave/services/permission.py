@@ -68,7 +68,8 @@ CEO_TOOLS = _BASE_TOOLS | frozenset({
     "create_task", "dispatch_task", "review_task",
     "cancel_task", "unclaim_task", "reassign_task", "waive_attestation",
     "waive_merge",
-    "save_charter", "update_goals", "dismiss_agent", "transfer_agent",
+    "save_charter", "update_goals", "hire_agent", "list_agent_templates",
+    "dismiss_agent", "transfer_agent",
     # merge/remove 仅作升级兜底 —— create 仍由系统侧在 dispatch/hire 时建
     "git_worktree_merge", "git_worktree_remove",
     # 终验对用户说
@@ -80,6 +81,8 @@ CEO_TOOLS = _BASE_TOOLS | frozenset({
     "mark_delivery_complete",
     # 团队开会（仅 ceo/coordinator 可开；family 硬门见 policy）
     "start_team_meeting",
+    # 专家会诊（P4 模型分级：仅 ceo/coordinator/qa_lead 可调）
+    "consult_expert",
 })
 
 COORDINATOR_BUILDER_TOOLS = _BASE_TOOLS | frozenset({
@@ -92,7 +95,8 @@ COORDINATOR_BUILDER_TOOLS = _BASE_TOOLS | frozenset({
     # 台账出口：废弃/释放误绑任务 + 豁免 attestation（policy 已映射 DISPATCH/REVIEW）
     "cancel_task", "unclaim_task", "reassign_task", "waive_attestation",
     "waive_merge",
-    "save_charter", "update_goals", "dismiss_agent", "transfer_agent",
+    "save_charter", "update_goals", "hire_agent", "list_agent_templates",
+    "dismiss_agent", "transfer_agent",
     # merge/remove only — create is system-side on dispatch/hire
     "git_worktree_merge", "git_worktree_remove",
     "start_dev_server",
@@ -113,6 +117,8 @@ COORDINATOR_BUILDER_TOOLS = _BASE_TOOLS | frozenset({
     "assert_visual",
     # 团队开会（仅 ceo/coordinator 可开；family 硬门见 policy）
     "start_team_meeting",
+    # 专家会诊（P4 模型分级：仅 ceo/coordinator/qa_lead 可调）
+    "consult_expert",
 })
 
 # Legacy alias — builder coordinator 即原 COORDINATOR_TOOLS 语义的超集。

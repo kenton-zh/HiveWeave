@@ -108,11 +108,11 @@ def test_ceo_has_browse_not_test_duty():
     caps = capabilities_for(ceo)
     assert Capability.DOC_WRITE in caps
     assert Capability.BROWSE in caps
-    # 批 A 第 0 步：MAIN 本地写码 + shell
+    # 批 A 第 0 步：MAIN 本地写码 + shell；P3 管理层瘦身：开放 STAFFING 直招
     assert Capability.SOURCE_WRITE in caps
     assert Capability.BASH_SHELL in caps
+    assert Capability.STAFFING in caps
     # 仍然不放开的三个能力位
-    assert Capability.STAFFING not in caps
     assert Capability.MCP_BIND not in caps
     assert Capability.TEST_RUN not in caps
     assert Capability.BROWSER_ACCEPTANCE not in caps
@@ -127,7 +127,7 @@ def test_ceo_has_browse_not_test_duty():
     assert tool_hard_deny(ceo, "game_run_case")
     assert tool_hard_deny(ceo, "game_run_case_main")
     assert tool_hard_deny(ceo, "run_tests")
-    assert tool_hard_deny(ceo, "hire_agent")
+    assert tool_hard_deny(ceo, "hire_agent") is None
     assert tool_hard_deny(ceo, "bind_mcp")
     # apply_patch 能力位放行（SOURCE_WRITE）且已进 CEO_TOOLS 可见面（追平单兵）
     assert tool_hard_deny(ceo, "apply_patch") is None
@@ -167,8 +167,8 @@ def test_builder_coordinator_has_code_caps():
     assert tool_hard_deny(mid, "edit_file") is None
     assert tool_hard_deny(mid, "dispatch_task") is None
     assert tool_hard_deny(mid, "review_task") is None
-    # staffing 仍是 HR 专属
-    assert tool_hard_deny(mid, "hire_agent")
+    # P3 管理层瘦身：中层持有 STAFFING 可直接同步招叶子
+    assert tool_hard_deny(mid, "hire_agent") is None
     # 源码写放开（不再限 docs 白名单）
     assert write_path_allowed(mid, "src/app.ts") is None
     assert write_path_allowed(mid, "docs/plan.md") is None

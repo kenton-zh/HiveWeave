@@ -487,6 +487,14 @@ class ModelService:
 
     # ── Tier-aware model resolution ─────────────────────────
 
+    VALID_TIERS: tuple[str, ...] = ("management", "qa", "executor", "expert")
+    # 蓝图 §2 铁律：验收层（qa）与专家会诊（expert）未单独配置时严格回退到
+    # management（强脑），绝不掉到便宜 executor。
+    TIER_FALLBACK: dict[str, str] = {
+        "qa": "management",
+        "expert": "management",
+    }
+
     async def get_tier_config(self, tier: str) -> dict[str, str | None]:
         """Read primary/backup model IDs for a tier from global_settings.
 
@@ -524,6 +532,8 @@ class ModelService:
         1. Tier primary from global_settings
         2. Tier backup from global_settings
         3. Any active model with matching tier column
+        3.5. Safe upward fallback for ``qa`` / ``expert`` → ``management``
+             (never degrades to cheap ``executor``).
         4. Fallback: pick_from_pool (legacy, only if no tier data at all)
 
         skip_model_ids: DB 主键(UUID)集合，用于 failover 时排除失败的主用模型。
@@ -579,6 +589,24 @@ class ModelService:
             if m.get("tier") == tier and not _skipped(m):
                 log.info("model_resolve_tier_column", tier=tier, model=m.get("name"))
                 return m
+
+        # 3.5. Safe fallback for qa / expert -> management (never cheap executor)
+        fallback_tier = self.TIER_FALLBACK.get(tier)
+        if fallback_tier:
+            fb_model = await self.resolve_model(
+                tier=fallback_tier,
+                preferred=None,
+                skip_model_ids=skip,
+                strict=True,
+            )
+            if fb_model:
+                log.info(
+                    "model_resolve_tier_fallback",
+                    tier=tier,
+                    fallback_tier=fallback_tier,
+                    model=fb_model.get("name"),
+                )
+                return fb_model
 
         # Last resort: if no tier data exists at all, fall back to pool
         # (backward compat for deployments that haven't configured tiers)

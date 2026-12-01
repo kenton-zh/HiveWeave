@@ -52,8 +52,9 @@ async def test_seed_creates_qa_lead_with_contract_driven_mission():
         ids = await _seed_default_agents("proj-qa")
 
     by_role = {a["role"]: a for a in created}
-    for role in ("ceo", "hr", "qa_lead"):
+    for role in ("ceo", "qa_lead"):
         assert role in by_role, f"缺 {role} 种子: {by_role}"
+    assert "hr" not in by_role, "P3 管理层瘦身：新项目不再默认 seed 独立 HR Agent"
 
     qa = by_role["qa_lead"]
     assert qa["name"] == "验真"

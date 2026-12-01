@@ -98,8 +98,8 @@ async def test_coordinator_allowlist_deny_reason(monkeypatch):
             permission_mode="readwrite",
         ),
     )
-    # hire_agent is HR-only in allowlists; hard may also deny — we stubbed hard
-    decision, reason = await svc.evaluate_detailed("a1", "hire_agent", {})
+    # mark_delivery_complete is CEO-only in allowlists; hard may also deny — we stubbed hard
+    decision, reason = await svc.evaluate_detailed("a1", "mark_delivery_complete", {})
     assert decision == "deny"
     assert reason is not None
     assert "allowlist" in reason

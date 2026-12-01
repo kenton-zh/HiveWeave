@@ -46,8 +46,7 @@ def test_generic_coordinator_script_builds():
     text = build_coordinator_script(ARCHITECT, "青梧")
     assert "You are a COORDINATOR" in text
     assert ARCHITECT in text
-    assert "one `ask_agent` to HR" in text
-    assert "Do not send a work letter plus a separate" in text
+    assert "hire_agent" in text
     assert "ASSIGNEE_MUST_SUBMIT" in text
     assert "park=delegated" in text
 
@@ -55,9 +54,8 @@ def test_generic_coordinator_script_builds():
 def test_ceo_hire_flow_is_one_ask_not_two_letters():
     text = build_coordinator_script("ceo", "归零")
     assert "You are the CEO" in text
-    assert "ask_agent` to HR" in text
-    assert "Two inbox items" in text
-    assert "请回报招聘结果" in text
+    assert "Direct Staffing" in text
+    assert "hire_agent" in text
     assert (
         "Use `send_message` with recipients=[\"HR的花名\"] to send the hiring request"
         not in text
@@ -107,15 +105,15 @@ def test_generic_coordinator_is_designer_and_seamer():
     text = build_coordinator_script(ARCHITECT, "青梧")
     assert "设计者 + 接缝工" in text
     assert "接缝时机你自定" in text
-    assert "定稿前不得向 HR 招人、不得派活" in text
+    assert "定稿前不得招人、不得派活" in text
     assert "player-coach" not in text
     assert "自己写骨架" not in text
     # 接缝之外的实现必须下派；solo 单兵例外保留（批 7 改写后口径：solo 单兵（无下级））
     assert "接缝之外的实现必须派给下级 executor" in text
     assert "solo 单兵（无下级）" in text
-    # Phase 0.5 改为设计先行 + 分两段汇报
+    # Phase 0.5 改为设计先行 + 同步直招派活
     assert "Domain Design" in text
-    assert "待审查定稿" in text
+    assert "已招 Y 人, 已派活" in text
 
 
 def test_generic_coordinator_dispatch_first_iron_rule():
@@ -165,8 +163,8 @@ def test_identity_instruct_hr_uses_ask_agent():
         name="归零",
         permission_type="coordinator",
     )
-    assert "I will instruct HR" in text
-    assert "call `ask_agent` to HR" in text
+    assert "Direct Staffing" in text
+    assert "hire_agent" in text
     assert "call `send_message` to HR in the same turn" not in text
     assert "One ask carries the work" in text
     assert "claimed ≠ idle" in text

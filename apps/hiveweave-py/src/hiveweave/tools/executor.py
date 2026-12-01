@@ -1032,6 +1032,15 @@ TOOL_PARAM_SCHEMAS: dict[str, dict] = {
                     "id → error (query list_agent_templates first)."
                 ),
             },
+            "modelTier": {
+                "type": "string",
+                "enum": ["management", "qa", "executor", "expert"],
+                "aliases": ["model_tier", "tier"],
+                "description": (
+                    "Optional model tier override. Defaults: coordinator/ceo → management, "
+                    "qa → qa (falls back to management), executor → executor."
+                ),
+            },
         },
         # role 可省 —— templateId 预填（无模板且缺 role → 工具明确报错）
         "required": ["name"],
@@ -2360,6 +2369,32 @@ TOOL_PARAM_SCHEMAS["game_run_case_main"] = {
         "for milestone VERIFY / MAIN H5 QA. Slice harness stays on "
         "game_run_case."
     ),
+}
+
+# ── 专家会诊（P4 模型分级）────────────────────────────────────
+
+TOOL_PARAM_SCHEMAS["consult_expert"] = {
+    "description": (
+        "Escalate a distilled, hard technical blocker to the 'expert' tier model "
+        "(falls back to 'management' tier) for a single focused consultation. "
+        "CEO / coordinators / QA lead only — use when stuck or after repeated rework."
+    ),
+    "properties": {
+        "problem": {
+            "type": "string",
+            "description": "Distilled technical problem statement and exact error/symptom.",
+        },
+        "context": {
+            "type": "string",
+            "description": "Minimal relevant code snippets, failing test output, or prior attempts.",
+        },
+        "expectedOutput": {
+            "type": "string",
+            "aliases": ["expected_output"],
+            "description": "Optional desired answer format (e.g., root cause + concrete patch plan).",
+        },
+    },
+    "required": ["problem"],
 }
 
 # ── 团队开会（docs/spec/team-meeting.md）─────────────────────
