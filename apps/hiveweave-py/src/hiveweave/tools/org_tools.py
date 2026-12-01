@@ -1684,7 +1684,7 @@ class ListAgentTemplatesParams(BaseModel):
 async def list_agent_templates_tool(
     params: ListAgentTemplatesParams, agent_id: str, workspace: str, ctx=None
 ) -> ToolResult:
-    """List available agent templates (HR only)."""
+    """List available agent templates (CEO / coordinator / HR)."""
     if not ctx or not getattr(ctx, "org", None):
         return ToolResult.err(
             "OrgService not available (ctx.org is missing)"

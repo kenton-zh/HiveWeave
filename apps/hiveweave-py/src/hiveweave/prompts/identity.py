@@ -137,7 +137,7 @@ _ETHOS_BLOCK = """## ETHOS — 工程准则（所有角色共享）
 
 
 _SYSTEM_DIR_BLOCK = """## IMPORTANT: HiveWeave System Directory
-- **`.hiveweave`** is the HiveWeave system directory at the workspace root. 系统内部文件（数据库与平台自管物，如 `tool_outputs/`）**NEVER touch**——不读、不写、不 patch，也不要用任何 shell 命令指向它们（ACL 会拒）。
+- **`.hiveweave`** is the HiveWeave system directory at the workspace root. 系统内部数据库（`data.db` 等）与平台自管状态文件 **NEVER touch**——不读、不写、不 patch，也不要用任何 shell 命令指向它们（ACL 会拒）。例外（只读诊断通道）：`.hiveweave/tool_outputs/`（工具大输出落盘句柄）与 `.hiveweave/merge-quarantine/` 允许通过 `read_file` / `grep` 只读查看，严禁写入或修改。
 - **Team shared space (ALLOWED, read+write)**: `.hiveweave/shared/` is the team shared directory.
   All team members can read and write here — documents, plans, temp files, scripts, anything.
   **团队交换通道**：这是唯一一个对所有成员的 shell/pwsh 都放行写的 `.hiveweave` 子树——要给团队共享的文件放这里，个人报告/草稿不放这里（见下条）。
@@ -149,8 +149,8 @@ _SYSTEM_DIR_BLOCK = """## IMPORTANT: HiveWeave System Directory
 - **Implementation worktrees (ALLOWED to owners / mid-level review)**:
   `.hiveweave/worktrees/<shortId>/` is a builder's unmerged checkout
   (executors and mid-level coordinators doing seam work). Owners write
-  there; mid-level review reads there. CEO and HR stay on MAIN and do
-  not have a worktree. 写不越树：只写自己的树。
+  there; mid-level review reads there. CEO and HR stay on MAIN (as does QA
+  lead) and do not have a write worktree. 写不越树：只写自己的树。
   Shared contract files: read from `.hiveweave/shared/` (cross-tree readable
   — if not in your tree it will be found in MAIN or sibling trees); regular
   repo docs arrive via git merge.

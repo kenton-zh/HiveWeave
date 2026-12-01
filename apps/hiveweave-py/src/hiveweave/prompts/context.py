@@ -112,9 +112,15 @@ def _is_qa_role(role: str) -> bool:
     if "测试" in (role or ""):
         return True
     r = (role or "").strip().lower()
-    if r in {"test_engineer", "qa_engineer", "qa engineer", "qa"}:
+    if r in {"test_engineer", "qa_engineer", "qa engineer", "qa", "qa_lead", "qa lead"}:
         return True
-    return "test_engineer" in r or "qa_engineer" in r or "qa engineer" in r or "test engineer" in r
+    return (
+        "test_engineer" in r
+        or "qa_engineer" in r
+        or "qa engineer" in r
+        or "test engineer" in r
+        or "qa_lead" in r
+    )
 
 
 def _workspace_block(workspace_path: str | None, role: str = "") -> str:

@@ -9,17 +9,17 @@ interface Props {
 }
 
 // Workflow: existing project with code
-const ANALYZE_AND_BUILD = `请按以下流程启动项目（工程协作，不是闲聊；每轮结束必须 commit_turn）：
+const ANALYZE_AND_BUILD = `请按以下流程启动项目（工程协作，不是闲聊；推进到自然停点直接停止，等待外部事件用 wait_on）：
 
 1. EXPLORE：用 list_files / read_file / grep 摸清代码库、技术栈、模块边界与完成度；用 update_goals 写入项目目标与当前焦点。
 2. 环境：与架构师（若已招）或自行确认运行方式，需要时创建 .hiveweave/env.sh（venv/PATH/Docker 等）。
 3. 组织：选定组织范式，save_charter（只定范式与领域，不定工程师人头）。直接调用 hire_agent 同步招直属 manager（coordinator）；工程师人数由 manager 按「一人一模块」拆完再自行 hire_agent。executor 的 role 必须带模块名（如「签到排行榜工程师」），禁止一排「前端工程师」。
 4. 就位检查（短）：用 ask_agent 让关键角色各做一次工具烟测（读一文件 / 列目录即可），对方须 send_message/ask_agent 回你；不要空等。烟测通过或可接受后立刻进入派活。
-5. 派活：按模块 create_task + dispatch_task（现在就要做就直接 dispatch；先写细再派就 create→dispatch(taskId=…)）。走 DEFINE→BUILD→VERIFY→REVIEW→SHIP；审批用 review_task，合并走 git_worktree_merge。
-6. 你自己不写业务代码；用 commit_turn 声明每轮状态（in_progress / waiting / blocked / done_slice）。`;
+5. 派活：按模块 create_task + dispatch_task（现在就要做就直接 dispatch；先写细再派就 create→dispatch(taskId=…)）。走 DEFINE→BUILD→VERIFY→REVIEW→SHIP；审批用 review_task（无冲突自动合入 main）。
+6. 大改动走派单链，MAIN 上单行小修可就地处理；需要等待任务/回复时用 wait_on 挂起。`;
 
 // Workflow: greenfield / brainstorm first
-const BRAINSTORM = `这是空工作区上的新项目。先和用户对齐，再招人动手（每轮结束必须 commit_turn）：
+const BRAINSTORM = `这是空工作区上的新项目。先和用户对齐，再招人动手：
 
 先用 question 或 send_message(recipients=["用户"]) 问清并确认：
 - 项目目标与成功标准（做到什么算完成）
@@ -30,17 +30,17 @@ const BRAINSTORM = `这是空工作区上的新项目。先和用户对齐，再
 
 未得到用户确认前：不要 hire、不要写业务代码、不要大范围改仓库。
 确认后：update_goals → save_charter → 直接 hire_agent 招直属中层（manager 的 role 带领域；executor 的 role 带模块名）→ create_task + dispatch_task 开工，走 DEFINE→SHIP。
-要人回复用 ask_agent；单向同步用 notify_agent。`;
+要人回复用 ask_agent；单向同步用 notify_agent；等待任务或答复时用 wait_on 挂起。`;
 
 // Workflow: quick prototype (minimal org)
-const QUICK_PROTOTYPE = `快速原型模式（最小协作，仍须可观测状态；每轮结束必须 commit_turn）：
+const QUICK_PROTOTYPE = `快速原型模式（最小协作，仍须可观测状态）：
 
 1. 用 list_files / read_file 弄清工作区与目标；update_goals 写清本原型要交付什么。
 2. 需要时创建 .hiveweave/env.sh。
 3. 组织保持最小：直接 hire_agent 招 1 名全能 coordinator（tech_lead 自己写码）或带 1 名叶子，不要铺多层架构。
-4. 用 create_task + dispatch_task 把活派给该工程师；你负责验收（review_task）与方向，不亲自写业务代码。
-5. 跳过冗长 charter/全员工具演练；有阻塞用 ask_agent 问用户或工程师，并用 commit_turn(phase=waiting|blocked, waiting_on=…) 登记等待。
-6. 原型可用后 notify_agent/send_message 向用户汇报结果与已知限制。`;
+4. 用 create_task + dispatch_task 把活派出去；你负责方向与验收（review_task，无冲突自动合入 main），大改动不亲自代劳。
+5. 跳过冗长 charter/全员工具演练；有阻塞用 ask_agent 问用户或工程师，并用 wait_on 登记等待。
+6. 原型可用后 message_user / send_message 向用户汇报结果与已知限制。`;
 
 export default function NewProjectDialog({ ceoAgentId, onClose }: Props) {
   const [customInput, setCustomInput] = useState("");
