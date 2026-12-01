@@ -110,6 +110,16 @@ def _reset_self_repeat_streaks():
     yield
 
 
+@pytest.fixture(autouse=True)
+def _reset_sticky_failover_overrides():
+    """清空 failover 粘性覆盖表（进程级全局状态，避免跨文件测试互相污染）。"""
+    from hiveweave.llm.failover import clear_sticky_overrides
+
+    clear_sticky_overrides()
+    yield
+    clear_sticky_overrides()
+
+
 # ── meta DB 隔离（2026-09-23）──────────────────────────────────
 # 病灶：`tests/test_modules_tree.py::_make_project` 与
 # `tests/test_memory_sinking.py::_make_project` 都直接
