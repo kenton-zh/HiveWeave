@@ -111,6 +111,21 @@ class TestSpawnExclude:
         cmd, note = _inject_hiveweave_test_exclude("mocha test/ | cat")
         assert cmd == "mocha test/ | cat"
 
+    def test_pkg_install_pytest_not_corrupted(self):
+        """包安装命令里的 pytest 是包名而非测试运行器，禁止注入 --ignore=.hiveweave（s3-clone_27 实锤）。"""
+        for raw in (
+            "uv pip install --python .venv/Scripts/python.exe pytest boto3",
+            "uv pip install --python .venv/Scripts/python.exe pytest boto3 2>&1 | Select-Object -Last 20",
+            "python -m pip install pytest boto3",
+        ):
+            out, note = _inject_hiveweave_test_exclude(raw)
+            assert out == raw and note is None
+
+        compound = "uv pip install pytest && .venv/Scripts/python.exe -m pytest tests/"
+        out, note = _inject_hiveweave_test_exclude(compound)
+        assert out.startswith("uv pip install pytest && .venv/Scripts/python.exe -m pytest --ignore=.hiveweave")
+        assert note and "[platform injected]" in note
+
 
 class TestBrowseInlineJs:
     def test_inline_passes_through_as_expression(self):

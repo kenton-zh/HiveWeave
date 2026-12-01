@@ -539,3 +539,58 @@ class TestStallBreakResumeScope:
         agent._arm_interrupted_resume.assert_not_called()
         # 未停泊（非 blocked）→ 未武装确由「无义务」导致，而非停泊拦截
         assert agent.disposition != "blocked"
+
+    async def test_stall_break_with_unresolved_gate_restores_runnable_so_resume_fires(
+        self, monkeypatch
+    ):
+        """s3-clone_27 实锤：stall_break + ASSIGNEE_MUST_SUBMIT 时第 7 节会置
+        disposition='blocked'；若第 9 节武装 _arm_interrupted_resume 不复原
+        'runnable'，45s 后 _fire() 会因 disposition 在 _parked 集合里静默丢弃唤醒。"""
+        import asyncio
+
+        from hiveweave.agents.agent import Agent, AgentState
+        from hiveweave.services.turn_exit import ExitDecision
+
+        agent = _make_agent([])
+        agent.status = AgentState.IDLE
+        agent._INTERRUPTED_RESUME_DELAY_S = 0.0
+        woken: list[dict] = []
+
+        async def _fake_chat(msg, opts=None):
+            woken.append({"msg": msg, "opts": opts})
+
+        agent.chat = _fake_chat
+        try:
+            with patch(
+                "hiveweave.services.turn_exit.evaluate_turn_exit",
+                return_value=ExitDecision(
+                    ok=False,
+                    violations=["ASSIGNEE_MUST_SUBMIT"],
+                    should_park=False,
+                    should_repair=True,
+                    disposition="blocked",
+                ),
+            ), patch(
+                "hiveweave.services.task.TaskService.get_actionable_obligations",
+                AsyncMock(return_value=[]),
+            ), patch(
+                "hiveweave.services.task.TaskService.get_open_work_obligations",
+                AsyncMock(
+                    return_value=[
+                        {"id": "68911f52-test", "assignee_id": AGENT_ID,
+                         "status": "claimed", "title": "PHASE-0.5"},
+                    ]
+                ),
+            ), patch.object(
+                Agent, "_maybe_self_retrigger", AsyncMock()
+            ):
+                await agent._handle_completion(
+                    _stall_break_result(), "user msg", {}
+                )
+            assert agent.disposition == "runnable"
+            await asyncio.sleep(0.05)
+            assert len(woken) == 1
+            assert woken[0]["opts"]["source"] == "interrupted_resume"
+        finally:
+            agent._cancel_interrupted_resume()
+            clear_pending_turn_result(AGENT_ID)

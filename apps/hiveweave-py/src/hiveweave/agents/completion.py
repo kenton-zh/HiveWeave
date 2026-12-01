@@ -1609,6 +1609,11 @@ async def handle_completion(
         from hiveweave.agents.recovery import mark_degraded
 
         mark_degraded(agent.id)  # E5: stall 打断 → 置位降级标志
+        # turn_exit_gate 未决时第 7 节会把 disposition 置 "blocked"；既已进入
+        # 45s 补偿唤醒分支（未触发 stall_parked/gate_parked），必须恢复为
+        # "runnable"，否则 _arm_interrupted_resume._fire 会因 disposition 在
+        # _parked 集合里静默丢弃唤醒，导致 agent 永久失联（s3-clone_27 实锤）。
+        agent.disposition = "runnable"
         agent._arm_interrupted_resume(_stall_resume_refs)
     elif budget_exhausted:
         if _auto_exit:

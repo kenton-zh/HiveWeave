@@ -781,14 +781,45 @@ def _inject_hiveweave_test_exclude(command: str) -> tuple[str, str | None]:
     ):
         return cmd, None
 
+    def _is_pkg_install_prefix(match_start: int) -> bool:
+        """Return True if the subcommand before match_start invokes a package installer."""
+        seg_start = 0
+        quote: str | None = None
+        for idx in range(match_start):
+            ch = cmd[idx]
+            if quote is not None:
+                if ch == quote:
+                    quote = None
+                continue
+            if ch in ("'", '"', "`"):
+                quote = ch
+            elif ch in (";", "|", "&", "\n", "("):
+                seg_start = idx + 1
+        seg_before = cmd[seg_start:match_start].strip().lower()
+        if not seg_before:
+            return False
+        tokens = set(seg_before.split())
+        if not (tokens & {"install", "i", "add", "uninstall", "remove", "download", "wheel"}):
+            return False
+        return any(
+            pm in seg_before
+            for pm in ("pip", "uv ", "npm ", "pnpm ", "yarn ", "bun ", "poetry ", "conda ")
+        )
+
     def _try_inject(match_re: re.Pattern[str], flags: str, tool: str) -> tuple[str, str | None]:
-        # 最后一个「后跟空白」的干净 runner 匹配
+        # 最后一个「后跟空白」的干净 runner 匹配（跳过 pip/uv install 包名）
         chosen: re.Match[str] | None = None
+        saw_pkg_install = False
         for m in match_re.finditer(cmd):
+            if _is_pkg_install_prefix(m.start()):
+                saw_pkg_install = True
+                continue
             nxt = cmd[m.end() : m.end() + 1]
             if nxt == "" or nxt in " \t\n":
                 chosen = m
         if chosen is None:
+            if saw_pkg_install:
+                return cmd, None
             # F2：找不到干净 runner token —— 含管道/分号时放弃注入并告警；
             # 无管道时 tail-append 安全（历史 fallback 保留）。
             if _has_pipe_or_seq(cmd):
