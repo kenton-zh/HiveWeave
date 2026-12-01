@@ -1175,6 +1175,75 @@ async def review_task_tool(
                     + tf_note
                 )
 
+            # 管理层瘦身 P2（2026-12-01）：审批人即 merge owner 且 worktree
+            # 干净领先 main（ahead > 0）时，平台内联尝试确定性无冲突 merge。
+            # 干净合入 ⇒ 一次 approve 完成合并与闭环，不再发 [MERGE PENDING]
+            # 唤醒管理层当人体 git merge 脚本；真实冲突/异常 ⇒ 无缝回退到
+            # [MERGE PENDING] 人工解决。
+            auto_merge_note = ""
+            if (
+                isinstance(ahead, int)
+                and ahead > 0
+                and short
+                and main_ws
+            ):
+                from hiveweave.services.tasks.verify import resolve_merge_owner
+
+                merge_owner = resolve_merge_owner(task_after or task, agent_id)
+                if merge_owner == agent_id:
+                    try:
+                        from hiveweave.tools.misc_tools import (
+                            GitWorktreeMergeParams,
+                            git_worktree_merge_tool,
+                        )
+
+                        merge_res = await git_worktree_merge_tool(
+                            GitWorktreeMergeParams(
+                                branch_name=short,
+                                task_id=params.task_id,
+                            ),
+                            agent_id=agent_id,
+                            workspace=main_ws,
+                            ctx=None,
+                        )
+                        if merge_res.success:
+                            log.info(
+                                "approve_auto_merge_succeeded",
+                                task_id=params.task_id,
+                                branch=short,
+                                agent_id=agent_id,
+                            )
+                            return ToolResult.ok(
+                                "VERDICT: APPROVE + AUTO-MERGED. "
+                                f"Task {params.task_id} approved and cleanly "
+                                f"merged from worktree ({short}) into main by "
+                                "platform — no manual git_worktree_merge "
+                                "needed.\n"
+                                f"Merge receipt: {merge_res.output}"
+                                + tf_note
+                            )
+                        auto_merge_note = (
+                            f"\n[auto-merge fallback] Platform auto-merge did "
+                            f"not complete cleanly ({(merge_res.error or '')[:240]}); "
+                            "falling back to manual merge handling."
+                        )
+                        log.info(
+                            "approve_auto_merge_fallback",
+                            task_id=params.task_id,
+                            branch=short,
+                            reason=(merge_res.error or "")[:200],
+                        )
+                    except Exception as am_err:
+                        auto_merge_note = (
+                            f"\n[auto-merge fallback] {am_err}"
+                        )
+                        log.warning(
+                            "approve_auto_merge_error",
+                            task_id=params.task_id,
+                            branch=short,
+                            error=str(am_err),
+                        )
+
             await _inject_merge_pending_wake(
                 project_id=project_id,
                 reviewer_id=agent_id,
@@ -1196,6 +1265,7 @@ async def review_task_tool(
                 f"On real content conflict: rework executor to rebase/merge "
                 f"main in their worktree. On untracked-on-main: that is MAIN "
                 f"hygiene — retry merge (auto-quarantine), do NOT rework."
+                + auto_merge_note
                 + tf_note
             )
         if forced_rework:

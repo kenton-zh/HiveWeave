@@ -781,8 +781,15 @@ def _inject_hiveweave_test_exclude(command: str) -> tuple[str, str | None]:
     ):
         return cmd, None
 
-    def _is_pkg_install_prefix(match_start: int) -> bool:
-        """Return True if the subcommand before match_start invokes a package installer."""
+    def _is_non_runner_context(match_start: int) -> bool:
+        """Return True when match_start is inside quotes or a non-runner subcommand.
+
+        Skips:
+        - Inside single/double/backtick quotes (e.g. ``git commit -m "sync pytest count"``,
+          ``echo "pytest"``, ``python -c "... pytest ..."``)
+        - Package installer invocations (pip / uv pip / npm / pnpm / yarn / bun / poetry / conda)
+        - Git / echo / printf subcommands referencing runner names as text arguments
+        """
         seg_start = 0
         quote: str | None = None
         for idx in range(match_start):
@@ -795,9 +802,14 @@ def _inject_hiveweave_test_exclude(command: str) -> tuple[str, str | None]:
                 quote = ch
             elif ch in (";", "|", "&", "\n", "("):
                 seg_start = idx + 1
+        if quote is not None:
+            return True
         seg_before = cmd[seg_start:match_start].strip().lower()
         if not seg_before:
             return False
+        first_tok = seg_before.split()[0]
+        if first_tok in ("git", "echo", "printf", "write-output", "write-host"):
+            return True
         tokens = set(seg_before.split())
         if not (tokens & {"install", "i", "add", "uninstall", "remove", "download", "wheel"}):
             return False
@@ -807,18 +819,18 @@ def _inject_hiveweave_test_exclude(command: str) -> tuple[str, str | None]:
         )
 
     def _try_inject(match_re: re.Pattern[str], flags: str, tool: str) -> tuple[str, str | None]:
-        # 最后一个「后跟空白」的干净 runner 匹配（跳过 pip/uv install 包名）
+        # 最后一个「后跟空白」的干净 runner 匹配（跳过引号内文本、git/echo、包安装命令）
         chosen: re.Match[str] | None = None
-        saw_pkg_install = False
+        saw_non_runner = False
         for m in match_re.finditer(cmd):
-            if _is_pkg_install_prefix(m.start()):
-                saw_pkg_install = True
+            if _is_non_runner_context(m.start()):
+                saw_non_runner = True
                 continue
             nxt = cmd[m.end() : m.end() + 1]
             if nxt == "" or nxt in " \t\n":
                 chosen = m
         if chosen is None:
-            if saw_pkg_install:
+            if saw_non_runner:
                 return cmd, None
             # F2：找不到干净 runner token —— 含管道/分号时放弃注入并告警；
             # 无管道时 tail-append 安全（历史 fallback 保留）。

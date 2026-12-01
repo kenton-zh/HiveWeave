@@ -387,13 +387,23 @@ class TestSharedDirAccess:
             _validate_command_safety,
         )
 
+        # P2: quoted `pytest` inside python -c is left untouched (not corrupted),
+        # while a real CLI pytest invocation receives excludes and stays allowed.
         raw = 'python -c "import pytest; pytest.main()"'
         cmd, _, err, _inj = prepare_spawn_command(raw, project_id="t")
         assert err is None
-        assert ".hiveweave" in cmd
+        assert cmd == raw
         assert _check_hiveweave_command(cmd) is False
         blocked, reason = _validate_command_safety(cmd)
         assert blocked is False, reason
+
+        cli_raw = "python -m pytest tests/"
+        cli_cmd, _, cli_err, _ = prepare_spawn_command(cli_raw, project_id="t")
+        assert cli_err is None
+        assert ".hiveweave" in cli_cmd
+        assert _check_hiveweave_command(cli_cmd) is False
+        blocked2, reason2 = _validate_command_safety(cli_cmd)
+        assert blocked2 is False, reason2
 
     def test_vitest_jest_exclude_flags_stripped(self):
         from hiveweave.tools.bash import _check_hiveweave_command
