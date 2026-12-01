@@ -1,5 +1,6 @@
 import { SkeletonList, OfficeSkeleton } from "./components/Skeleton";
-import { useState, useRef, useEffect, Suspense } from "react";
+import { useState, useRef, useEffect, useCallback, Suspense } from "react";
+import { flushSync } from "react-dom";
 import { Panel, PanelGroup, PanelResizeHandle, type ImperativePanelHandle } from "react-resizable-panels";
 import OrgTree from "./components/OrgTree";
 import OrgRail from "./components/OrgRail";
@@ -42,6 +43,7 @@ import ProjectRunControls from "./components/ProjectRunControls";
 import EmptyState from "./components/EmptyState";
 import { SegmentItem } from "./components/SegmentTabs";
 import Modal from "./components/Modal";
+import { isImeComposing } from "./lib/ime";
 import { useMediaQuery } from "./hooks/useMediaQuery";
 import { PanelLeftClose } from "lucide-react";
 import type { DeleteProjectResponse, Project } from "./api";
@@ -62,6 +64,38 @@ function App() {
   const socketReconnectVersion = useAppStore((s) => s.socketReconnectVersion);
   const activeView = useAppStore((s) => s.activeView);
   const setActiveView = useAppStore((s) => s.setActiveView);
+
+  /** 左栏视图切换 —— 走 View Transitions（Modern Web Guidance ·
+   *  same-document-transitions）。
+   *
+   *  原做法：`setActiveView` 直接改 state，`key={activeView}` 让容器整块 remount，
+   *  只靠 CSS 150ms 淡入兜场 —— 旧内容瞬间消失、新内容从零淡入，两个视图之间
+   *  没有任何连续性。改用浏览器原生快照过渡后，旧视图淡出、新视图淡入是**同时**
+   *  发生的（交叉淡入），观感更接近「同一块区域换了内容」而非「闪了一下」。
+   *
+   *  flushSync 是必需的：startViewTransition 的回调要求 DOM 在其返回前完成更新，
+   *  而 React 默认把 setState 批处理到微任务之后，不强制同步刷新的话浏览器会
+   *  在「快照前」就取到新状态，过渡退化成无动画。
+   *  不支持该 API 的浏览器直接 setState（无动画、功能不变）。 */
+  const switchView = useCallback(
+    (view: "tree" | "office" | "timeline" | "token") => {
+      const apply = () => setActiveView(view);
+      if (typeof document.startViewTransition !== "function") {
+        apply();
+        return;
+      }
+      const transition = document.startViewTransition(() => {
+        flushSync(apply);
+      });
+      // 三个 promise 在过渡被跳过/中断时都会 reject —— 最常见的触发是
+      // 连点页签（第二次把第一次 abort，报 "Transition was skipped"）。
+      // 不 catch 就是一条 unhandled rejection，控制台刷红但对功能无害。
+      transition.ready.catch(() => {});
+      transition.finished.catch(() => {});
+      transition.updateCallbackDone.catch(() => {});
+    },
+    [setActiveView],
+  );
   const rightPanelTab = useAppStore((s) => s.rightPanelTab);
   // 主界面形态：office = 办公室主界面（ADR-011 §D2）｜ workbench = 三栏工作台（组织图 + Chat）。
   // OFFICE_UI_ENABLED=false（办公室暂时关闭）⇒ 强制 workbench，右下角无切换入口。
@@ -738,7 +772,12 @@ function App() {
               ref={nameInputRef}
               value={nameDraft}
               onChange={(e) => setNameDraft(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Enter") saveName(); if (e.key === "Escape") setEditingName(false); }}
+              onKeyDown={(e) => {
+                // IME 组合态下 Enter/Escape 属于输入法，不落业务动作
+                if (isImeComposing(e)) return;
+                if (e.key === "Enter") saveName();
+                if (e.key === "Escape") setEditingName(false);
+              }}
               onBlur={saveName}
               className="w-24 px-2 py-1 text-xs bg-white border border-g-blue/40 rounded-gm text-g-fg focus:outline-none focus:border-g-blue focus:ring-2 focus:ring-g-blue/25 transition-all"
             />
@@ -797,7 +836,7 @@ function App() {
               <SegmentItem
                 active={leftPanel === "tree"}
                 pillId="hw-seg-left"
-                onClick={() => setActiveView("tree")}
+                onClick={() => switchView("tree")}
               >
                 组织图
               </SegmentItem>
@@ -805,7 +844,7 @@ function App() {
                 <SegmentItem
                   active={activeView === "office"}
                   pillId="hw-seg-left"
-                  onClick={() => setActiveView("office")}
+                  onClick={() => switchView("office")}
                 >
                   办公室
                 </SegmentItem>
@@ -813,7 +852,7 @@ function App() {
               <SegmentItem
                 active={activeView === "timeline"}
                 pillId="hw-seg-left"
-                onClick={() => setActiveView("timeline")}
+                onClick={() => switchView("timeline")}
               >
                 时间线
               </SegmentItem>
@@ -821,7 +860,7 @@ function App() {
                 <SegmentItem
                   active={activeView === "token"}
                   pillId="hw-seg-left"
-                  onClick={() => setActiveView("token")}
+                  onClick={() => switchView("token")}
                 >
                   Token
                 </SegmentItem>
@@ -842,7 +881,7 @@ function App() {
             </button>
           </div>
           <div className={`flex-1 overflow-hidden bg-app-tint ${leftCollapsed ? "hidden" : ""}`}>
-            <div key={activeView} className="hw-tab-in h-full">
+            <div key={activeView} className="hw-tab-in hw-vt-view h-full">
               {leftPanel === "tree" ? (
                 <OrgTree />
               ) : leftPanel === "timeline" ? (
@@ -976,7 +1015,11 @@ function App() {
                         }
                         title="尚未选择项目"
                         description="新建项目 → 点「上班」启动组织 → 与 CEO 对话，团队会出现在组织图中。"
-                        action={{ label: "新建项目", onClick: () => setShowFolderPicker(true) }}
+                        action={{
+                          label: "新建项目",
+                          onClick: () => setShowFolderPicker(true),
+                          variant: "primary",
+                        }}
                       />
                     )}
                   </div>

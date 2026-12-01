@@ -75,6 +75,9 @@ export default function Modal({
       if (MODAL_STACK[MODAL_STACK.length - 1] !== modalId) return; // 只处理最上层
       if (e.defaultPrevented) return; // 内层控件已处理（如地址栏 Esc 还原）
       if (e.key === "Escape") {
+        // 组合态下 Esc 是「取消候选词」，不是关闭对话框 —— 否则用户在输入框里
+        // 用拼音按 Esc 取消候选，整个模态会消失（QuestionDialog 等全部中招）。
+        if (e.isComposing || e.keyCode === 229) return;
         e.stopPropagation();
         onClose?.();
         return;
@@ -111,7 +114,10 @@ export default function Modal({
     <div
       data-testid={overlayTestId}
       className={cn(
-        "fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-[2px] animate-fade-in",
+        // 遮罩先压暗、面板后浮现（hw-modal-* 见 index.css：160ms / 220ms）。
+        // 不用 animate-fade-in / animate-scale-in —— 那是全局令牌，改它会影响
+        // SettingsPanel 等非模态动效。
+        "fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-[2px] hw-modal-overlay",
         overlayClassName,
       )}
       onClick={(e) => {
@@ -126,7 +132,7 @@ export default function Modal({
         aria-label={labelledBy ? undefined : ariaLabel}
         tabIndex={-1}
         className={cn(
-          "bg-g-bg border border-g-border rounded-gmLg shadow-gm-lg outline-none animate-scale-in",
+          "bg-g-bg border border-g-border rounded-gmLg shadow-gm-lg outline-none hw-modal-panel",
           className,
         )}
       >

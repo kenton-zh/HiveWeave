@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { isImeComposing } from "../lib/ime";
 
 export type TokenUnit = "K" | "M";
 
@@ -89,6 +90,8 @@ export default function TokenScaleField({
             commit(draft);
           }}
           onKeyDown={(e) => {
+            // 组合态 Enter 归输入法 —— 此时 blur 会打断上屏
+            if (isImeComposing(e)) return;
             if (e.key === "Enter") (e.target as HTMLInputElement).blur();
           }}
           className="flex-1 min-w-0 px-3 py-2 text-sm font-mono bg-g-bg border border-g-border rounded text-g-fg focus:outline-none focus:border-g-blue/50 focus:ring-2 focus:ring-g-blue/15"

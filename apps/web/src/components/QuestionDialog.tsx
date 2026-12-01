@@ -2,6 +2,7 @@ import { useEffect, useState, useRef, useId } from "react";
 import { getQuestions, answerQuestion, type PendingQuestion } from "../api";
 import { useAppStore } from "../store";
 import { getJoinedLobbyChannel } from "../api/ws";
+import { isImeComposing } from "../lib/ime";
 import Modal from "./Modal";
 
 /**
@@ -238,6 +239,8 @@ export default function QuestionDialog() {
             value={customAnswers[q.id] || ""}
             onChange={(e) => setCustomAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
             onKeyDown={(e) => {
+              // 自定义回答以中文为主：组合态 Enter 是选词，不是提交
+              if (isImeComposing(e)) return;
               if (e.key === "Enter" && customAnswers[q.id]?.trim() && !submitting) {
                 handleAnswer(q.id, customAnswers[q.id].trim(), q.agentId);
               }

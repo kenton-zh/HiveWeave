@@ -14,6 +14,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { listTasks } from "../../api";
 import { useAppStore } from "../../store";
+import { isImeComposing } from "../../lib/ime";
 import { openTask } from "../../navigation/commands"; // FE-02：统一任务打开（旧 setSelectedTask 换入）
 import type { TaskSummary } from "./types";
 import { statusStyle, STRIPED_OVERLAY } from "./utils";
@@ -139,6 +140,9 @@ export default function TaskPicker() {
   const optionId = (row: number) => `task-picker-opt-${row}`;
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    // 任务搜索框常有中文输入：组合态下 ↑↓/Enter/Esc 全归输入法候选，
+    // 提前返回 —— 否则拼音未上屏就把第一个候选任务选走了。
+    if (isImeComposing(e)) return;
     if (e.key === "ArrowDown") {
       e.preventDefault(); // 防光标移动
       if (!open) {

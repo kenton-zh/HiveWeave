@@ -1,5 +1,6 @@
 import { useId, useState } from "react";
 import { useAppStore } from "../store.js";
+import { isImeComposing } from "../lib/ime";
 import Modal from "./Modal";
 
 interface Props {
@@ -135,6 +136,8 @@ export default function NewProjectDialog({ ceoAgentId, onClose }: Props) {
             value={customInput}
             onChange={(e) => setCustomInput(e.target.value)}
             onKeyDown={(e) => {
+              // 自定义开局指令多为中文 —— 组合态下 Enter 归输入法
+              if (isImeComposing(e)) return;
               if (e.key === "Enter" && customInput.trim()) {
                 handleSend(customInput.trim());
               }

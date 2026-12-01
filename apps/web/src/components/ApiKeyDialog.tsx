@@ -1,5 +1,6 @@
 import { useId, useState } from "react";
 import { setApiKey } from "../api";
+import { isImeComposing } from "../lib/ime";
 import Modal from "./Modal";
 
 export default function ApiKeyDialog({ onClose }: { onClose: () => void }) {
@@ -33,7 +34,10 @@ export default function ApiKeyDialog({ onClose }: { onClose: () => void }) {
         type="password"
         value={key}
         onChange={(e) => setKey(e.target.value)}
-        onKeyDown={(e) => { if (e.key === "Enter") handleSave(); }}
+        onKeyDown={(e) => {
+          if (isImeComposing(e)) return;
+          if (e.key === "Enter") handleSave();
+        }}
         placeholder="输入 API Key..."
         aria-label="API Key"
         aria-describedby={`${titleId}-desc`}

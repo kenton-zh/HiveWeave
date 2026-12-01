@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { browseDirectory, pickFolderNative, type BrowseResult } from "../api";
+import { isImeComposing } from "../lib/ime";
 import Modal from "./Modal";
 
 interface FolderPickerProps {
@@ -354,6 +355,13 @@ function WebFolderPicker({
               value={addressBar}
               onChange={(e) => setAddressBar(e.target.value)}
               onKeyDown={(e) => {
+                // 组合态下 Enter/Esc 归输入法，不落业务动作。
+                // ⚠ Esc 仍必须 stopPropagation：Modal 的窗口级监听不看组合态，
+                // 放它冒上去会直接关掉整个选择器（改前是每次都挡的）。
+                if (isImeComposing(e)) {
+                  if (e.key === "Escape") e.stopPropagation();
+                  return;
+                }
                 if (e.key === "Enter") handleAddressSubmit();
                 if (e.key === "Escape") {
                   // 就地还原地址编辑，不关闭整个选择器（阻止冒泡到 Modal 的 Esc）

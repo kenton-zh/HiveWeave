@@ -2,6 +2,7 @@ import EmptyState from "./EmptyState";
 import { Target } from "lucide-react";
 import ErrorState from "./ErrorState";
 import { useState, useEffect, useRef } from "react";
+import { isImeComposing } from "../lib/ime";
 import { getProjectGoals, updateProjectGoals } from "../api";
 import type { GoalsData } from "../api";
 import { useAppStore } from "../store";
@@ -291,7 +292,12 @@ export default function GoalsPanel({ projectId }: Props) {
                 <input
                   value={editText}
                   onChange={(e) => setEditText(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === "Enter") saveEdit(); if (e.key === "Escape") setEditingIdx(null); }}
+                  onKeyDown={(e) => {
+                    // 目标文本是中文常态 —— 组合态下 Enter/Esc 归输入法
+                    if (isImeComposing(e)) return;
+                    if (e.key === "Enter") saveEdit();
+                    if (e.key === "Escape") setEditingIdx(null);
+                  }}
                   onBlur={saveEdit}
                   autoFocus
                   className="flex-1 min-w-0 px-2 py-0.5 bg-g-bg border border-g-blue/50 rounded-gm text-sm text-g-fg"
@@ -356,7 +362,10 @@ export default function GoalsPanel({ projectId }: Props) {
           <input
             value={newKR}
             onChange={(e) => setNewKR(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter") addKeyResult(); }}
+            onKeyDown={(e) => {
+              if (isImeComposing(e)) return;
+              if (e.key === "Enter") addKeyResult();
+            }}
             placeholder="添加关键结果..."
             className="flex-1 px-3 py-1.5 bg-g-bg-soft border border-g-border rounded-gm text-sm text-g-fg placeholder-g-fg-4 focus:outline-none focus:border-g-blue/50 focus:ring-2 focus:ring-g-blue/15 transition-shadow"
           />

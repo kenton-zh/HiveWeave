@@ -20,6 +20,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getApiKey } from "../api/shared";
+import { isImeComposing } from "../lib/ime";
 
 const DRAG_THRESHOLD_PX = 6;
 const POLL_COLLAPSED_MS = 2500;
@@ -27,6 +28,10 @@ const POLL_EXPANDED_MS = 1800;
 const BALL_SIZE = 56;
 const PANEL_W = 360;
 const PANEL_H = 520;
+/** 底部主操作区（聊天输入栏 + 发送/停止按钮）的估算高度。
+ *  默认贴底时球会整个盖住「停止」—— 实测点不到（截图确认）。上抬一个输入栏
+ *  高度，让球浮在消息流右下角；用户仍可自行拖走。 */
+const INPUT_BAR_RESERVE = 96;
 const POS_KEY = "hw_assistant_ball_pos";
 
 interface BallTarget {
@@ -70,11 +75,11 @@ function loadPos(): { x: number; y: number } {
   } catch {
     /* ignore */
   }
-  // 默认右下角（留 24px 边距）
-  return {
+  // 默认右下角（留 24px 边距），垂直方向再避开底部输入栏
+  return clampPos({
     x: window.innerWidth - BALL_SIZE - 24,
-    y: window.innerHeight - BALL_SIZE - 24,
-  };
+    y: window.innerHeight - BALL_SIZE - 24 - INPUT_BAR_RESERVE,
+  });
 }
 
 /** 应用内悬浮助理球。始终挂载于 App 根节点（覆盖在所有视图之上）。 */
@@ -371,6 +376,8 @@ export default function AssistantBall() {
                 if (sendError) setSendError(null);
               }}
               onKeyDown={(e) => {
+                // 助理对话以中文为主：组合态 Enter 是选词，不是发送
+                if (isImeComposing(e)) return;
                 if (e.key === "Enter") send();
               }}
               placeholder="输入消息…"

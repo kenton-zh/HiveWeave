@@ -31,39 +31,54 @@
     color: #181b23;
   }
 
-  /* Refined scrollbar — floating thumb with soft hover */
-  ::-webkit-scrollbar {
-    width: 10px;
-    height: 10px;
-  }
-  ::-webkit-scrollbar-track {
-    background: transparent;
-  }
-  ::-webkit-scrollbar-thumb {
-    background: rgba(23, 25, 35, 0.18);
-    border-radius: 8px;
-    border: 2px solid transparent;
-    background-clip: padding-box;
-    transition: background-color 0.2s ease;
-  }
-  ::-webkit-scrollbar-thumb:hover {
-    background: rgba(23, 25, 35, 0.34);
-    border: 2px solid transparent;
-    background-clip: padding-box;
-  }
-  ::-webkit-scrollbar-thumb:active {
-    background: rgba(79, 70, 229, 0.5);
-    border: 2px solid transparent;
-    background-clip: padding-box;
-  }
-  ::-webkit-scrollbar-corner {
-    background: transparent;
+  /* Refined scrollbar — floating thumb with soft hover
+     ⚠ 对比度（2026-11-13）：原 thumb 在白底实测 ≈1.7:1，低于 WCAG 1.4.11
+     对非文本 UI 组件的 3:1 门槛 —— 滚动条实际「看不见位置」。现提到 .45
+     （白底合成 ≈#949599，≈3.0:1）。
+     ⚠ 机制裁决（2026-11-13，审计修正）：Chrome/Edge 121+ 只要元素命中
+     scrollbar-width / scrollbar-color，就**整体忽略** ::-webkit-scrollbar 伪元素。
+     所以标准属性必须是**唯一主路径**（宽度与配色都走它），webkit 伪元素只能
+     关在 @supports not (...) 里给 Chrome<121 / 老 Safari 兜底。
+     ⛔ 别把 webkit 规则提到外层：那会让 Chrome 上的对比度修复一并失效
+     （伪元素被忽略后就只剩默认 10px 灰条）。代价 = 标准属性无 hover/active
+     伪类，hover 加深仅兜底分支可得；可访问性优先于这一层微交互。 */
+  :root {
+    --hw-scroll-thumb: rgba(23, 25, 35, 0.45);
+    --hw-scroll-thumb-hover: rgba(23, 25, 35, 0.62);
   }
 
-  /* Firefox scrollbar */
   * {
     scrollbar-width: thin;
-    scrollbar-color: rgba(23, 25, 35, 0.24) transparent;
+    scrollbar-color: var(--hw-scroll-thumb) transparent;
+  }
+
+  @supports not (scrollbar-color: auto) {
+    ::-webkit-scrollbar {
+      width: 10px;
+      height: 10px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: var(--hw-scroll-thumb);
+      border-radius: 8px;
+      border: 2px solid transparent;
+      background-clip: padding-box;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: var(--hw-scroll-thumb-hover);
+      border: 2px solid transparent;
+      background-clip: padding-box;
+    }
+    ::-webkit-scrollbar-thumb:active {
+      background: rgba(79, 70, 229, 0.6);
+      border: 2px solid transparent;
+      background-clip: padding-box;
+    }
+    ::-webkit-scrollbar-corner {
+      background: transparent;
+    }
   }
 
   ::selection {
@@ -214,7 +229,13 @@
     from { opacity: 0; transform: translateY(4px); }
     to   { opacity: 1; transform: translateY(0); }
   }
-  .hw-tab-in { animation: hw-tab-in 120ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+  /* 页签/视图切换：短淡入。
+     ⚠ 不加位移（2026-11-13，审计退回）：曾试 `translate: 0 3px`，但
+     `animation-fill-mode: both` 会把终帧常驻，元素永久带 `translate: 0 0`
+     （≠ none）⇒ 按 CSS Transforms 规则成为 fixed 后代的包含块，
+     TimelineTooltip 的 `position: fixed` 会锚到这个容器、并被 panel 的
+     overflow-hidden 裁掉。3px 位移的收益不值得这条隐性契约。 */
+  .hw-tab-in { animation: hw-tab-in 150ms cubic-bezier(0.22, 1, 0.36, 1) backwards; }
   @keyframes hw-tab-in {
     from { opacity: 0; }
     to   { opacity: 1; }
@@ -223,6 +244,26 @@
   @keyframes hw-toast-out {
     from { opacity: 1; transform: translateX(0) scale(1); }
     to   { opacity: 0; transform: translateX(8px) scale(0.97); }
+  }
+
+  /* 模态时序（2026-11-13）：遮罩先压暗、面板后浮现，形成层次。
+     此前遮罩 250ms 慢于面板 180ms —— 面板先定住、背景还在变，观感是「面板
+     比背景早到」。现改为 160/220，面板完整跟随在遮罩之后。
+     ⚠ 独立 keyframes（不复用 animate-fade-in / animate-scale-in）：那两个是
+     全局令牌，SettingsPanel 等处按原时长在用，不能为 Modal 改令牌。
+     ⚠ fill-mode 必须是 backwards 而非 both：面板终帧带 `transform`，
+     `both` 会让 matrix(1,0,0,1,0,0) 永久常驻 ⇒ 面板成为 fixed 后代的包含块，
+     正是 Modal.tsx 注释里「祖先有 transform，fixed 会被困在祖先盒内」那个坑。
+     backwards 在动画结束后释放所有帧，computed transform 回归 none。 */
+  .hw-modal-overlay { animation: hw-modal-overlay-in 160ms cubic-bezier(0.22, 1, 0.36, 1) backwards; }
+  @keyframes hw-modal-overlay-in {
+    from { opacity: 0; }
+    to   { opacity: 1; }
+  }
+  .hw-modal-panel { animation: hw-modal-panel-in 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards; }
+  @keyframes hw-modal-panel-in {
+    from { opacity: 0; transform: scale(0.96) translateY(4px); }
+    to   { opacity: 1; transform: scale(1) translateY(0); }
   }
 }
 
@@ -327,5 +368,66 @@
 @container hw-region (max-width: 640px) {
   .hw-panel-run {
     display: none;
+  }
+}
+
+/* ── 左栏视图切换：View Transitions ───────────────────────────────────────
+   Modern Web Guidance · same-document-transitions。
+   原做法靠 `key={activeView}` 整块 remount + `.hw-tab-in` 单侧淡入 —— 旧内容
+   先消失、新内容从零出现，中间是空帧。改成浏览器原生快照过渡后，旧视图淡出
+   与新视图淡入**同时**发生，观感是「同一块区域换了内容」而不是「闪一下」。
+
+   ⚠ 这段必须放在 @layer 之外：::view-transition-* 是文档级伪元素，且在
+   @supports 里对 .hw-tab-in 的覆盖要压过 @layer components 里那条
+   （unlayered 规则天然胜出，无需 !important）。 */
+
+/* 只有左栏内容参与过渡。同一时刻必须**仅一个**元素持有该 name，否则浏览器
+   会跳过过渡直接换 DOM —— key 变化保证旧节点先卸载，满足该约束。 */
+.hw-vt-view {
+  view-transition-name: hw-view;
+}
+
+/* root 默认也是过渡组：不关掉的话顶栏、右栏、助理球都会跟着交叉淡入，
+   整页闪一次。这里只过渡局部，root 显式退出。 */
+:root {
+  view-transition-name: none;
+}
+
+/* 快照层默认覆盖全页并吞掉指针事件 —— 200ms 内页面上其它按钮会点不动。
+   局部过渡时必须放开。 */
+::view-transition {
+  pointer-events: none;
+}
+
+::view-transition-old(hw-view) {
+  animation: hw-vt-out 130ms cubic-bezier(0.4, 0, 1, 1) both;
+}
+::view-transition-new(hw-view) {
+  animation: hw-vt-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes hw-vt-out {
+  to { opacity: 0; }
+}
+@keyframes hw-vt-in {
+  from { opacity: 0; }
+}
+
+/* 支持 View Transitions 时不再叠 CSS 淡入（两套同时跑会闪两次）；
+   不支持的浏览器保留 .hw-tab-in 作为降级路径。
+   ⚠ 选择器必须是 .hw-vt-view 而不是 .hw-tab-in：右栏 6 个页签也带
+   .hw-tab-in 但**没有**走 View Transitions，写宽了会把它们的淡入一起关掉，
+   变成瞬切（审计 D1）。 */
+@supports (view-transition-name: none) {
+  .hw-vt-view {
+    animation: none;
+  }
+}
+
+/* reduced-motion：全局 `*` 选择器管不到文档级伪元素，需单独关。 */
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
   }
 }
