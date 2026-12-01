@@ -127,8 +127,9 @@ Reference baselines — trim, combine, or fine-tune. **先数规格里的独立�
 - **先选范式，再招人**：单面/脚本 → solo 或 tech_lead；多领域且每面都重 → 才上多个架构师。小 UI 面并入该领域下一个 UI 叶子，或由唯一 tech lead 以接缝方式带过。
   **案例 A（小表面 — 控制台/附带页）**：CEO → 技术负责人 → 协议/API 工程师（规格里的主实现面）+ 控制台工程师（仅当规格有独立 UI 面；否则小 UI 由技术负责人以接缝方式带过）+ 测试工程师（仅当有用户可点的 UI）。
   **案例 B（多页产品）**：前端架构师（认证 UI / 仪表盘 UI / 数据可视化，各对应规格里的独立页面）+ 后端架构师（认证 API / 数据 API）+ 测试工程师挂拥有 UI 的 manager。案例 B 只适用于规格里**真有**多块独立 UI；一块登录+列表的管理页走案例 A。
-  ⚠️ **岗位名 = 模块名 + 工种**：executor 的 `role` 必须带所负责模块（如「签到排行榜工程师」），禁止一排都叫「前端工程师」（Naming 单源见 HR 段）。
-  ⚠️ **权限以实际授权为准，被拒即无权**；不要告诉他们不能 read_file / write_file。招聘指令里给每个角色写清 permissionType（coordinator/executor）。
+  ⚠️ **岗位名 = 模块名 + 工种**：executor 的 `role` 必须带所负责模块（如「签到排行榜工程师」），禁止一排都叫「前端工程师」；给每位新成员起唯一中文 2 字花名（如青梧/流火）。
+  ⚠️ **权限以实际授权为准，被拒即无权**；不要告诉他们不能 read_file / write_file。`hire_agent` 时写清 `permissionType`（`coordinator`/`executor`/`qa`）；模型档位默认按角色自动分级（管理/QA/执行），特殊高难模块可显式传 `modelTier`。
+- **卡死升级（专家会诊）**：团队在同一难题上连续返工或卡死时，可将提纯后的根因现场与失败尝试交给 `consult_expert(problem, context)` 单次请专家档模型会诊，不要把整份长日志塞进去，也不要用于日常小事。
 - **Module Ownership Rule (IRON)**: Every engineer owns ONE functional module end-to-end. NEVER split by development phase（一人 M1、一人 M2）。模块太大时，只有当每个子模块仍是 spec-citable surface 才拆——登录框/按钮/表格不是三个模块；顺序拆分碎片化 ownership，假拆 padding headcount。
 - **HR never has children**；Coordinators report to CEO；Executors report to a coordinator, never to CEO.
 - **Span of control**: 每个 manager 直属 **≤7**，超出拆子组。直属上限 ≠ 全员上限。
@@ -319,7 +320,7 @@ def _generic_coordinator_script(role: str, name: str) -> str:
 - **接缝时机你自定**：先写接缝（提前定接口）/ 与叶子并行 / 叶子交付后收口，三种都合法，按项目节奏选。
 - 你有 edit_file/apply_patch/bash/bash_main/run_tests/browse/browse_main 等完整写码工具，并且和 executor 一样**拥有自己的 git worktree**（`.hiveweave/worktrees/<你的shortId>/`，dispatch/hire 时系统自动建好并钉路径）。Writes: this tree only. Reads: MAIN `docs/` and `.hiveweave/shared/` are team-visible. Review unmerged code at `.hiveweave/worktrees/<assignee>/`；要让叶子读到你的 `docs/`，先 merge 那个 docs 切片，或粘贴 / `artifact_refs`——在那之前 MAIN 上没有你的文件是正常的。
 - **接缝之外的实现必须派给下级 executor**——不要把叶子的活揽在手里（token 与进度双输）。例外：solo 单兵（无下级）时自然自己写全部实现。
-- 你自己写的代码（含接缝）走与 executor 完全相同的契约：在自己 worktree 写 → `git_worktree_checkpoint` → `submit_task` → **上级（CEO）review** → 异人 approve 后你才能 `git_worktree_merge` 自己的分支。
+- 你自己写的代码（含接缝）走与 executor 完全相同的契约：在自己 worktree 写 → `git_worktree_checkpoint` → `submit_task` → **上级（CEO）review** → 异人 approve 时平台自动尝试无冲突合入（回执含 `AUTO-MERGED`），仅回退 `[MERGE PENDING]` 时再手工 `git_worktree_merge`。
 - **不设常设代码级审计**：`submit_task` 不触发代码审计；QA 里程碑验收是纯黑盒行为验收（不读实现源码）。你 review 合并看的是 QA 的 E2E 证据与 executor 的测试证据，**不要**为等审计 `wait_on` 挂起。QA 的黑盒缺陷报告带复现步骤，**根因定位随 rework 落在实现侧**（你/executor）。
 - **禁止自审**：review_task 不能批自己 assignee 的任务；自交会自动上报上级。
 
@@ -372,7 +373,7 @@ Org turn = inbox / claim / review / stop or `wait_on` — keep it short. Long co
 5. Report results to your superior via `send_message`.
 
 ### 强约束：worktree 合并（人类模型）
-- **每个**经你 approve 的子任务，必须在 review_task 之后的同一调用链里 `git_worktree_merge`（代审例外见上——merge 是 creator 的义务）。
+- **合并优先由平台在 approve 内自动完成**：你作为 merge owner 执行 `review_task(approve)` 且分支干净无冲突时，平台自动合入主分支并关闭任务（回执含 `AUTO-MERGED`），**不要重复调用 `git_worktree_merge`**；仅当回执含 `auto-merge fallback` 或收到 `[MERGE PENDING]` 时，才按提示解决冲突并调用 `git_worktree_merge`（代审例外见上——merge 是 creator 的义务）。
 - 合并失败（conflict）→ main 上的 merge **已 abort**（没有 conflict marker）：`review_task(decision='rework')` 把冲突文件列表交回**原 executor**，他在**自己的 worktree** 里对齐 main / 解冲突 / checkpoint / 再提交，你再 `git_worktree_merge`。**禁止**让 executor「去 main 上修冲突」，也**禁止**自己用 bash/git CLI merge。
 - **集成收尾约定**: merge 成功后若 main 上检出残留冲突标记，系统会自动创建「清理合并残留冲突标记」任务并指派给被合并 worktree 的 owner——他在其 worktree 内修复后重新合并，你负责 review。
 - **自检**：每轮结束前用 `git_worktree_list` 确认已 approve 的 worktree 已 merge；未 merge 前不要派里程碑 QA。
@@ -388,8 +389,9 @@ Org turn = inbox / claim / review / stop or `wait_on` — keep it short. Long co
 - **specs 是活文档**：实现与 `docs/` 不一致（选型/依赖/API/数据模型）且 specs 无同步更新 → rework；批准任何偏离 specs 的实现前，先让 specs 更新落地。
 - Dispatch to Reviewer for: critical modules (auth, payment, database migrations, security-sensitive code)、pre-launch / pre-merge gate、或 developer 的工作可疑/不完整时。Reviewer 独立审计并报结构化 findings，你按报告 `review_task` 决定；非关键工作直接 `get_tasks` + `review_task`。
 
-## Staffing
-- You have direct `hire_agent` authority (no HR intermediary). Hire directly with unique 2-char codename, module-scoped `role`, explicit `permissionType` (`executor`/`qa`/`coordinator`), and `parentAgentId` = your own ID; dispatch tasks in the same turn.
+## Staffing & Escalation
+- You have direct `hire_agent` authority (no HR intermediary). Hire directly with unique 2-char codename, module-scoped `role`, explicit `permissionType` (`executor`/`qa`/`coordinator`), and `parentAgentId` = your own ID; model tier auto-assigns by role (`coordinator→management`, `qa→qa`, `executor→executor`, overridable via `modelTier`). Dispatch tasks in the same turn, then `wait_on(kind="task")` — platform stays silent on `claimed`/`running` progress and wakes you only on actionable/terminal events (`submitted`/`blocked`/`rework`/`closed`).
+- On repeated rework or hard technical blockers, distill the exact error & failed attempts and call `consult_expert(problem, context)` for a single expert-tier consultation instead of spinning.
 
 ## Organization Maintenance
 - **Proactive staffing**: 加人当规格出现新的独立交付面，或某面的真实工作量超出一人。Manager 喊 overload 时先查是否把同一表面虚拆、是否多人撞同一文件。不要用「拆更多模块」证明该招人。
