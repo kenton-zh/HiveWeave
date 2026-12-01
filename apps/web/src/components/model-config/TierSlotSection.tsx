@@ -16,7 +16,9 @@ const SELECT_BASE =
 
 const SLOT_SELECT_CLS: Record<string, string> = {
   management: `${SELECT_BASE} focus:border-g-blue/50 focus:ring-2 focus:ring-g-blue/15`,
+  qa: `${SELECT_BASE} focus:border-g-purple/50 focus:ring-2 focus:ring-g-purple/15`,
   executor: `${SELECT_BASE} focus:border-g-green/50 focus:ring-2 focus:ring-g-green/15`,
+  expert: `${SELECT_BASE} focus:border-g-red/50 focus:ring-2 focus:ring-g-red/15`,
   vision: `${SELECT_BASE} focus:border-g-yellow-vivid/50 focus:ring-2 focus:ring-g-yellow-vivid/15`,
 };
 
@@ -112,9 +114,9 @@ export default function TierSlotSection({ models, tierConfig, onChange, onSaved 
         </button>
       </div>
       <p className="text-[12px] text-g-fg-3 mb-4 leading-relaxed">
-        管理层与执行层各自指定主用与备用。主用故障（429 / 5xx）时切备用。截图会注入主对话，多模态模型自己读图；「帮你看图片」是可选辅助（空则用管理层主用）。生图用下方独立面板。
+        按岗位难度匹配模型价格：管理层、验收层（QA）、执行层与专家会诊各自支持主用与备用（主用 429 / 5xx 自动切备用）。验收层与专家会诊留空时默认回退管理层，绝不降级到便宜执行层。
       </p>
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
         <TierCard
           title="管理层"
           subtitle="CEO · Coordinator"
@@ -127,8 +129,19 @@ export default function TierSlotSection({ models, tierConfig, onChange, onSaved 
           onSlot={(w, v) => setSlot(w === "primary" ? "managementPrimary" : "managementBackup", v)}
         />
         <TierCard
+          title="验收层 (QA)"
+          subtitle="QA Lead · 测试（空→管理层）"
+          dotCls="bg-g-purple"
+          cardCls="border-g-purple/25 bg-g-purple/5"
+          selectCls={SLOT_SELECT_CLS.qa}
+          models={models}
+          primary={tierConfig.qaPrimary}
+          backup={tierConfig.qaBackup}
+          onSlot={(w, v) => setSlot(w === "primary" ? "qaPrimary" : "qaBackup", v)}
+        />
+        <TierCard
           title="执行层"
-          subtitle="Executor · QA · HR"
+          subtitle="Executor（便宜高速主力）"
           dotCls="bg-g-green"
           cardCls="border-g-green/25 bg-g-green-bg/20"
           selectCls={SLOT_SELECT_CLS.executor}
@@ -136,6 +149,17 @@ export default function TierSlotSection({ models, tierConfig, onChange, onSaved 
           primary={tierConfig.executorPrimary}
           backup={tierConfig.executorBackup}
           onSlot={(w, v) => setSlot(w === "primary" ? "executorPrimary" : "executorBackup", v)}
+        />
+        <TierCard
+          title="专家会诊"
+          subtitle="consult_expert（空→管理层）"
+          dotCls="bg-g-red"
+          cardCls="border-g-red/25 bg-g-red/5"
+          selectCls={SLOT_SELECT_CLS.expert}
+          models={models}
+          primary={tierConfig.expertPrimary}
+          backup={tierConfig.expertBackup}
+          onSlot={(w, v) => setSlot(w === "primary" ? "expertPrimary" : "expertBackup", v)}
         />
         <TierCard
           title="多模态模型配置"

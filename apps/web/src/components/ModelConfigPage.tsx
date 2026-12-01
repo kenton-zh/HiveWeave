@@ -24,8 +24,12 @@ interface Props {
 const EMPTY_TIER: TierConfig = {
   managementPrimary: null,
   managementBackup: null,
+  qaPrimary: null,
+  qaBackup: null,
   executorPrimary: null,
   executorBackup: null,
+  expertPrimary: null,
+  expertBackup: null,
   visionPrimary: null,
   visionBackup: null,
 };

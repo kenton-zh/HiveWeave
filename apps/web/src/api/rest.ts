@@ -780,16 +780,20 @@ export async function detectCapabilities(payload: {
 }
 
 // ---------------------------------------------------------------------------
-// Model Tier Configuration (management / executor primary+backup)
+// Model Tier Configuration (management / qa / executor / expert primary+backup)
 // ---------------------------------------------------------------------------
 
-export type ModelTier = "management" | "executor";
+export type ModelTier = "management" | "qa" | "executor" | "expert";
 
 export interface TierConfig {
   managementPrimary: string | null;
   managementBackup: string | null;
+  qaPrimary: string | null;
+  qaBackup: string | null;
   executorPrimary: string | null;
   executorBackup: string | null;
+  expertPrimary: string | null;
+  expertBackup: string | null;
   /** Multimodal model for look_at_image (帮你看图片) */
   visionPrimary: string | null;
   visionBackup: string | null;
@@ -798,8 +802,12 @@ export interface TierConfig {
 const TIER_KEYS = {
   managementPrimary: "model_tier_management_primary",
   managementBackup: "model_tier_management_backup",
+  qaPrimary: "model_tier_qa_primary",
+  qaBackup: "model_tier_qa_backup",
   executorPrimary: "model_tier_executor_primary",
   executorBackup: "model_tier_executor_backup",
+  expertPrimary: "model_tier_expert_primary",
+  expertBackup: "model_tier_expert_backup",
   visionPrimary: "vision_model_primary",
   visionBackup: "vision_model_backup",
 } as const;
@@ -817,8 +825,12 @@ export async function getTierConfig(): Promise<TierConfig> {
   return {
     managementPrimary: map[TIER_KEYS.managementPrimary] || null,
     managementBackup: map[TIER_KEYS.managementBackup] || null,
+    qaPrimary: map[TIER_KEYS.qaPrimary] || null,
+    qaBackup: map[TIER_KEYS.qaBackup] || null,
     executorPrimary: map[TIER_KEYS.executorPrimary] || null,
     executorBackup: map[TIER_KEYS.executorBackup] || null,
+    expertPrimary: map[TIER_KEYS.expertPrimary] || null,
+    expertBackup: map[TIER_KEYS.expertBackup] || null,
     visionPrimary: map[TIER_KEYS.visionPrimary] || null,
     visionBackup: map[TIER_KEYS.visionBackup] || null,
   };
@@ -829,8 +841,12 @@ export async function saveTierConfig(config: TierConfig): Promise<void> {
   await updateSettings({
     [TIER_KEYS.managementPrimary]: config.managementPrimary || "",
     [TIER_KEYS.managementBackup]: config.managementBackup || "",
+    [TIER_KEYS.qaPrimary]: config.qaPrimary || "",
+    [TIER_KEYS.qaBackup]: config.qaBackup || "",
     [TIER_KEYS.executorPrimary]: config.executorPrimary || "",
     [TIER_KEYS.executorBackup]: config.executorBackup || "",
+    [TIER_KEYS.expertPrimary]: config.expertPrimary || "",
+    [TIER_KEYS.expertBackup]: config.expertBackup || "",
     [TIER_KEYS.visionPrimary]: config.visionPrimary || "",
     [TIER_KEYS.visionBackup]: config.visionBackup || "",
   });
