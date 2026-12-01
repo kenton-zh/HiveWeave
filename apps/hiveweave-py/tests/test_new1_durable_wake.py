@@ -117,10 +117,11 @@ async def test_durable_wake_survives_demote_even_if_trigger_crashes(env):
 
 @pytest.mark.asyncio
 async def test_transition_also_writes_durable_wake(env):
-    """投放点之二：普通状态转换（`_transition` 的 else 支）也要落 durable 唤醒行。"""
+    """投放点之二：决策态状态转换（`_transition` 的 else 支，running→submitted）也要落 durable 唤醒行。"""
     tid = await _setup(env)
     ts = TaskService()
     await ts.start_task(env["project_id"], tid)
+    await ts._transition(env["project_id"], tid, "submitted")
 
     flags = await _wake_flags(env, tid)
     assert flags.get(WAITER) == 1, (

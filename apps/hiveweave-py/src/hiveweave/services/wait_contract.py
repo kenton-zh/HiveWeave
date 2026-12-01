@@ -452,6 +452,38 @@ _TASK_WAIT_SATISFIED_STATUSES = frozenset({"approved", "closed", "cancelled"})
 #: 非终态转换只能说「状态变更」。单一事实源仍在本文件，跨模块引用用本别名。
 TASK_WAIT_SATISFIED_STATUSES = _TASK_WAIT_SATISFIED_STATUSES
 
+# 管理层瘦身 P1（2026-12-01）：纯进行中进度态不破 task wait、不发
+# 「[任务状态变更]」吵醒等待终态/决策的上级（s3-clone_27 实测：CEO 22 次
+# + 中层 25 次被 claimed→running / submitted→reviewing 反复唤醒空转）。
+TASK_WAIT_SILENT_PROGRESS_STATUSES = frozenset(
+    {"claimed", "running", "reviewing", "verifying"}
+)
+
+
+def should_wake_task_waiters(
+    to_status: str,
+    *,
+    from_status: str = "",
+    through_statuses: tuple[str, ...] | list[str] = (),
+) -> bool:
+    """Return True when a task status transition warrants waking task waiters.
+
+    Decision/terminal statuses (submitted, blocked, rework, approved, closed,
+    cancelled, archived) and unblocking exits (``from_status == "blocked"``)
+    always wake waiters. Pure in-progress transitions (claimed, running,
+    reviewing, verifying) stay silent unless an intermediate decision status
+    (e.g. ``rework`` in ``reviewing -> rework -> running``) was traversed in
+    the same atomic multi-step transition.
+    """
+    if from_status == "blocked":
+        return True
+    if to_status not in TASK_WAIT_SILENT_PROGRESS_STATUSES:
+        return True
+    return any(
+        s not in TASK_WAIT_SILENT_PROGRESS_STATUSES
+        for s in through_statuses
+    )
+
 
 async def _short_circuit_satisfied_task_waits(
     project_id: str, task_waits: list[dict]

@@ -274,19 +274,13 @@ class TaskEventRelay:
                 recipients.append(assignee)
             if creator and creator not in recipients:
                 recipients.append(creator)
-        elif event_type == "task.claimed":
-            # Creator knows work started (direct path was missing)
-            if creator and creator != assignee:
-                recipients.append(creator)
-        elif event_type == "task.running":
-            if creator and creator != assignee:
-                recipients.append(creator)
+        elif event_type in ("task.claimed", "task.running", "task.verifying"):
+            # 管理层瘦身 P1（2026-12-01）：纯进行中中间态不再向 creator 投递
+            # inbox 噪音（仍落 task_events 供时间线与账本查；避免 sole_advancer
+            # 升级为唤醒并打断管理层等待）。
+            return []
         elif event_type == "task.blocked":
             # Creator may need to unblock (deps / waiting contracts)
-            if creator:
-                recipients.append(creator)
-        elif event_type == "task.verifying":
-            # Creator knows verification began
             if creator:
                 recipients.append(creator)
         elif event_type == "task.merged":

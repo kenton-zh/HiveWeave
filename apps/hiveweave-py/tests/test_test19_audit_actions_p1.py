@@ -235,25 +235,24 @@ async def test_relay_notifies_creator_for_claimed_running_blocked(task_env):
             for ev in events:
                 await inbox._process_one(pid, ev)
 
-    # running（actor=exec-1）→ creator（coord-1）收到
-    assert (tid, COORD) in sent, "creator must receive running"
-    msgs = [m for (_, to), (m, _) in sent.items() if to == COORD]
-    assert any("RUNNING" in m for m in msgs)
-    # claimed 事件来自 create_task（assign=claim），actor=creator 自己 →
-    # 被 actor 过滤正确跳过（无需自我通知）。
-    assert not any("CLAIMED" in m for m in msgs), (
-        "creator claiming own task must not self-notify"
-    )
+    # 管理层瘦身 P1（2026-12-01）：claimed/running/verifying 纯进行中进度态
+    # 仍落 task_events（上方已断言），但 relay 不再向 creator 投递 inbox 噪音；
+    # blocked 属于需人工/上级解封的职责信号，仍必须通知 creator。
+    assert (tid, COORD) not in sent, "claimed/running must stay silent in relay inbox"
 
     # 各事件类型的 recipient 规则（直接测 _determine_recipients）
     relay = TaskEventRelay()
-    for ev_type in ("task.claimed", "task.running", "task.blocked",
-                    "task.verifying"):
+    for ev_type in ("task.claimed", "task.running", "task.verifying"):
         recips = await relay._determine_recipients(
             pid, ev_type, tid, actor_id=EXEC, payload={}
         )
-        assert COORD in recips, f"{ev_type} must notify creator"
-        assert EXEC not in recips, f"{ev_type} must skip actor"
+        assert recips == [], f"{ev_type} must be silent (no creator inbox spam)"
+
+    recips_blocked = await relay._determine_recipients(
+        pid, "task.blocked", tid, actor_id=EXEC, payload={}
+    )
+    assert COORD in recips_blocked, "task.blocked must notify creator"
+    assert EXEC not in recips_blocked, "task.blocked must skip actor"
 
 
 @pytest.mark.asyncio

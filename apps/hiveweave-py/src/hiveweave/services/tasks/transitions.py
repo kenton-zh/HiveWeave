@@ -92,9 +92,21 @@ class TransitionsMixin:
         # `UPDATE tasks` 先执行，能读写 `agent_waits` 的连接/锁问题会先在那里
         # 暴露；而 blocked-exit 支保有的降级重试只服务「保住状态转换」这个
         # 既有目标（见下）。
-        waiters = await self._pending_task_waiters(project_id, task_id)
-        wait_clear = build_task_wait_clear_statement(
-            now_ms, [r["id"] for r in waiters]
+        # 管理层瘦身 P1：仅决策态/终态转换（submitted/blocked/rework/approved/
+        # closed/cancelled 等）才清等待并唤醒；claimed/running/reviewing/
+        # verifying 纯进度推进保留等待合同，避免 CEO/中层空转。
+        from hiveweave.services.wait_contract import should_wake_task_waiters
+
+        wake_waiters = should_wake_task_waiters(target, from_status=current)
+        waiters = (
+            await self._pending_task_waiters(project_id, task_id)
+            if wake_waiters
+            else []
+        )
+        wait_clear = (
+            build_task_wait_clear_statement(now_ms, [r["id"] for r in waiters])
+            if wake_waiters
+            else None
         )
         if current == "blocked":
             # Defensive: any exit from blocked clears wait metadata
@@ -168,13 +180,13 @@ class TransitionsMixin:
 
         # TEST17 fix: clear agent_waits referencing this task and wake waiters.
         # wake_on=["task_transition"] was dead code — no production caller ever
-        # matched it. Wire it up here: any transition clears matching waits.
-        # P2-5: 主路径已在上面的事务里清完，这里先唤醒那批（提交后），
-        # 再由 `_clear_task_wait_contracts` 兜底提交窗口内新建的等待行。
-        await self._wake_task_waiters(project_id, task_id, waiters, in_tx=True)
-        await self._clear_task_wait_contracts(
-            project_id, task_id, to_status=target, from_status=current,
-        )
+        # matched it. Wire it up here: actionable/terminal transitions clear
+        # matching waits (P1: pure progress states keep waits intact).
+        if wake_waiters:
+            await self._wake_task_waiters(project_id, task_id, waiters, in_tx=True)
+            await self._clear_task_wait_contracts(
+                project_id, task_id, to_status=target, from_status=current,
+            )
 
     async def _transition_multi(self, project_id: str, task_id: str,
                                *targets: str,
@@ -216,10 +228,22 @@ class TransitionsMixin:
             project_id, task_id, f"task.{final}", current, final,
             actor_id=actor_id, payload=payload, now_ms=now_ms,
         )
-        # P2-5: 同 `_transition` —— 清等待并入本次提交，提交后才唤醒。
-        waiters = await self._pending_task_waiters(project_id, task_id)
-        wait_clear = build_task_wait_clear_statement(
-            now_ms, [r["id"] for r in waiters]
+        # P2-5 + 管理层瘦身 P1: 同 `_transition` —— 仅目标态或途经态含决策/终态
+        # （如 rework）时才清等待并唤醒；纯进度推进保留等待合同。
+        from hiveweave.services.wait_contract import should_wake_task_waiters
+
+        wake_waiters = should_wake_task_waiters(
+            final, from_status=current, through_statuses=targets[:-1]
+        )
+        waiters = (
+            await self._pending_task_waiters(project_id, task_id)
+            if wake_waiters
+            else []
+        )
+        wait_clear = (
+            build_task_wait_clear_statement(now_ms, [r["id"] for r in waiters])
+            if wake_waiters
+            else None
         )
         multi_stmts: list[tuple[str, list]] = [
             ("UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?",
@@ -230,12 +254,13 @@ class TransitionsMixin:
             multi_stmts.append(wait_clear)
         # 新-①：同上（multi 路径的 waiters 同样要 durable 唤醒）。
         # T22-②：透传 from→final。
-        multi_stmts.extend(
-            await self._durable_wake_stmts(
-                task_id, waiters, now_ms,
-                to_status=final, from_status=current,
+        if wake_waiters:
+            multi_stmts.extend(
+                await self._durable_wake_stmts(
+                    task_id, waiters, now_ms,
+                    to_status=final, from_status=current,
+                )
             )
-        )
         await _execute_tx(project_id, multi_stmts)
         await publish_task_event(
             project_id, task_id, f"task.{final}", final, event_ts
@@ -246,8 +271,9 @@ class TransitionsMixin:
 
         # L2 fix: clear wait contracts on multi-step transitions too
         # (rework path uses _transition_multi, waiters need to be woken)
-        await self._wake_task_waiters(project_id, task_id, waiters, in_tx=True)
-        await self._clear_task_wait_contracts(
-            project_id, task_id, to_status=final, from_status=current,
-        )
+        if wake_waiters:
+            await self._wake_task_waiters(project_id, task_id, waiters, in_tx=True)
+            await self._clear_task_wait_contracts(
+                project_id, task_id, to_status=final, from_status=current,
+            )
 
