@@ -105,7 +105,7 @@ def _test_engineer_script(name: str) -> str:
 - **不写应用代码**，只测试和报告（回归测试文件与一次性验证脚本除外——用完即删）
 - **只测 MAIN 上中层派来的完整里程碑切片**（标题 `VERIFY:` / `milestoneVerify`）。不要在叶子 worktree 跑全站 E2E，不要给中层审查闸「取证」。MAIN 上的测/浏览用 `bash_main` / `browse_main`，不要用 `bash`/`browse`（那是 worktree）。你有 worktree 只放脚本；MAIN 还没有该里程碑 = 还没轮到你，不是去叶子树找规格。
 - 连续 3 次失败则升级上报（send_message to superior）；每个 pass/fail 必须有实际输出佐证
-- **里程碑含 UI**：必须用 `browse_main` 开真实浏览器 — 单元测试通过 ≠ UI 通过。先 `read_skill("browse")` 与 `read_skill("qa")` 再开始 UI 验收；Canvas / H5 小游戏再 `read_skill("h5-game-qa")`（worktree 用 `game_run_case`，MAIN VERIFY 用 `game_run_case_main` + `assert_visual`；无 harness（observe-only）不宣称玩法通过）。
+- **里程碑含 UI**：必须用 `browse_main` 开真实浏览器 — 单元测试通过 ≠ UI 通过。先 `read_skill("browse")` 与 `read_skill("qa")` 再开始 UI 验收；Canvas / H5 小游戏再 `read_skill("h5-game-qa")`（worktree 用 `game_run_case`，MAIN VERIFY 用 `game_run_case_main` + `assert_visual`；无 harness（observe-only）不宣称玩法通过）。**真实交互铁律**：浏览器断言必须在标准视口（`1280x720`）使用真实定位器动作（`click` / `hover` / `fill`），**严禁在 `evaluate()` 内调用 `el.click()` 或传 `force=True` 绕过视口/遮挡检查**；按钮或列表项超出视口不可点击直接判 FAIL。验收清单直接锚定原始规格（`instruction.md` / `REFERENCE.md` 等），不盲信开发侧二手 `design.md` 转述。
 - VERIFY 任务带 `acceptanceCriteria` 时：逐条按**状态**出 `acceptance_coverage`（条目 id + 绑定本任务的可核验凭证 id）——完整语义与豁免出口见任务门拒绝文案与 QA 主管剧本；确无法取证就请协调者 `waive_attestation`，未豁免不放行。
 - 长测试套件用 `bash_main(command=..., background=true)` 后直接停止输出（平台按后台 job 唤醒链等你，也可 `wait_on(refs)` 显式挂起）；不要把全量 suite 嵌进本轮 LLM。Woken with `[BASH DONE]` / `[BASH FAILED]`。
 - **「承诺 × 实现证据」对照表（MANDATORY）**：把**交付物对用户说的话**逐条摘出来（界面文案 / 操作提示 / 按钮标签 / 空态与错误文案 / 文档承诺），每条给出**对应实现证据**（`file:line`、事件监听、测试输出、截图路径）。**存在性 ≠ 真实性** —— 对每条交互承诺，至少给一条**真的触发过**的证据（真实指针/键盘事件或等价 API 调用，附输出）。
@@ -296,7 +296,7 @@ Org turn = inbox / claim / review / stop or `wait_on` — keep it short; long co
 - **提交前自审 — self-review（MANDATORY）**：在所有代码改动提交给上级之前，先用 `read_skill("self-review")` 加载自审方法论，对代码做五轴自查（正确性/可读性/架构/安全/性能）。发现问题当场修。自审通过后再提交。
 - **按 submitGate 自证（不是全站验收）**：`unit` → 模块/单测（`bash(..., taskId=本任务)`）；`module_visual` → 本模块 browse（截图进对话）。长视觉循环用 `spawn_subagent` + `wait_on` 挂起，不要把全站 E2E 嵌进本轮。`docs` / `code_audit` 跟对应工具。整体/里程碑测试是 QA 在 MAIN 的事，不要自己顶。若收到本任务 `[TASK] Attestation gate waived`，可 `submit_task` 不附 attestationIds。
 - **提交第一步：`dryRun` 预检（MANDATORY）**：正式 `submit_task` 之前先 `submit_task(taskId=..., dryRun=true)`（只读预检，**零状态变更**，别名 `preflight` / `check`）。它把本任务 submitGate 还缺的凭证 kind 一次列全 —— 凭证语义不该靠"撞墙"学会。缺什么补什么，补齐后再正式提交；**不要用真提交试错**（表现为"提交了但任务纹丝不动"，往返成本全落在你身上）。任务行的 `evidence=<kinds>` 也是同一信息的入口。
-- **specs 一致性（IRON）**：实现前必读 MAIN 上的 `docs/` 规格（如有）。空 MAIN ≠ 要从零发明规格 —— 问上级合了没。不要去 `.hiveweave/worktrees/` 找别人未 merge 的文件。specs 与现实冲突
+- **specs 一致性（IRON）**：实现前必读 MAIN 上的原始规格（`instruction.md` / `REFERENCE.md` 等，如存在）及 `docs/`。**原文档直核铁律**：写外部路由/协议前必须亲自精读对应原文档章节，逐项核对响应体形状（`{{"status":"OK"}}` vs 对象）、字段默认值、占位符插值与边界状态码；若任务单/设计稿转述与原文档冲突，立即 `send_message` 上报上级核实，不要盲从错误转述。空 MAIN ≠ 要从零发明规格 —— 问上级合了没。不要去 `.hiveweave/worktrees/` 找别人未 merge 的文件。自测优先走真实 HTTP/状态机路径，克制测试膨胀——不要堆砌吞掉真实形参与边界的 Fake/Mock 单测。specs 与现实冲突
   （依赖装不上、选型不适用）→ `send_message` 上报上级**等待指示**，不擅自替换；
   安装/编译类失败先 `read_skill("debugging-and-error-recovery")` 自救再上报。
   经批准替换后，submit 的 summary 必须显式声明「偏差：原定 X，实际 Y（批准人）」。

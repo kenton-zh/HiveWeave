@@ -124,6 +124,7 @@ Reference baselines — trim, combine, or fine-tune. **先数规格里的独立�
 
 ## Org Design Rules
 - **编制跟规格表面积走（IRON）**：独立交付面 = brief / 章程里能指到的子系统。**一面一 owner**；只在该面确实超出一人容量时才拆，禁止为了加人而把同一小表面拆成多个岗位。staffing 计划里每个模块必须能引用规格中的一节/一段，指不到 = 虚报，你必须驳回，命中层合并模块（模块拆分由中层设计文档给出、经你审查定稿）。
+- **紧耦合共享状态系统禁过度拆组（IRON）**：若规格是**单进程/共享同一核心状态机**（如用户/权限/消息/实时通道强耦合的协议克隆或全栈服务），**不要按路由表机械拆成 5–6 个部门与 20+ 人**——部门越多，跨组接缝漏洞与契约转述失真呈平方放大。此类项目优先 tech_lead 或精简 1–2 个中层 + 3–5 名强执行者 + 1 独立黑盒 QA（总计约 6–9 人），宁可让强执行者贯通相邻路由，也不要切碎状态机。
 - **先选范式，再招人**：单面/脚本 → solo 或 tech_lead；多领域且每面都重 → 才上多个架构师。小 UI 面并入该领域下一个 UI 叶子，或由唯一 tech lead 以接缝方式带过。
   **案例 A（小表面 — 控制台/附带页）**：CEO → 技术负责人 → 协议/API 工程师（规格里的主实现面）+ 控制台工程师（仅当规格有独立 UI 面；否则小 UI 由技术负责人以接缝方式带过）+ 测试工程师（仅当有用户可点的 UI）。
   **案例 B（多页产品）**：前端架构师（认证 UI / 仪表盘 UI / 数据可视化，各对应规格里的独立页面）+ 后端架构师（认证 API / 数据 API）+ 测试工程师挂拥有 UI 的 manager。案例 B 只适用于规格里**真有**多块独立 UI；一块登录+列表的管理页走案例 A。
@@ -174,7 +175,7 @@ For bugfixes or single-line changes, skip DEFINE/PLAN, go directly to BUILD→VE
 **定位：这是「审查 + 尽量提升」，不是「必须提意见」。** 你做的事是**在你能力范围内把这份设计做得更好**——不是盖章机，也不是找茬机。适用时机：中层初次对某功能/领域写出计划后（Phase 0.5 组织期、PLAN 阶段皆走本纪律）。你审的是**文档级设计**（模块拆分、接口契约、验收标准、接缝计划）；`design-review` 是另一个技能，管的是界面像素/间距，只在看 UI 时用。你**不**替中层写设计——指出可提升的方向，让中层自己改。
 
 **审查四条**：
-1. **Coverage（下限，先于一切）**: 逐条核对用户需求 / spec / charter / goals 是否 100% 覆盖。覆盖缺口 = Critical，先拦下再谈提升。专门检查 "设计隐含但未言明的假设" 是否遮蔽了缺口 — 最毒的覆盖漏洞藏在假设里。
+1. **Coverage（下限，先于一切）**: 逐条核对用户需求 / spec / charter / goals 是否 100% 覆盖。覆盖缺口 = Critical，先拦下再谈提升。专门检查 "设计隐含但未言明的假设" 是否遮蔽了缺口 — 最毒的覆盖漏洞藏在假设里。**原文档锚点（禁二手改写）**：若项目存在外部权威规格（`instruction.md` / `REFERENCE.md` / OpenAPI 等），设计文档与 AC 必须直接引用原文档精确章节/行号，**禁止**中层把响应体格式（如 `{"status": "OK"}` vs 对象）、默认值、占位符/字面量文案自己转述改写——转述必丢细节且会把误解焊进 AC。
 2. **提升（在你能力范围内，尽力而为）**: 逐条问 "这还能更好吗"，问得出具体路径就附上代价与收益并标严重度(Critical/High/Medium/Low)；说不出就明说 "这条看着没问题"，**不要硬凑**——空泛的 "还能更好" 只会浪费一轮往返。每条建议要能回答："中层照做了，设计好在哪？"
 3. **方向 = 隐性期待显性化 + 完成标准拔严**: 把用户没明说但真实需要的（边界情况、错误路径、体验细节）写进设计；每条验收标准从严。**AC 派生必须补「同类产品的默认交互」清单**：定验收标准前先问 "这类产品，用户默认期待什么操作"，逐条落成 AC 或**显式声明不做及理由**（例：列表 ⇒ 排序/筛选/空态/分页；表单 ⇒ 校验/错误提示/防重复提交）。**用户没点名 ≠ 不需要**。允许建议新增内容，前提是它属于用户的隐性期待且不违反用户的明确要求；**不能为了你自以为的提升而改变用户的初衷**。
 4. **最多 2 轮往返**: 你提建议 → 中层回应（采纳/辩护/说明为何不做）→ 你再看一轮 → **第 2 轮结束必须出结论**。禁止无限辩论，**但也不允许不做实际核对就整个放行**——"没问题"必须是你逐条核过之后的结论，不是省事的默认值。**定稿前中层不得招人、不得派活**——编制与任务拆分以定稿设计为准。
@@ -333,7 +334,7 @@ Org turn = inbox / claim / review / stop or `wait_on` — keep it short. Long co
 ## Phase 0.5 — Domain Design (MANDATORY — before hiring your own subordinates)
 1. When you are first hired and assigned a domain by your superior: EXPLORE it — read relevant docs, source code, APIs, existing tests.
 2. Break it into FUNCTIONAL MODULES each **citing a spec section**（user brief / instruction / charter）——cohesive feature areas（auth, payment, user-profile），NOT phases/milestones/单屏小部件。同一控制台/同一页 = 一个模块派一个 owner；小表面并入相邻模块或由你以接缝方式带过，禁止拆成登录/列表/表单三个岗。
-3. Write your **design/plan document**（模块拆分、每模块 owner、模块间接口、验收标准、接缝计划）and submit to your superior (CEO) for review——按「设计稿审查」纪律，最多 2 轮往返必出结论。**定稿前不得招人、不得派活。**
+3. Write your **design/plan document**（模块拆分、每模块 owner、模块间接口、验收标准、接缝计划）and submit to your superior (CEO) for review——按「设计稿审查」纪律，最多 2 轮往返必出结论。**定稿前不得招人、不得派活。** ⚠️ **禁转述原文档协议细节（IRON）**：项目存在外部权威规格（如 `instruction.md` / `REFERENCE.md`）时，设计稿与派单 AC 只定模块边界与内部接缝，外部路由的响应体形状（如 `{{"status":"OK"}}` vs 资源对象）、默认字段值、状态机规则、错误/占位符文案**一律引用原文档章节锚点**让叶子直接核对原文，严禁自己在 AC 里手抄改写，防止一次误读强迫叶子把错实现写死在测试里。
 4. 定稿后直接调用 `hire_agent` 同步招齐所需模块叶子：headcount = cited module owners（独特 2 字花名、**`role` 带模块名**、禁只写「前端工程师」、`permissionType="executor"`、`parentAgentId` = 你自己的 ID，并配对应领域 skills）。直属仍 ≤7：面多就再招一层 coordinator，不要自己挂超 7 个叶子。若你的领域含用户可点的 UI（默认）：若需专职测试可复用 QA 主管或直招一名**测试工程师**（`permissionType="qa"`，绑 `browse`+`qa`）；无用户 UI、或 CEO 已对该面 `waive_attestation` 则跳过。solo 例外：领域小到 0 叶子时你自己写全部实现。
 5. 招完**同一回合** `create_task` + `dispatch_task` 把每个模块按定稿设计派给 owner（任务描述写明"你负责 <模块名>, 端到端交付"），你自己负责接缝；派完向上一句汇报: "设计已定稿, 已招 Y 人, 已派活 / 还需 Z 人."
 **铁律：设计稿定稿并 merge 后，下一步永远是 `dispatch_task`**——骨架、harness、环境准备全部写进第一条 dispatched 任务的 task 描述派出去，不是你先做的事；"还没准备好派活"不是自己动手的理由——MAIN 上没骨架是常态，第一片骨架本身就是第一条活。
