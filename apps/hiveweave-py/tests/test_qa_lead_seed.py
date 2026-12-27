@@ -1,10 +1,10 @@
-"""QA 主管（qa_lead）种子与剧本测试——用户钦定的验收权独立设计。
+"""默认组织瘦身与 legacy QA 主管（qa_lead）剧本兼容测试。
 
-MVP 语义：
-- 项目创建 seed 三个初始角色：CEO 归零、HR 天线、QA 主管 验真（coordinator
-  权 → staffing/dispatch 可招叶子 QA）
-- qa_lead 的身份提示词 = coordinator 剧本 + QA_LEAD_BLOCK（契约驱动验收纪律）
-- 白名单：coordinator 写前缀含 tests/（QA 探针写入位）
+新契约（2026-12-27）：
+- 项目创建仅 seed CEO（归零），不再默认 seed HR（天线）与常驻 QA 主管（验真）；
+  里程碑验收改为按需调用 `run_verifier` 拉起 MAIN 临时 Verifier + 点对点打回闭环。
+- 老项目存量 / 手工招聘的 `qa_lead` 仍完全向后兼容：身份提示词仍为 coordinator 剧本 +
+  QA_LEAD_BLOCK（并与 MAIN 临时 Verifier 共用 BLACKBOX_VERIFY_DISCIPLINE 单源常量）。
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from hiveweave.services.org import OrgService
 
 
 @pytest.mark.asyncio
-async def test_seed_creates_qa_lead_with_contract_driven_mission():
+async def test_seed_creates_only_ceo_without_standing_hr_or_qa_lead():
     mgmt_row = {"id": "uuid-mgmt", "name": "官方DS", "model_id": "m"}
     exec_row = {"id": "uuid-exec", "name": "ARK Coding", "model_id": "e"}
 
@@ -52,17 +52,11 @@ async def test_seed_creates_qa_lead_with_contract_driven_mission():
         ids = await _seed_default_agents("proj-qa")
 
     by_role = {a["role"]: a for a in created}
-    for role in ("ceo", "qa_lead"):
-        assert role in by_role, f"缺 {role} 种子: {by_role}"
+    assert set(by_role.keys()) == {"ceo"}, f"新项目应仅 seed CEO，实得: {list(by_role)}"
+    assert ids == ["id-ceo"]
     assert "hr" not in by_role, "P3 管理层瘦身：新项目不再默认 seed 独立 HR Agent"
-
-    qa = by_role["qa_lead"]
-    assert qa["name"] == "验真"
-    assert qa["permission_type"] == "coordinator", "QA 主管需要 staffing/dispatch 权招叶子 QA"
-    assert "task-advance" in qa["skills"]
-    # 契约驱动使命写在 goal 里（prompt 经由 goal 注入 "## Your Role"）
-    assert "装配级" in qa["goal"]
-    assert "禁止以直调内部函数" in qa["goal"]
+    assert "qa_lead" not in by_role, "去常驻 qa_lead：新项目不再默认 seed 验真，改用 run_verifier"
+    assert by_role["ceo"]["name"] == "归零"
 
 
 def test_qa_lead_prompt_block_injected_for_qa_role_only():

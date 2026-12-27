@@ -714,29 +714,12 @@ async def _seed_default_agents(project_id: str) -> list[str]:
         created_ids.append(ceo_id)
         log.info("seed_ceo_created", ceo_id=ceo_id, model_id=default_model_id, returned_model_id=ceo.get("model_id"))
         # 管理层瘦身 P3（2026-12-01）：不再默认创建独立 HR Agent（天线），
-        # CEO 与中层（含 qa_lead）已直接具备 STAFFING/hire_agent 权限，
-        # 避免跨 Agent 异步传话招人链；已有老项目里的 HR 仍向后兼容。
-        # 用户钦定（09-01）：项目创建即有的 QA 主管——验收权独立（契约驱动）。
-        # 从 spec 写装配级验收测试（拉起服务+真协议客户端，tests/smoke/），
-        # 禁直调内部函数作验收结论；与架构师共同维护 service_smoke 冻结探针
-        # （repair-plan #1）；测试面大可招叶子 QA 扩编。
-        qa_lead = await org.create_agent(
-            {
-                "project_id": project_id,
-                "name": "验真",
-                "role": "qa_lead",
-                "goal": "契约驱动验收：从 instruction.md 与设计文档派生装配级验收测试——拉起服务+真协议客户端走主链路（探针写 tests/smoke/），禁止以直调内部函数作为验收结论；与架构师共同维护 service_smoke 冻结探针；测试面大时招聘叶子 QA 扩编。",
-                "backstory": "前 SRE 值班工程师，见过太多『零件全绿、整机趴窝』的事故——每个组件单独测都过，装一起就趴。信条：没有从公共入口走通一遍的交付都不算交付。审别人的实现六亲不认，但每个 FAIL 必附复现步骤。",
-                "permission_type": "coordinator",
-                "status": "active",
-                "parent_id": ceo_id,
-                "model_id": qa_model_id,
-                "language": seed_language,
-                "skills": ["planning-and-task-breakdown", "code-review-and-quality", "task-advance"],
-            },
-            bootstrap=True,
-        )
-        created_ids.append(qa_lead["id"])
+        # CEO 与中层直接具备 STAFFING/hire_agent 权限，避免跨 Agent 异步传话招人链；
+        # 已有老项目里的 HR 仍向后兼容。
+        # 去常驻 qa_lead（2026-12-27）：不再默认创建常驻 QA 主管（验真）——
+        # 里程碑验收改为按需调用 `run_verifier` 拉起 MAIN 临时黑盒 Verifier
+        # （使用 qa 模型档位、只查不改、点对点打回闭环，验完即销毁）；
+        # 老项目存量 qa_lead 及超大型项目手工 hire_agent 招聘的 QA 仍完全向后兼容。
     except Exception as e:
         log.warning("seed_default_agents_failed", project_id=project_id, error=str(e))
     return created_ids

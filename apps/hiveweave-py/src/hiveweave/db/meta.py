@@ -335,6 +335,18 @@ async def get_agent_by_id(agent_id: str) -> dict | None:
     # Step 1: agent_id → project_id (in-memory route)
     project_id = agent_router.get_project_id(agent_id)
     if project_id is None:
+        # Transient MAIN Verifier identity (never persisted in agents table)
+        from hiveweave.services.verifier import (
+            is_verifier_agent_id,
+            synthetic_verifier_agent,
+        )
+
+        if is_verifier_agent_id(agent_id):
+            t_pid = agent_router.resolve_transient_project_id(agent_id)
+            if t_pid is not None:
+                ws = await get_project_workspace(t_pid)
+                if ws is not None:
+                    return synthetic_verifier_agent(agent_id, t_pid, ws)
         return None
 
     # Step 2: project_id → workspace_path
@@ -365,4 +377,12 @@ async def get_agent_project_id(agent_id: str) -> str | None:
     路由链: agent_id → AgentRouter(内存) → project_id
     """
     from hiveweave.services.agent_router import agent_router
-    return agent_router.get_project_id(agent_id)
+
+    pid = agent_router.get_project_id(agent_id)
+    if pid is not None:
+        return pid
+    from hiveweave.services.verifier import is_verifier_agent_id
+
+    if is_verifier_agent_id(agent_id):
+        return agent_router.resolve_transient_project_id(agent_id)
+    return None

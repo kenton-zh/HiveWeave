@@ -62,6 +62,9 @@ class OFFTURN_STATE(StrEnum):
     SUBAGENT_FAILED = "SUBAGENT_FAILED"
     BASH_DONE = "BASH_DONE"
     BASH_FAILED = "BASH_FAILED"
+    VERIFIER_PASS = "VERIFIER_PASS"
+    VERIFIER_FAIL = "VERIFIER_FAIL"
+    VERIFIER_ESCALATED = "VERIFIER_ESCALATED"
 
     @property
     def prefix(self) -> str:
@@ -78,12 +81,18 @@ _PREFIX_BY_STATE: dict[OFFTURN_STATE, str] = {
     OFFTURN_STATE.SUBAGENT_FAILED: "[SUBAGENT FAILED]",
     OFFTURN_STATE.BASH_DONE: "[BASH DONE]",
     OFFTURN_STATE.BASH_FAILED: "[BASH FAILED]",
+    OFFTURN_STATE.VERIFIER_PASS: "[VERIFIER PASS]",
+    OFFTURN_STATE.VERIFIER_FAIL: "[VERIFIER FAIL]",
+    OFFTURN_STATE.VERIFIER_ESCALATED: "[VERIFIER ESCALATED]",
 }
 PREFIX_SUB_DONE = OFFTURN_STATE.SUBAGENT_DONE.prefix
 PREFIX_SUB_FAILED = OFFTURN_STATE.SUBAGENT_FAILED.prefix
 PREFIX_SUB_TRUNCATED = OFFTURN_STATE.SUBAGENT_DONE_TRUNCATED.prefix
 PREFIX_BASH_DONE = OFFTURN_STATE.BASH_DONE.prefix
 PREFIX_BASH_FAILED = OFFTURN_STATE.BASH_FAILED.prefix
+PREFIX_VERIFIER_PASS = OFFTURN_STATE.VERIFIER_PASS.prefix
+PREFIX_VERIFIER_FAIL = OFFTURN_STATE.VERIFIER_FAIL.prefix
+PREFIX_VERIFIER_ESCALATED = OFFTURN_STATE.VERIFIER_ESCALATED.prefix
 
 _COMPLETION_PREFIXES = tuple(s.prefix for s in OFFTURN_STATE)
 """回执协议全集（含第三值 TRUNCATED）——`is_offturn_completion_text` 用。
@@ -101,7 +110,19 @@ _STATES_BY_KIND: dict[str, dict[str, OFFTURN_STATE]] = {
         "ok": OFFTURN_STATE.BASH_DONE,
         "failed": OFFTURN_STATE.BASH_FAILED,
     },
+    "verifier": {
+        "ok": OFFTURN_STATE.VERIFIER_PASS,
+        "failed": OFFTURN_STATE.VERIFIER_FAIL,
+        "escalated": OFFTURN_STATE.VERIFIER_ESCALATED,
+    },
 }
+
+_OK_STATES: frozenset[OFFTURN_STATE] = frozenset({
+    OFFTURN_STATE.SUBAGENT_DONE,
+    OFFTURN_STATE.SUBAGENT_DONE_TRUNCATED,
+    OFFTURN_STATE.BASH_DONE,
+    OFFTURN_STATE.VERIFIER_PASS,
+})
 
 #: 可被 `work()` 用 `(False, payload, state)` 报出的非 ok 终态。
 #: `DONE_TRUNCATED` 是**完成语义的弱化**，不是失败：它必须与 `DONE` 同族
@@ -140,7 +161,7 @@ def _terminal_state(kind: str, ok: bool, state: OFFTURN_STATE | None) -> OFFTURN
             f"(allowed: {sorted(s.value for s in states.values())})"
         )
     # 一致性：显式声明不得与 ok 矛盾
-    is_failed = state is states["failed"]
+    is_failed = state not in _OK_STATES
     if ok == is_failed:
         raise ValueError(
             f"offturn kind {kind!r}: ok={ok} contradicts state={state.value}"
@@ -382,7 +403,8 @@ def start_offturn_job(
     """
     if kind not in _STATES_BY_KIND:
         raise ValueError(f"unknown offturn kind: {kind!r}")
-    prefix = "bg-sub" if kind == "subagent" else "bg-bash"
+    _prefix_map = {"subagent": "bg-sub", "bash": "bg-bash", "verifier": "bg-ver"}
+    prefix = _prefix_map.get(kind, f"bg-{kind[:3]}")
     job_id = f"{prefix}-{uuid.uuid4().hex[:12]}"
     # Register before the coroutine runs so is_live_job cannot miss a
     # fast-finishing task. The Event keeps work from starting until then.

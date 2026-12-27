@@ -62,6 +62,7 @@ import hiveweave.tools.python_script  # noqa: F401 — registers python_script (
 import hiveweave.tools.smoke_tools  # noqa: F401 — registers run_smoke (交付级冒烟预跑通道)
 import hiveweave.tools.meeting_tools  # noqa: F401 — registers start_team_meeting/speak_in_meeting/continue/conclude
 import hiveweave.tools.expert  # noqa: F401 — registers consult_expert (P4 expert tier escalation)
+import hiveweave.tools.verifier_tools  # noqa: F401 — registers run_verifier / reply_verifier (MAIN ephemeral verifier)
 from hiveweave.tools.base import _TOOL_REGISTRY, list_tool_names  # noqa: F401
 from hiveweave.tools.result import ToolResult as ToolResultDataclass  # noqa: F401
 from hiveweave.tools.pipeline import ToolContext  # noqa: F401

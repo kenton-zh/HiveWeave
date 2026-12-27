@@ -2400,6 +2400,84 @@ TOOL_PARAM_SCHEMAS["consult_expert"] = {
     "required": ["problem"],
 }
 
+# ── MAIN 临时 Verifier + 点对点打回闭环 ──────────────────────
+
+TOOL_PARAM_SCHEMAS["run_verifier"] = {
+    "description": (
+        "Launch an independent, ephemeral MAIN Verifier (uses 'qa' model tier, "
+        "read-only on business source code, zero standing org node). Verifies "
+        "integrated MAIN directly against raw spec and acceptance criteria; on "
+        "attributable defects it bounces directly to the responsible author, "
+        "auto-merges their tested fix to MAIN, and re-verifies — WITHOUT waking "
+        "you until final [VERIFIER PASS], [VERIFIER FAIL], or [VERIFIER ESCALATED]. "
+        "CEO / coordinators only."
+    ),
+    "properties": {
+        "scope": {
+            "type": "string",
+            "description": "Concise verification scope on MAIN (e.g. 'Milestone 1: S3 CRUD API + UI').",
+        },
+        "acceptanceCriteria": {
+            "type": "array",
+            "items": {"type": "string"},
+            "aliases": ["acceptance_criteria"],
+            "description": "Optional acceptance criteria checklist to verify on MAIN.",
+        },
+        "targetTaskIds": {
+            "type": "array",
+            "items": {"type": "string"},
+            "aliases": ["target_task_ids"],
+            "description": "Optional task IDs covered by this milestone (narrows author manifest).",
+        },
+        "gateKind": {
+            "type": "string",
+            "enum": ["auto", "unit", "module_visual"],
+            "aliases": ["gate_kind"],
+            "description": "Minimum verification gate: 'auto' (default), 'unit', or 'module_visual'.",
+        },
+        "maxFixRounds": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4,
+            "aliases": ["max_fix_rounds"],
+            "description": "Maximum peer-to-peer author fix rounds before escalating (default 2, range 0-4).",
+        },
+    },
+    "required": ["scope"],
+}
+
+TOOL_PARAM_SCHEMAS["reply_verifier"] = {
+    "description": (
+        "Reply to a [VERIFIER BOUNCE] after fixing the defect in your worktree. "
+        "Pass a fresh green test_run attestationId; the platform deterministically "
+        "auto-merges your clean worktree commits to MAIN and wakes the MAIN "
+        "Verifier to re-verify without waking the coordinator/CEO. Set "
+        "cannotFixReason to escalate immediately on spec ambiguity or wrong module."
+    ),
+    "properties": {
+        "sessionId": {
+            "type": "string",
+            "aliases": ["session_id"],
+            "description": "Verifier session ID copied verbatim from [VERIFIER BOUNCE].",
+        },
+        "summary": {
+            "type": "string",
+            "description": "Concise summary of the fix made in your worktree and how you verified it.",
+        },
+        "testAttestationId": {
+            "type": "string",
+            "aliases": ["test_attestation_id"],
+            "description": "Fresh green test_run attestation_id produced in your worktree after the fix.",
+        },
+        "cannotFixReason": {
+            "type": "string",
+            "aliases": ["cannot_fix_reason"],
+            "description": "Set only if this defect cannot be fixed unilaterally (escalates to coordinator/CEO).",
+        },
+    },
+    "required": ["sessionId"],
+}
+
 # ── 团队开会（docs/spec/team-meeting.md）─────────────────────
 
 TOOL_PARAM_SCHEMAS["start_team_meeting"] = {

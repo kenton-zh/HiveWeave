@@ -148,6 +148,8 @@ DOOM_LOOP_TOOL_LIMITS: dict[str, int] = {
     "stop_dev_server": 3,
     "apply_patch": 3,
     "spawn_subagent": 3,
+    "run_verifier": 3,
+    "reply_verifier": 5,
     "websearch": 3,
     "execute_code": 3,
     # Paid Ark media — keep tight; retries burn quota

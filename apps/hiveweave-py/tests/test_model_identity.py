@@ -164,4 +164,4 @@ async def test_seed_default_agents_stores_uuid_not_name():
     ):
         await _seed_default_agents("proj-1")
 
-    assert created_models == ["uuid-mgmt", "uuid-mgmt"], created_models  # P3+P4: 砍 HR，CEO(mgmt) + QA 主管(qa→mgmt)
+    assert created_models == ["uuid-mgmt"], created_models  # 砍 HR + 去常驻 qa_lead：仅 seed CEO(mgmt)

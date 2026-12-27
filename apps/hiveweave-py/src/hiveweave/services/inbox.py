@@ -209,6 +209,11 @@ ACK_SPARE_PREFIXES: tuple[str, ...] = (
     "[SUBAGENT FAILED]",
     "[BASH DONE]",
     "[BASH FAILED]",
+    "[VERIFIER PASS]",
+    "[VERIFIER FAIL]",
+    "[VERIFIER ESCALATED]",
+    "[VERIFIER BOUNCE]",
+    "[VERIFIER BOUNCE ",
 )
 """Give-up ACK 不得吞掉这些（BUGFIX: TEST7 429→ACK killed reviews）。
 ⚠ `[SUBAGENT DONE_TRUNCATED]`（P0-1）与 `[SUBAGENT DONE]` **同列**：它读作

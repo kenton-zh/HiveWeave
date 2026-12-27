@@ -1338,12 +1338,14 @@ async def issue_browse_e2e_attestation(
                 "\n\n[look-only] No browse_e2e stamp — looking at the "
                 "product is not test evidence. Formal VERIFY stays with QA.\n"
             )
+        from hiveweave.services.verifier import is_verifier_agent_id
         from hiveweave.tools.bash import _is_same_workspace
 
+        is_ephemeral_verifier = is_verifier_agent_id(agent_id)
         resolved_task, bind_note = await _resolve_task_id(
             project_id, agent_id, task_id, command=" ".join(argv)
         )
-        if not resolved_task:
+        if not resolved_task and not is_ephemeral_verifier:
             return bind_note or ""
         # TEST18 P0-2: VERIFY 任务的 browse 证据必须在 main 工作区执行 —
         # worktree 嵌在项目根下，「在根下面」会放行，必须目录等值（同 bash）。
@@ -1353,21 +1355,24 @@ async def issue_browse_e2e_attestation(
         from hiveweave.services.worktree_review import project_main_workspace
         from hiveweave.tools.bash import _task_needs_main_workspace
 
-        try:
-            task = await TaskService().get_task(project_id, resolved_task)
-        except Exception as e:
-            return (
-                "\n\n[browse_e2e REJECTED] cannot load bound task for "
-                f"MAIN check: {e}"
-                + bind_note
-            )
-        if task is None:
-            return (
-                "\n\n[browse_e2e REJECTED] bound task not found — "
-                "no attestation issued."
-                + bind_note
-            )
-        needs_main = _task_needs_main_workspace(task)
+        if is_ephemeral_verifier and not resolved_task:
+            needs_main = True
+        else:
+            try:
+                task = await TaskService().get_task(project_id, resolved_task)
+            except Exception as e:
+                return (
+                    "\n\n[browse_e2e REJECTED] cannot load bound task for "
+                    f"MAIN check: {e}"
+                    + bind_note
+                )
+            if task is None:
+                return (
+                    "\n\n[browse_e2e REJECTED] bound task not found — "
+                    "no attestation issued."
+                    + bind_note
+                )
+            needs_main = _task_needs_main_workspace(task)
         if needs_main:
             try:
                 main_ws = await project_main_workspace(project_id)

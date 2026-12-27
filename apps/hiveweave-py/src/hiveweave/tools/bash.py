@@ -4082,8 +4082,10 @@ async def _issue_test_run_attestation(
     # TEST18 P0-3 / NEW-3: VERIFY attestation must stamp MAIN workspace HEAD,
     # and the test must have executed there (not stamp-only while running in
     # a worktree descendant).
+    from hiveweave.services.verifier import is_verifier_agent_id
+
     stamp_workspace = workspace
-    is_verify = False
+    is_verify = is_verifier_agent_id(agent_id)
     if resolved:
         try:
             task = await TaskService().get_task(project_id, resolved)
@@ -4099,35 +4101,35 @@ async def _issue_test_run_attestation(
                 "no attestation issued."
                 + bind_note
             )
-        is_verify = TaskService._is_verify_task(task)
-        if is_verify:
-            try:
-                from hiveweave.services.worktree_review import (
-                    project_main_workspace,
-                )
+        is_verify = is_verify or TaskService._is_verify_task(task)
+    if is_verify:
+        try:
+            from hiveweave.services.worktree_review import (
+                project_main_workspace,
+            )
 
-                main_ws = await project_main_workspace(project_id)
-                if not main_ws:
-                    return (
-                        "\n\n[VERIFY ATTEST REJECTED] cannot resolve project "
-                        "main workspace — no attestation issued. Re-run tests "
-                        "after project workspace is bound."
-                        + bind_note
-                    )
-                stamp_workspace = main_ws
-                check_path = exec_cwd or workspace or ""
-                if not _is_project_root_tree(check_path, main_ws):
-                    return (
-                        "\n\n[VERIFY ATTEST REJECTED] tests ran outside project "
-                        f"root (exec={check_path!r} main={main_ws!r}). "
-                        "Use bash_main (project root), not bash (your worktree)."
-                        + bind_note
-                    )
-            except Exception as e:
+            main_ws = await project_main_workspace(project_id)
+            if not main_ws:
                 return (
-                    f"\n\n[VERIFY ATTEST REJECTED] main stamp failed: {e}"
+                    "\n\n[VERIFY ATTEST REJECTED] cannot resolve project "
+                    "main workspace — no attestation issued. Re-run tests "
+                    "after project workspace is bound."
                     + bind_note
                 )
+            stamp_workspace = main_ws
+            check_path = exec_cwd or workspace or ""
+            if not _is_project_root_tree(check_path, main_ws):
+                return (
+                    "\n\n[VERIFY ATTEST REJECTED] tests ran outside project "
+                    f"root (exec={check_path!r} main={main_ws!r}). "
+                    "Use bash_main / pwsh_main (project root), not bash (your worktree)."
+                    + bind_note
+                )
+        except Exception as e:
+            return (
+                f"\n\n[VERIFY ATTEST REJECTED] main stamp failed: {e}"
+                + bind_note
+            )
 
     # TEST6 evening E3: always stamp HEAD so VERIFY baseline gate can fire
     commit_hash: str | None = None

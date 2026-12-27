@@ -114,6 +114,15 @@ FAMILY_CAPABILITIES: dict[str, frozenset[Capability]] = {
         Capability.BROWSE,
         Capability.MCP_BIND,  # 与 executor 同自助绑定权
     }),
+    "verifier": frozenset({
+        # MAIN 临时黑盒 Verifier：只读源码 + MAIN 测试/浏览器验真；
+        # 严禁 SOURCE_WRITE / MANAGE_ORG / DISPATCH / MERGE / STAFFING / DOC_WRITE
+        Capability.SOURCE_READ,
+        Capability.BASH_SHELL,
+        Capability.TEST_RUN,
+        Capability.BROWSE,
+        Capability.BROWSER_ACCEPTANCE,
+    }),
 }
 
 # Tool → required capability (any one of the set; empty = no hard cap beyond family)
@@ -135,6 +144,11 @@ TOOL_CAPABILITY: dict[str, frozenset[Capability]] = {
     "waive_merge": frozenset({Capability.REVIEW}),
     # 专家会诊（蓝图 §2 ②）：仅管理/验收层（CEO/Coordinator/QA Lead）可调用，防叶子滥用贵模型
     "consult_expert": frozenset({Capability.DISPATCH, Capability.REVIEW}),
+    # MAIN 临时 Verifier 与点对点打回闭环：
+    # - run_verifier：仅具备 REVIEW 权的 CEO/Coordinator 可拉起
+    # - reply_verifier：仅具备 SOURCE_WRITE 权的作者可提交修复并触发自动合并
+    "run_verifier": frozenset({Capability.REVIEW}),
+    "reply_verifier": frozenset({Capability.SOURCE_WRITE}),
     "git_worktree_create": frozenset({Capability.MERGE}),
     "git_worktree_merge": frozenset({Capability.MERGE}),
     "git_worktree_remove": frozenset({Capability.MERGE}),
@@ -448,6 +462,11 @@ MEETING_RUNNER_TOOLS = frozenset({
     "conclude_topic",
 })
 
+VERIFIER_RUNNER_TOOLS = frozenset({
+    "verifier_bounce",
+    "verifier_finish",
+})
+
 _MEETING_FAMILIES = frozenset({"ceo", "coordinator"})
 
 
@@ -478,6 +497,12 @@ def tool_hard_deny(agent: dict[str, Any], tool_name: str) -> str | None:
         return (
             f"Hard capability deny: '{tool_name}' is a meeting-internal "
             "tool (MeetingTurnRunner whitelist only) — normal turns cannot "
+            "call it"
+        )
+    if tool_name in VERIFIER_RUNNER_TOOLS:
+        return (
+            f"Hard capability deny: '{tool_name}' is a verifier-internal "
+            "tool (MAIN Verifier runner whitelist only) — normal turns cannot "
             "call it"
         )
     # start_team_meeting: MANAGE_ORG passes for HR too — meetings are

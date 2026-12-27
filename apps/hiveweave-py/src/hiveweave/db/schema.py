@@ -1129,6 +1129,35 @@ PROJECT_DB_TABLES = [
     # CREATE TABLE agent_runs 之后，否则新库上 "no such table" 被静默吞。
     """ALTER TABLE agent_runs ADD COLUMN error_code TEXT""",
     """ALTER TABLE agents ADD COLUMN crash_streak INTEGER DEFAULT 0""",
+    # ── MAIN 临时 Verifier 会话台账（去常驻 qa_lead + 点对点打回闭环）──────
+    """
+    CREATE TABLE IF NOT EXISTS verifier_sessions (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        caller_id TEXT NOT NULL,
+        job_id TEXT,
+        status TEXT NOT NULL,
+        gate_kind TEXT NOT NULL DEFAULT 'auto',
+        scope TEXT NOT NULL,
+        acceptance_criteria_json TEXT,
+        target_task_ids_json TEXT,
+        author_manifest_json TEXT,
+        baseline_commit_sha TEXT,
+        verified_commit_sha TEXT,
+        round_num INTEGER NOT NULL DEFAULT 0,
+        max_fix_rounds INTEGER NOT NULL DEFAULT 2,
+        active_author_id TEXT,
+        active_bounce_json TEXT,
+        history_json TEXT NOT NULL DEFAULT '[]',
+        verdict TEXT,
+        verdict_summary TEXT,
+        attestation_ids_json TEXT,
+        bounce_deadline_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        completed_at INTEGER
+    )
+    """,
 ]
 
 # ── Per-project DB 建表自检（迁移顺序缺陷防护）────────────────
@@ -1264,4 +1293,6 @@ PROJECT_DB_INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_meetings_project_created ON meetings(project_id, created_at)",
     "CREATE INDEX IF NOT EXISTS idx_meeting_utterances_meeting ON meeting_utterances(meeting_id, topic_index, round_index)",
     "CREATE INDEX IF NOT EXISTS idx_meeting_utterances_agent ON meeting_utterances(meeting_id, agent_id)",
+    # ── MAIN 临时 Verifier 索引 ─────────────────────────────
+    "CREATE INDEX IF NOT EXISTS idx_verifier_sessions_status ON verifier_sessions(project_id, status, updated_at DESC)",
 ]

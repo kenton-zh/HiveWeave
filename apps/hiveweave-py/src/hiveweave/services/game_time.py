@@ -330,6 +330,8 @@ def _tool_quiet_cap_ms(tool_name: str) -> int:
         return int((MAX_TIMEOUT_S + 60.0) * 1000)
     if tool_name in ("read_file", "write_file", "edit_file", "apply_patch"):
         return int(UNDECLARED_ACTIVE_QUIET_S * 1000)
+    if tool_name == "reply_verifier":
+        return max(STREAMING_ZOMBIE_TIMEOUT_MS, 180_000)
     return STREAMING_ZOMBIE_TIMEOUT_MS
 
 
@@ -736,6 +738,19 @@ class GameTimeService:
             except Exception as e:
                 log.error(
                     "blocked_reconcile_failed",
+                    project_id=project_id,
+                    error=str(e),
+                )
+            # MAIN 临时 Verifier 点对点打回超时收割（15min 无回复自动升级）
+            try:
+                from hiveweave.services.verifier import (
+                    reap_expired_verifier_bounces,
+                )
+
+                await reap_expired_verifier_bounces(project_id)
+            except Exception as e:
+                log.warning(
+                    "verifier_bounce_reap_failed",
                     project_id=project_id,
                     error=str(e),
                 )

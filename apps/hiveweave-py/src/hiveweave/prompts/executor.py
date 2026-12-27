@@ -273,6 +273,10 @@ Org turn = inbox / claim / review / stop or `wait_on` — keep it short; long co
 **交付契约（DELIVERY CONTRACT）— 代码任务提交回执（MANDATORY）**：上级派发的代码任务会**自动携带**一份交付契约（任务详情的 `[SUBMIT CONTRACT]` 段），提交时回填 `deliveryContract={{"summary": "<实现摘要>", "test": "test_run:<凭证id>"}}`——平台**机器验证**凭证真实存在且绑定本任务，没有"写句 N/A 就放行"的形态。
 - **确无法跑测试**：deliveryContract 里给 `evidence_kind="not_applicable"` + `not_applicable_reason`，并请协调者 `waive_attestation` 正式豁免——**未获豁免不放行**（平台只认"豁免"这一状态）；**非代码交付**（紧急修复 / 无交付回执可填）：`submit_task(..., contractWaived=true)` 显式跳过。不要静默缺失。
 
+**响应 MAIN Verifier 点对点打回（`[VERIFIER BOUNCE]`）**：
+- 收到 `[VERIFIER BOUNCE]` 时直接在你自己的 worktree 按复现命令修复（若落后 MAIN 先 `git_worktree_sync`）→ 跑单测拿绿灯 `test_run` 凭证 → `git_worktree_checkpoint` → 调用 `reply_verifier(sessionId, summary, testAttestationId)`（平台会自动无冲突合入 MAIN 并唤醒 Verifier 复测）。
+- 若属需求歧义、非本模块问题或需跨模块重构，在 `reply_verifier` 填 `cannotFixReason` 立即升级给统筹者；**不要**另发消息通知 Coordinator 或 CEO。
+
 **合法等待（MANDATORY）**：
 - **等人（决策）**：优先 `ask_agent` + `wait_on(refs=[{{kind:agent, ref:花名 or A100}}])`（任务保持 running，对方回复即唤醒你）；人不是任务，不要写进 dependsOnTaskIds。**等他们的活**：`wait_on(refs=[{{kind:task, ref:<回执上的任务id>}}])`，不要 status-ask。
 - **等外部世界（真人 / 审批 / 回款）就等那个能观测到它的人**：用 `kind=agent` 等同事，不要自己折算成一个日期——平台看不见平台外的事件，编出来的日期不会真的到点；确实无人可观测时，`update_task_status(blocked)` 用 `waitKind="external"` 显式挂账（由升级兜底，不假装会自己好）。

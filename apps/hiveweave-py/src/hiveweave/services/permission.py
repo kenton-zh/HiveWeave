@@ -83,6 +83,8 @@ CEO_TOOLS = _BASE_TOOLS | frozenset({
     "start_team_meeting",
     # 专家会诊（P4 模型分级：仅 ceo/coordinator/qa_lead 可调）
     "consult_expert",
+    # MAIN 临时 Verifier（按需拉起独立黑盒验收 + 点对点打回闭环）
+    "run_verifier",
 })
 
 COORDINATOR_BUILDER_TOOLS = _BASE_TOOLS | frozenset({
@@ -119,6 +121,9 @@ COORDINATOR_BUILDER_TOOLS = _BASE_TOOLS | frozenset({
     "start_team_meeting",
     # 专家会诊（P4 模型分级：仅 ceo/coordinator/qa_lead 可调）
     "consult_expert",
+    # MAIN 临时 Verifier：中层可发起，也可作为 builder 响应点对点打回
+    "run_verifier",
+    "reply_verifier",
 })
 
 # Legacy alias — builder coordinator 即原 COORDINATOR_TOOLS 语义的超集。
@@ -156,6 +161,8 @@ EXECUTOR_BASE_TOOLS = _BASE_TOOLS | frozenset({
     # MAIN→worktree 同步（executor/builder 自助把 MAIN 新提交合进自己的树；
     # capability 硬门 SOURCE_WRITE|MERGE 见 policy.TOOL_CAPABILITY）
     "git_worktree_sync",
+    # 响应 MAIN Verifier 点对点打回（校验 worktree 绿灯测试后自动合入 MAIN）
+    "reply_verifier",
 })
 
 # Legacy alias（tests/外部 import 仍在用；勿删）
@@ -265,6 +272,15 @@ class PermissionService:
         family = infer_role_family(agent)
         permission_type = (agent.get("permission_type") or "").lower()
 
+        if family == "verifier":
+            from hiveweave.tools.verifier_tools import verifier_allowed_tool_names
+
+            if tool_name in verifier_allowed_tool_names():
+                return "allow", None
+            return (
+                "deny",
+                f"Tool '{tool_name}' is not in the MAIN Verifier tool allowlist",
+            )
         if family == "hr":
             if tool_name in HR_TOOLS:
                 return "allow", None
@@ -322,7 +338,12 @@ class PermissionService:
 
     def get_tools_for_agent(self, agent: dict[str, Any]) -> list[str]:
         family = infer_role_family(agent)
-        if family == "hr":
+        names: frozenset[str] | set[str]
+        if family == "verifier":
+            from hiveweave.tools.verifier_tools import verifier_allowed_tool_names
+
+            names = verifier_allowed_tool_names()
+        elif family == "hr":
             names = HR_TOOLS
         elif family == "ceo":
             # 显式 ceo 分支 —— 禁止 unknown family 落 READWRITE 兜底泄漏工具。

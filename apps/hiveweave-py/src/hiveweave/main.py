@@ -1090,6 +1090,16 @@ async def lifespan(app: FastAPI):
             except Exception as e:
                 log.warning("meeting_recovery_failed", project_id=p["id"],
                             error=str(e))
+            # MAIN 临时 Verifier 恢复泵（与 recover_meetings 同槽位）
+            try:
+                from hiveweave.services.verifier import (
+                    recover_verifier_sessions,
+                )
+
+                await recover_verifier_sessions(p["id"])
+            except Exception as e:
+                log.warning("verifier_recovery_failed", project_id=p["id"],
+                            error=str(e))
         log.info("wait_timeouts_recovered", projects=len(projects))
     except Exception as e:
         log.warning("wait_recovery_init_failed", error=str(e))
