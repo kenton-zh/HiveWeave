@@ -55,6 +55,10 @@ DEFAULT_BOUNCE_TIMEOUT_S = 900  # 15 min
 POLICY_VERIFIER_IN_FLIGHT = "VERIFIER_IN_FLIGHT"
 POLICY_VERIFIER_UNRESOLVED_FAIL = "VERIFIER_UNRESOLVED_FAIL"
 POLICY_VERIFIER_REQUIRED = "VERIFIER_REQUIRED"
+POLICY_VERIFIER_GATE_DOWNGRADE = "VERIFIER_GATE_DOWNGRADE"
+
+# 事实总线终态事件名（P1-3：唤醒非调用方的 kind="fact" 等待者）
+VERIFIER_COMPLETED_FACT_KIND = "verifier.completed"
 
 _SPEC_CANDIDATE_FILES: tuple[str, ...] = (
     "instruction.md",
@@ -279,6 +283,8 @@ async def create_session(
             f"status={existing['status']}, round={existing['round_num']}/"
             f"{existing['max_fix_rounds']}）。MAIN 验收串行执行，请等待当前会话"
             "结束（收到 [VERIFIER PASS/FAIL/ESCALATED]），不要并发启动第二个 Verifier。"
+            f"若你不是该会话的发起方且需等待其结束，可用 wait_on(refs=["
+            f'{{"kind": "fact", "ref": "verifier.completed:{existing["id"]}"}}]) 挂起等待。'
         )
 
     session_id = str(uuid.uuid4())
@@ -465,10 +471,36 @@ async def finalize_session(
             session_id,
         ],
     )
-    return await get_session(project_id, session_id)
+    updated = await get_session(project_id, session_id)
+    # P1-3 (mattermost-clone_03): 终态广播到 fact_bus（best-effort、非阻塞），
+    # 让所有等待 verifier.completed:<session_id> 的非调用方（如前端 Lead）立即被唤醒。
+    # 上游参照：DSH JobRegistry settled 事件 / opencode Bus.publish。
+    try:
+        from hiveweave.services import fact_bus
 
-
-# ── Git / Spec 锚点 / Author Manifest 构建 ─────────────────
+        fact_bus.publish(
+            VERIFIER_COMPLETED_FACT_KIND,
+            session_id,
+            {
+                "session_id": session_id,
+                "status": status,
+                "verdict": verdict,
+                "gate_kind": str((updated or session).get("gate_kind") or "auto"),
+                "verified_commit_sha": verified_commit_sha,
+                "value": f"status={status} verdict={verdict or 'NONE'}",
+            },
+            source="platform",
+            project_id=project_id,
+        )
+    except Exception as exc:
+        log.warning(
+            "verifier_finalize_fact_publish_failed",
+            project_id=project_id,
+            session_id=session_id,
+            status=status,
+            error=str(exc),
+        )
+    return updated
 
 async def get_main_head_sha(main_ws: str) -> str | None:
     """通过信任锚 _git 读取 MAIN 当前 HEAD SHA。"""
@@ -939,23 +971,271 @@ async def recover_verifier_sessions(project_id: str) -> int:
     return recovered
 
 
+def _commit_shas_compatible(sha_a: str | None, sha_b: str | None) -> bool:
+    """两个提交 SHA 任一为空时兼容；均非空时要求互相前缀匹配。"""
+    a = str(sha_a or "").strip().lower()
+    b = str(sha_b or "").strip().lower()
+    if not a or not b:
+        return True
+    return a.startswith(b) or b.startswith(a)
+
+
+def _norm_id_token(raw: Any) -> str:
+    return str(raw or "").strip().replace("-", "").lower()
+
+
+async def _session_has_green_browser_attestation(
+    project_id: str, session: dict[str, Any]
+) -> bool:
+    """检查 passed 会话绑定的 attestation_ids 中是否包含真实绿灯浏览器凭证。"""
+    aids = [
+        str(a).strip()
+        for a in (session.get("attestation_ids") or [])
+        if str(a).strip()
+    ]
+    if not aids:
+        return False
+    try:
+        placeholders = ",".join("?" for _ in aids)
+        rows = await project_db.query_by_project(
+            project_id,
+            f"SELECT kind, exit_code, console_errors FROM tool_attestations "
+            f"WHERE project_id = ? AND id IN ({placeholders}) "
+            f"AND kind IN ('browse_e2e', 'visual_check')",
+            [project_id, *aids],
+        )
+    except Exception as exc:
+        log.debug(
+            "delivery_verifier_browser_att_check_failed",
+            project_id=project_id,
+            error=str(exc),
+        )
+        return False
+    for r in rows or []:
+        d = dict(r)
+        exit_code = d.get("exit_code")
+        if exit_code is not None and int(exit_code) != 0:
+            continue
+        if str(d.get("kind") or "") == "browse_e2e" and int(d.get("console_errors") or 0) > 0:
+            continue
+        return True
+    return False
+
+
+async def _has_explicit_visual_waiver(
+    project_id: str,
+    *,
+    visual_session_ids: set[str],
+    visual_task_ids: set[str],
+    latest_visual_fail_at: int | None,
+) -> bool:
+    """检查是否存在针对视觉闸门（项目级 / module_visual 会话级 / 全部视觉任务级）的未过期 waiver。
+
+    不接受无关后端任务（如 generic_tests）的 waiver，防止无关任务豁免意外放行视觉降档。
+    """
+    now_ms = int(time.time() * 1000)
+    try:
+        rows = await project_db.query_by_project(
+            project_id,
+            "SELECT task_id, created_at FROM tool_attestations "
+            "WHERE project_id = ? AND kind = 'waiver' "
+            "AND (expires_at IS NULL OR expires_at > ?)",
+            [project_id, now_ms],
+        )
+    except Exception as exc:
+        log.debug(
+            "delivery_verifier_visual_waiver_check_failed",
+            project_id=project_id,
+            error=str(exc),
+        )
+        return False
+    if not rows:
+        return False
+
+    norm_visual_sessions = {_norm_id_token(sid) for sid in visual_session_ids if sid}
+    norm_visual_tasks = {_norm_id_token(tid) for tid in visual_task_ids if tid}
+    waived_visual_tasks: set[str] = set()
+    latest_visual_task_waiver_at = 0
+
+    for r in rows:
+        d = dict(r)
+        raw_tid = str(d.get("task_id") or "").strip()
+        created_at = int(d.get("created_at") or 0)
+        # 1) 项目级显式 waiver（task_id 为空）
+        if not raw_tid:
+            return True
+        norm_tid = _norm_id_token(raw_tid)
+        # 2) 直接指向某条 module_visual verifier session 的显式 waiver
+        if norm_tid and norm_tid in norm_visual_sessions:
+            return True
+        # 3) 指向视觉任务的显式 waiver
+        if norm_tid and norm_tid in norm_visual_tasks:
+            waived_visual_tasks.add(norm_tid)
+            if created_at > latest_visual_task_waiver_at:
+                latest_visual_task_waiver_at = created_at
+
+    if norm_visual_tasks and norm_visual_tasks.issubset(waived_visual_tasks):
+        if latest_visual_fail_at is None or latest_visual_task_waiver_at >= latest_visual_fail_at:
+            return True
+    return False
+
+
+async def _visual_downgrade_blocker(
+    project_id: str, latest: dict[str, Any]
+) -> dict[str, str] | None:
+    """P0-4 (mattermost-clone_03): 纯状态防降档门禁（零文本匹配）。
+
+    若项目曾发起过 ``module_visual`` MAIN Verifier 会话，或存在需要视觉/浏览器
+    凭证（``ui_browser_e2e`` / ``code_audit_visual``）的非取消任务，则后续仅跑
+    ``gate_kind='unit'``（或无浏览器凭证的 ``auto``）PASS 不能清空交付阻断，除非：
+    - 最近一次 passed 会话本身是 ``module_visual`` 或携带绿灯 ``browse_e2e``/``visual_check``；或
+    - 已存在未过时的 passed ``module_visual`` 会话（其后无新的 ``module_visual`` 失败，且
+      ``verified_commit_sha`` 与最近一次 passed 一致）；或
+    - 存在显式未过期的视觉/项目级 ``waiver``。
+    """
+    latest_gate = str(latest.get("gate_kind") or "auto").strip().lower()
+    if latest_gate == "module_visual":
+        return None
+
+    # 1. 查询项目是否曾发起过 module_visual verifier 会话
+    visual_sessions_rows = await project_db.query_by_project(
+        project_id,
+        "SELECT id, status, verified_commit_sha, created_at "
+        "FROM verifier_sessions "
+        "WHERE project_id = ? AND gate_kind = 'module_visual' "
+        "ORDER BY created_at DESC",
+        [project_id],
+    )
+    visual_sessions = [dict(r) for r in (visual_sessions_rows or [])]
+    visual_session_ids = {str(s["id"]) for s in visual_sessions if s.get("id")}
+
+    # 2. 查询项目是否存在要求 browse_e2e / visual_check 的任务（纯 policy_id 字段判据）
+    visual_task_ids: set[str] = set()
+    try:
+        from hiveweave.services.attestation import (
+            BROWSE_E2E_KIND,
+            POLICY_REQUIRED_KINDS,
+            VISUAL_CHECK_KIND,
+        )
+
+        visual_policies = sorted(
+            pid
+            for pid, kinds in POLICY_REQUIRED_KINDS.items()
+            if kinds and (BROWSE_E2E_KIND in kinds or VISUAL_CHECK_KIND in kinds)
+        )
+        if visual_policies:
+            placeholders = ",".join("?" for _ in visual_policies)
+            vt_rows = await project_db.query_by_project(
+                project_id,
+                f"SELECT id FROM tasks "
+                f"WHERE project_id = ? AND is_archived = 0 "
+                f"AND status != 'cancelled' "
+                f"AND (kind IS NULL OR kind != 'verify') "
+                f"AND policy_id IN ({placeholders})",
+                [project_id, *visual_policies],
+            )
+            visual_task_ids = {
+                str(dict(r).get("id") or "")
+                for r in (vt_rows or [])
+                if dict(r).get("id")
+            }
+    except Exception as exc:
+        log.debug(
+            "delivery_verifier_visual_tasks_check_failed",
+            project_id=project_id,
+            error=str(exc),
+        )
+
+    # 纯后端 / 非视觉项目：无历史 module_visual 会话、无视觉 policy 任务 → 直接放行
+    if not visual_sessions and not visual_task_ids:
+        return None
+
+    # 若本次是 gate_kind='auto' 且自身确实携带了绿灯 browse_e2e/visual_check 凭证 → 放行
+    if latest_gate == "auto" and await _session_has_green_browser_attestation(
+        project_id, latest
+    ):
+        return None
+
+    # 若已有同提交/未过时的 passed module_visual 会话（且其后无新的 module_visual 失败）→ 放行
+    passed_visual = next(
+        (s for s in visual_sessions if s.get("status") == "passed"), None
+    )
+    latest_visual_fail = next(
+        (
+            s
+            for s in visual_sessions
+            if s.get("status") in ("failed", "escalated")
+        ),
+        None,
+    )
+    latest_visual_fail_at = (
+        int(latest_visual_fail.get("created_at") or 0)
+        if latest_visual_fail
+        else None
+    )
+    if passed_visual is not None:
+        passed_at = int(passed_visual.get("created_at") or 0)
+        superseded_by_fail = (
+            latest_visual_fail_at is not None and latest_visual_fail_at > passed_at
+        )
+        if not superseded_by_fail and _commit_shas_compatible(
+            passed_visual.get("verified_commit_sha"),
+            latest.get("verified_commit_sha"),
+        ):
+            return None
+
+    # 若存在显式未过期的视觉/项目级 waiver → 放行
+    if await _has_explicit_visual_waiver(
+        project_id,
+        visual_session_ids=visual_session_ids,
+        visual_task_ids=visual_task_ids,
+        latest_visual_fail_at=latest_visual_fail_at,
+    ):
+        return None
+
+    reasons: list[str] = []
+    if visual_sessions:
+        reasons.append(f"历史存在 {len(visual_sessions)} 次 module_visual 验收会话")
+    if visual_task_ids:
+        reasons.append(f"项目包含 {len(visual_task_ids)} 个视觉/浏览器门禁任务")
+    reason_desc = "；".join(reasons)
+    return {
+        "code": POLICY_VERIFIER_GATE_DOWNGRADE,
+        "message": (
+            f"MAIN Verifier 档位降级拦截：最近一次通过的会话（session={latest['id'][:8]}, "
+            f"gateKind={latest_gate}）仅验证了 unit/非浏览器级别，不能替代本项目要求的 "
+            f"module_visual 浏览器终验（依据：{reason_desc}）。"
+            "请先执行 run_verifier(gateKind='module_visual', ...) 拿到当前 MAIN HEAD 的 "
+            "真实浏览器绿灯凭证（browse_e2e/visual_check）并通过，或对视觉闸门签发显式 waiver 后再标记交付完成"
+        ),
+    }
+
+
 # ── 交付门禁判据（供 mark_delivery_complete 消费）────────────
 
 async def delivery_verifier_blockers(project_id: str) -> list[dict[str, str]]:
     """计算项目级 MAIN Verifier 交付阻断项（纯状态查询，零文本匹配）。
 
-    三条判据：
+    四条判据：
     1. ``VERIFIER_IN_FLIGHT``：仍有进行中的 verifier session；
     2. ``VERIFIER_UNRESOLVED_FAIL``：最近一次 verifier 终态为 FAIL/escalated
        且之后没有更新的 passed 会话；
-    3. ``VERIFIER_REQUIRED``：存在已关闭的代码类任务（policy_id 属代码闸而非
+    3. ``VERIFIER_GATE_DOWNGRADE``：项目曾发起 ``module_visual`` 验收或存在视觉
+       门禁任务，但仅以 ``unit``（或无浏览器凭证的 ``auto``）通过、且无当前提交
+       对应的 passed ``module_visual`` 或显式视觉 waiver；
+    4. ``VERIFIER_REQUIRED``：存在已关闭的代码类任务（policy_id 属代码闸而非
        docs_only/NULL），但既无 passed verifier session、也无旧版 closed VERIFY
        任务、也无项目级/任务级有效 waiver ⇒ 要求至少跑过一次 ``run_verifier``。
     """
     blockers: list[dict[str, str]] = []
     try:
         await ensure_verifier_table(project_id)
-    except Exception:
+    except Exception as exc:
+        log.debug(
+            "delivery_verifier_ensure_table_failed",
+            project_id=project_id,
+            error=str(exc),
+        )
         return blockers
 
     active = await get_active_session(project_id)
@@ -982,6 +1262,9 @@ async def delivery_verifier_blockers(project_id: str) -> list[dict[str, str]]:
         return blockers
 
     if latest and latest.get("status") == "passed":
+        downgrade = await _visual_downgrade_blocker(project_id, latest)
+        if downgrade is not None:
+            blockers.append(downgrade)
         return blockers
 
     # 从未跑过 MAIN Verifier：检查是否存在已关闭的代码类任务（显式代码 policy_id）

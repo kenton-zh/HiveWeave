@@ -836,6 +836,18 @@ class WaitContractService:
                     ),
                 )
                 continue
+            if str(wkind).lower() == "fact":
+                fact_err, norm_fact_ref = validate_fact_wait_ref(wref)
+                if fact_err is not None:
+                    log.warning(
+                        "wait_contract_item_rejected_invalid_fact_ref",
+                        agent_id=agent_id,
+                        phase=phase,
+                        ref=wref[:80],
+                        reason=fact_err,
+                    )
+                    continue
+                wref = norm_fact_ref
             wake_on = list(DEFAULT_WAKE_ON.get(wkind, ["timeout"]))
             if isinstance(item, dict) and item.get("wake_on"):
                 wake_on = list(item["wake_on"])
@@ -965,6 +977,20 @@ class WaitContractService:
             except Exception as e:  # noqa: BLE001 — 短路失败退化为 TTL 超时
                 log.warning(
                     "task_wait_short_circuit_failed",
+                    agent_id=agent_id,
+                    error=str(e),
+                )
+        # P1-3 (mattermost-clone_03): 若等待的 verifier.completed:<session_id>
+        # 会话已经处于终态，当场清等待并唤醒，消除 finalize_session → wait_on 竞态窗。
+        fact_waits = [w for w in created if w["kind"] == "fact"]
+        if fact_waits:
+            try:
+                await _short_circuit_satisfied_verifier_fact_waits(
+                    project_id, fact_waits
+                )
+            except Exception as e:  # noqa: BLE001 — 短路失败退化为 TTL 超时
+                log.warning(
+                    "verifier_fact_wait_short_circuit_failed",
                     agent_id=agent_id,
                     error=str(e),
                 )
@@ -2023,17 +2049,188 @@ async def project_id_for_agent(agent_id: str) -> str | None:
         return None
 
 
+def _is_bare_uuid(text: str) -> bool:
+    """True when *text* is a bare UUID (36-char hyphenated or 32-char hex)."""
+    s = (text or "").strip()
+    if len(s) not in (32, 36):
+        return False
+    try:
+        uuid.UUID(s)
+        return True
+    except (ValueError, AttributeError):
+        return False
+
+
+def validate_fact_wait_ref(ref: str) -> tuple[str | None, str]:
+    """校验并规范化 ``kind="fact"`` 等待 ref（P1-3, mattermost-clone_03）。
+
+    返回 ``(None, normalized_ref)`` 表示合法；否则返回 ``(error_with_remedy, "")``。
+    - 拒绝空串、裸 ``*`` 通配、超长串（>120 字符）；
+    - 拒绝裸 UUID（``fact_bus`` 按 ``<fact_kind>[:<subject>]`` 匹配，裸 UUID 永不命中）：
+      明确指引改用 ``verifier.completed:<session_id>``（或 ``verifier:<session_id>``），
+      或对任务/Agent 改用 ``kind="task"`` / ``kind="agent"``；
+    - 规范化简写前缀 ``verifier:<session_id>`` → ``verifier.completed:<session_id>``
+      （及 ``verifier`` → ``verifier.completed``），与 ``verifier.finalize_session``
+      发布的事实 ``kind="verifier.completed"`` 对齐。
+    """
+    r = str(ref or "").strip()
+    if not r:
+        return "fact ref is empty", ""
+    if r == "*":
+        return (
+            "fact ref '*' is an unbounded wildcard and will never match — "
+            "pass a structured '<fact_kind>[:<subject>]' such as "
+            "'verifier.completed:<session_id>' or 'merge_landed:<short_id>'",
+            "",
+        )
+    if len(r) > 120:
+        return f"fact name '{r[:24]}…' too long (<=120 chars)", ""
+    if _is_bare_uuid(r):
+        return (
+            f"bare UUID '{r}' is not a valid fact ref — fact_bus matches "
+            "'<fact_kind>[:<subject>]' so a bare UUID can never wake you. "
+            f"If waiting for a MAIN Verifier session, use 'verifier.completed:{r}' "
+            f"(or 'verifier:{r}'); if waiting for a task or agent, use "
+            "kind='task' or kind='agent' instead",
+            "",
+        )
+    kind_part, sep, subject_part = r.partition(":")
+    kind_clean = kind_part.strip()
+    if not kind_clean:
+        return (
+            f"fact ref '{r}' is missing a fact kind prefix before ':' — "
+            "use '<fact_kind>[:<subject>]' (e.g. 'verifier.completed:<session_id>')",
+            "",
+        )
+    if _is_bare_uuid(kind_clean):
+        return (
+            f"fact kind prefix '{kind_clean}' cannot be a bare UUID — "
+            "use '<fact_kind>[:<subject>]' (e.g. 'verifier.completed:<session_id>')",
+            "",
+        )
+    if kind_clean.lower() == "verifier":
+        kind_clean = "verifier.completed"
+    subj_clean = subject_part.strip()
+    if sep:
+        normalized = f"{kind_clean}:{subj_clean}" if subj_clean else kind_clean
+    else:
+        normalized = kind_clean
+    return None, normalized
+
+
+async def _short_circuit_satisfied_verifier_fact_waits(
+    project_id: str, fact_waits: list[dict[str, Any]]
+) -> int:
+    """新建的 ``verifier.completed:<session_id>`` 等待若目标会话已终态 → 立即清等待并唤醒。"""
+    if not fact_waits:
+        return 0
+    conn = await _conn(project_id)
+    if conn is None:
+        return 0
+    now = int(time.time() * 1000)
+    woken = 0
+    for w in fact_waits:
+        ref = str(w.get("ref") or "").strip()
+        kind_part, sep, subj_part = ref.partition(":")
+        kind_norm = kind_part.strip().lower()
+        if kind_norm == "verifier":
+            kind_norm = "verifier.completed"
+        if kind_norm != "verifier.completed" or not sep:
+            continue
+        sid_ref = subj_part.strip()
+        if not sid_ref:
+            continue
+        try:
+            cur = await conn.execute(
+                "SELECT id, status, verdict, completed_at FROM verifier_sessions "
+                "WHERE project_id = ? AND status IN ('passed','failed','escalated','cancelled') "
+                "AND (id = ? OR substr(lower(id), 1, ?) = lower(?)) "
+                "ORDER BY completed_at DESC LIMIT 1",
+                [project_id, sid_ref, len(sid_ref), sid_ref],
+            )
+            row = await cur.fetchone()
+            await cur.close()
+        except Exception as exc:
+            log.debug(
+                "verifier_fact_short_circuit_query_failed",
+                project_id=project_id,
+                ref=ref,
+                error=str(exc),
+            )
+            continue
+        if not row:
+            continue
+        sess_id = str(row[0] or "")
+        sess_status = str(row[1] or "")
+        sess_verdict = str(row[2] or "NONE")
+        completed_at = int(row[3] or now)
+        cleared = await _execute_rowcount(
+            project_id,
+            "UPDATE agent_waits SET cleared_at = ? "
+            "WHERE id = ? AND cleared_at IS NULL",
+            [now, w["id"]],
+        )
+        if not cleared:
+            continue
+        woken += 1
+        aid = str(w.get("agentId") or w.get("agent_id") or "")
+        if not aid:
+            continue
+        at_iso = time.strftime(
+            "%Y-%m-%d %H:%M:%S", time.localtime(completed_at / 1000)
+        )
+        try:
+            from hiveweave.services.inbox import InboxService
+
+            body = (
+                f"[FACT_OBSERVED] 你等待的事实已出现：kind=verifier.completed "
+                f"subject={sess_id} value=status={sess_status} verdict={sess_verdict} "
+                f"verified_by=platform at={at_iso}。"
+                "事实是参考上下文——行动前可自行复核。Resume work."
+            )
+            await InboxService().send_message(
+                from_agent_id="system",
+                to_agent_id=aid,
+                message=body,
+                message_type="system",
+                priority="urgent",
+            )
+        except Exception as exc:
+            log.warning(
+                "verifier_fact_short_circuit_inbox_failed",
+                agent_id=aid,
+                session_id=sess_id,
+                error=str(exc),
+            )
+        try:
+            from hiveweave.agents.trigger import trigger_subordinate
+
+            await trigger_subordinate(aid)
+        except Exception as exc:
+            log.warning(
+                "verifier_fact_short_circuit_trigger_failed",
+                agent_id=aid,
+                session_id=sess_id,
+                error=str(exc),
+            )
+    return woken
+
+
 def _fact_ref_matches(wait_ref: str, fact_kind: str, subject: str) -> bool:
     """fact 等待 ref 语义：``"<fact_kind>[:<subject 子串>]"``。
 
     - 无 ``:`` → 只按事实类型匹配（任意主体）
     - 有 ``:`` → 类型相同**且** subject 子串命中（大小写不敏感）
-    空串/通配 ``*`` 视为只匹配类型。 """
+    - 简写别名 ``verifier[:<session_id>]`` 等价于 ``verifier.completed[:<session_id>]``
+    空串、通配 ``*`` 与裸 UUID 一律不匹配。"""
     r = (wait_ref or "").strip()
-    if not r or r == "*":
-        return False  # 裸 '*' 等所有事实 = 无界等待，不合法，按不匹配处理
+    if not r or r == "*" or _is_bare_uuid(r):
+        return False  # 裸 '*' / 裸 UUID 无合法事实类型前缀，按不匹配处理
     kind_part, _, subject_part = r.partition(":")
-    if str(kind_part or "").strip().lower() != str(fact_kind or "").strip().lower():
+    kind_norm = str(kind_part or "").strip().lower()
+    if kind_norm == "verifier":
+        kind_norm = "verifier.completed"
+    if kind_norm != str(fact_kind or "").strip().lower():
         return False
     want = subject_part.strip().lower()
     return not want or want in str(subject or "").lower()

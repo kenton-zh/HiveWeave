@@ -2579,14 +2579,15 @@ async def _delivery_blockers(agent_id: str) -> list[dict[str, str]]:
         # 棘轮纪律（2026-09-21）：fail-open 同样要**可观测**（原来是 `pass`）。
         log.debug("delivery_blockers_failed", error=str(judge_err))
 
-    # 判据 5（2026-12-27 MAIN 临时 Verifier）：进行中 / 未解决 FAIL / 代码项目
-    # 尚未通过任何 MAIN 独立验收（含兼容旧 VERIFY / waiver 放行）。
+    # 判据 5（2026-12-27 MAIN 临时 Verifier + P0-4 防降档）：进行中 / 未解决 FAIL /
+    # module_visual → unit 档位降级绕过 / 代码项目尚未通过任何 MAIN 独立验收
+    # （含兼容旧 VERIFY / waiver 放行）。
     try:
         from hiveweave.services.verifier import delivery_verifier_blockers
 
         blockers.extend(await delivery_verifier_blockers(str(project_id)))
     except Exception as ver_err:  # noqa: BLE001 — fail-open 可观测
-        log.debug("delivery_verifier_blockers_failed", error=str(ver_err))
+        log.warning("delivery_verifier_blockers_failed", error=str(ver_err))
     return blockers
 
 

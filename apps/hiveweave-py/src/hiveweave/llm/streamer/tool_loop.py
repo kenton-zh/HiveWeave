@@ -67,6 +67,13 @@ log = structlog.get_logger(__name__)
 #: 再给这么多轮宽限；宽限耗尽仍不停 ⇒ 强制收口（blocked + 通知 creator）。
 TURN_ROUND_CAP_GRACE_ROUNDS = 50
 
+#: P0-3 (mattermost-clone_03): consecutive divergent tool/runner failure cap.
+#: Same-signature retries still trip quickly at TOOL_FAIL_STALL_LIMIT (2),
+#: while troubleshooting with changing tool/args signatures is allowed up to
+#: this cap before force-breaking (aligned with DSH repeat-tool-reminder and
+#: opencode goal.ts).
+DIVERGENT_TOOL_FAIL_STALL_LIMIT = 6
+
 
 def e14_steering_decision(
     *,
@@ -466,6 +473,10 @@ class ToolLoopMixin:
         # 正交事实位。收口时机不变（限值同 TOOL_LOOP_STALL_LIMIT），但归因
         # 落到工具层，文案不再说「模型无进展」。
         tool_fail_stall_count = 0
+        # P0-3 (mattermost-clone_03): 连续发散工具失败（换参/换工具试错）总帽 ——
+        # 同签名 2 轮快收口（tool_fail_stall_count），换参试错不进 2 轮
+        # stall_count，但连续发散失败超 DIVERGENT_TOOL_FAIL_STALL_LIMIT 仍兜底收口。
+        divergent_tool_fail_count = 0
         # 39 审计 P2-1: submit 门禁按设计拒收轮（gate_reject）独立计数 ——
         # 负样本演练/正常打回是流程回执，不进 tool_fail 连败。
         gate_reject_stall_count = 0
@@ -1759,6 +1770,8 @@ class ToolLoopMixin:
                     blocked_stall_count = 0
                     gate_reject_stall_count = 0
                     tool_fail_stall_count = 0
+                    divergent_tool_fail_count = 0
+                    last_fail_signature = None
                     last_stall_reason = None
                     # TEST21 M4: activity renews soft budget within hard cap
                     # T16 增补：auto 无墙钟 ⇒ 无预算可续命（deadline 恒 None）
@@ -1772,12 +1785,14 @@ class ToolLoopMixin:
                     blocked_stall_count = 0
                     gate_reject_stall_count = 0
                     tool_fail_stall_count = 0
+                    divergent_tool_fail_count = 0
+                    last_fail_signature = None
                     last_stall_reason = round_reason
                 elif round_reason == STALL_REASON_BLOCKED:
                     # 全部失败都是平台护栏拒绝（blocked）→ 独立计数，
-                    # 不给模型判空转（H3）。不清零普通 stall_count：
-                    # [error, blocked] 交替轮必须仍能累计到 STALL BREAK
-                    # （2026-08-13 审计：清零会让交替序列永不触顶）。
+                    # 不给模型判空转（H3）。不清零普通 stall_count 或
+                    # tool_fail 计数：[error, blocked] 交替轮必须仍能累计
+                    # 到 STALL BREAK（2026-08-13 审计：清零会让交替序列永不触顶）。
                     blocked_stall_count += 1
                     last_stall_reason = round_reason
                 elif round_reason == STALL_REASON_GATE_REJECT:
@@ -1791,10 +1806,14 @@ class ToolLoopMixin:
                     STALL_REASON_TOOL_FAILED, STALL_REASON_RUNNER_FAILED
                 ):
                     # 工具自身执行失败（非护栏拒绝、非模型空转）→ 独立归因位。
-                    # P0-1（R3）：只对「同源失败」快速收口 —— 同工具同参同墙
-                    # 才算原地位；换参/换工具失败 = 试错在收敛，不得 2 轮掐死
-                    # （R2/R3 实证 10+4 次被掐均是被试错判死）。同时累计
-                    # stall_count 保持总限兜底与交替序列可触顶。
+                    # P0-1（R3）+ P0-3（mattermost-clone_03）：只对「同源失败」
+                    # 快速收口 —— 同工具同参同墙才算原地踏步（2 轮收口）；换参/
+                    # 换工具失败 = 试错在收敛，不得自增普通 stall_count 导致 2 轮
+                    # 掐死，改为由 divergent_tool_fail_count (cap=6) 兜底。
+                    # 仅当本连续无进展序列之前已有普通无进展轮（stall_count > 0，
+                    # 如 [no_progress, tool_failed] 混合序列）时才顺延 stall_count；
+                    # 不清零 blocked_stall_count 以保证 [error(diff), blocked]
+                    # 交替序列仍可触顶（防逃逸）。
                     fail_sig = fail_signature_for_round(
                         tool_calls,
                         error_ids=error_ids,
@@ -1802,15 +1821,16 @@ class ToolLoopMixin:
                     )
                     if fail_sig is not None and fail_sig == last_fail_signature:
                         tool_fail_stall_count += 1  # 同墙原地：连续累计
+                        stall_count += 1
                     else:
-                        # 方向在变/首轮建立：重置为「本次失败」（=1）——
-                        # 收敛判据下连续 2 轮同源才快速收口；发散轮本身不
-                        # 涨到这个计数（只贡献普通 stall_count 总限）。
+                        # 方向在变/首轮建立：重置同源计数为 1，不让普通
+                        # stall_count 在第 2 轮发散试错时误杀。
                         tool_fail_stall_count = 1
+                        if stall_count > 0:
+                            stall_count += 1
+                    divergent_tool_fail_count += 1
                     last_fail_signature = fail_sig
-                    stall_count += 1
                     readonly_stall_count = 0
-                    blocked_stall_count = 0
                     gate_reject_stall_count = 0
                     last_stall_reason = round_reason
                 else:
@@ -1819,18 +1839,24 @@ class ToolLoopMixin:
                     blocked_stall_count = 0
                     gate_reject_stall_count = 0
                     tool_fail_stall_count = 0
+                    divergent_tool_fail_count = 0
+                    last_fail_signature = None
                     last_stall_reason = STALL_REASON_NO_PROGRESS
                 stalled = (
                     stall_count >= TOOL_LOOP_STALL_LIMIT
                     or readonly_stall_count >= TOOL_LOOP_READONLY_STALL_LIMIT
                     or blocked_stall_count >= BLOCKED_STALL_LIMIT
                     or tool_fail_stall_count >= TOOL_FAIL_STALL_LIMIT
+                    or divergent_tool_fail_count >= DIVERGENT_TOOL_FAIL_STALL_LIMIT
                     or gate_reject_stall_count >= GATE_REJECT_STALL_LIMIT
                 )
                 if stalled:
                     # 收口归因：工具失败优先（DSH 顺序），其次护栏，
                     # 再退回本轮观测到的原因。
-                    if tool_fail_stall_count >= TOOL_FAIL_STALL_LIMIT:
+                    if (
+                        tool_fail_stall_count >= TOOL_FAIL_STALL_LIMIT
+                        or divergent_tool_fail_count >= DIVERGENT_TOOL_FAIL_STALL_LIMIT
+                    ):
                         stall_reason = (
                             last_stall_reason
                             if last_stall_reason == STALL_REASON_RUNNER_FAILED
@@ -1854,6 +1880,7 @@ class ToolLoopMixin:
                         readonly_stall_count=readonly_stall_count,
                         blocked_stall_count=blocked_stall_count,
                         tool_fail_stall_count=tool_fail_stall_count,
+                        divergent_tool_fail_count=divergent_tool_fail_count,
                         stall_reason=stall_reason,
                     )
                     try:
@@ -1866,6 +1893,7 @@ class ToolLoopMixin:
                                 readonly_stall_count,
                                 blocked_stall_count,
                                 tool_fail_stall_count,
+                                divergent_tool_fail_count,
                             ),
                         )
                     except Exception:
@@ -1877,17 +1905,20 @@ class ToolLoopMixin:
                     if stall_reason in (
                         STALL_REASON_TOOL_FAILED, STALL_REASON_RUNNER_FAILED
                     ):
+                        fail_rounds_display = max(
+                            tool_fail_stall_count, divergent_tool_fail_count
+                        )
                         # 计数如实：触发闸口可能是普通 stall_count（[无进展,
                         # 工具失败] 混合序列），此时补报总轮数，避免只写工具
                         # 失败连续数让模型误判收口时机。
                         scope = (
                             f"（最近 {stall_count} 轮均无进展）"
-                            if stall_count > tool_fail_stall_count
+                            if stall_count > fail_rounds_display
                             else ""
                         )
                         if not _turn_budget_armed:  # auto：commit_turn 已下架
                             break_text = (
-                                f"[STALL BREAK] 连续 {tool_fail_stall_count} 轮工具"
+                                f"[STALL BREAK] 连续 {fail_rounds_display} 轮工具"
                                 f"调用失败（非模型空转）{scope}—— 工具自身返回了执行"
                                 "失败，不是你没动作。先读失败回执的具体报错：检查工具"
                                 "名与参数用法是否正确、前置条件是否满足；换一种方式或"
@@ -1897,7 +1928,7 @@ class ToolLoopMixin:
                             )
                         else:
                             break_text = (
-                                f"[STALL BREAK] 连续 {tool_fail_stall_count} 轮工具"
+                                f"[STALL BREAK] 连续 {fail_rounds_display} 轮工具"
                                 f"调用失败（非模型空转）{scope}—— 工具自身返回了执行"
                                 "失败，不是你没动作。先读失败回执的具体报错：检查工具"
                                 "名与参数用法是否正确、前置条件是否满足；换一种方式或"
@@ -1964,8 +1995,11 @@ class ToolLoopMixin:
                         if stall_reason in (
                             STALL_REASON_TOOL_FAILED, STALL_REASON_RUNNER_FAILED
                         ):
+                            _fail_n = max(
+                                tool_fail_stall_count, divergent_tool_fail_count
+                            )
                             final_text = (
-                                f"[STALL BREAK] 连续 {tool_fail_stall_count} 轮"
+                                f"[STALL BREAK] 连续 {_fail_n} 轮"
                                 "工具调用失败（非模型空转）—— 回合结束。"
                             )
                         else:

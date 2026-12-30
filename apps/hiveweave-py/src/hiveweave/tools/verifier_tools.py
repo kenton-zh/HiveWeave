@@ -25,6 +25,7 @@ from typing import Any
 import structlog
 from pydantic import BaseModel, ConfigDict, Field
 
+from hiveweave.agents.helpers.usage_flush import IncrementalUsageFlusher
 from hiveweave.llm.streamer import Streamer
 from hiveweave.services import verifier as verifier_svc
 from hiveweave.tools.base import tool
@@ -794,6 +795,78 @@ def _append_stream_history(
         messages.append({"role": "assistant", "content": content})
 
 
+class _VerifierUsageAgentStub:
+    """供 IncrementalUsageFlusher 复用的轻量主体（保持 llm_usage.agent_id=caller_id）。"""
+
+    def __init__(self, *, agent_id: str, project_id: str) -> None:
+        self.id = agent_id
+        self.project_id = project_id
+        self._current_run_id: str | None = None
+        self._current_task_id: str | None = None
+        self._pending_usage: list[dict[str, Any]] = []
+        self._run_saw_stream_chunk = False
+        self._usage_flushed_run_id: str | None = None
+
+
+class _VerifierUsageFlusher(IncrementalUsageFlusher):
+    """P1-2 (mattermost-clone_03): MAIN Verifier 逐轮增量落账器。
+
+    复用 IncrementalUsageFlusher 的游标、串行锁、asyncio.shield 与零双计契约，
+    但以 ``request_type="verifier"`` 落库，避免 Verifier 中途重启/取消蒸发所有已跑轮次。
+    """
+
+    def __init__(
+        self,
+        *,
+        caller_id: str,
+        project_id: str,
+        model_config: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(
+            _VerifierUsageAgentStub(agent_id=caller_id, project_id=project_id),
+            model_config,
+        )
+        self._flushed_count: int = 0
+        self._total_round_offset: int = 0
+
+    async def flush_pending(self) -> int:
+        async with self._lock:
+            agent = self._agent
+            pending: list[dict[str, Any]] = getattr(agent, "_pending_usage", None) or []
+            start: int = int(self._flushed_count)
+            if start >= len(pending):
+                return 0
+            batch = list(pending[start:])
+            round_offset = self._total_round_offset
+            # 先推进游标再落库，防重入/中断双计（与 IncrementalUsageFlusher 同契约）
+            self._flushed_count = start + len(batch)
+            self._total_round_offset = round_offset + len(batch)
+            try:
+                from hiveweave.services.token_meter import token_meter
+
+                mc = self._model_config
+                await asyncio.shield(
+                    token_meter.record_rounds(
+                        agent_id=agent.id,
+                        project_id=agent.project_id,
+                        run_id=None,
+                        task_id=None,
+                        rounds=batch,
+                        model_id=mc.get("model_id"),
+                        provider=mc.get("provider_type"),
+                        request_type="verifier",
+                        round_offset=round_offset,
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001 — 落库失败绝不杀主流程
+                log.warning(
+                    "verifier_token_meter_failed",
+                    agent_id=agent.id,
+                    error=str(exc),
+                )
+            return len(batch)
+
+
 async def _run_verifier_loop(
     *,
     project_id: str,
@@ -807,7 +880,6 @@ async def _run_verifier_loop(
     from hiveweave.services.agent_router import agent_router
     from hiveweave.services.inbox import InboxService
     from hiveweave.services.offturn import OFFTURN_STATE
-    from hiveweave.services.token_meter import token_meter
 
     session = await verifier_svc.get_session(project_id, session_id)
     if not session:
@@ -819,6 +891,7 @@ async def _run_verifier_loop(
 
     vid = verifier_svc.make_verifier_agent_id(session_id)
     agent_router.register_transient(vid, project_id)
+    usage_flusher: _VerifierUsageFlusher | None = None
 
     try:
         model_config = await _resolve_verifier_model_config()
@@ -832,6 +905,12 @@ async def _run_verifier_loop(
                 summary=err,
             )
             return False, err, OFFTURN_STATE.VERIFIER_FAIL
+
+        usage_flusher = _VerifierUsageFlusher(
+            caller_id=caller_id,
+            project_id=project_id,
+            model_config=model_config,
+        )
 
         raw_spec = await verifier_svc.load_raw_spec_anchors(main_ws, project_id)
         main_head = await verifier_svc.get_main_head_sha(main_ws)
@@ -865,7 +944,6 @@ async def _run_verifier_loop(
 
         while True:
             decision_box: dict[str, Any] = {}
-            usage_rounds: list[dict[str, Any]] = []
             exit_gate_nudges = 0
             on_tool_call = _make_verifier_tool_callback(
                 project_id=project_id,
@@ -911,30 +989,16 @@ async def _run_verifier_loop(
                         tools=tools,
                         on_tool_call=on_tool_call,
                         max_tool_rounds=VERIFIER_MAX_TOOL_ROUNDS,
-                        usage_sink=usage_rounds.append,
+                        usage_sink=usage_flusher.on_usage,
                         exit_gate_check=_verifier_exit_gate,
                     )
                 except Exception as exc:
                     stream_res = {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
+                # 每批 stream 返回即排空本批在途/尾部增量落库（防重启丢账、零双计）
+                await usage_flusher.flush_and_drain(clear=True)
                 if stream_res.get("status") == "ok" or attempt >= VERIFIER_STREAM_RETRIES:
                     break
                 await asyncio.sleep(2.0 * (attempt + 1))
-
-            # 实时落账（防长跑批/重启丢账）
-            if usage_rounds:
-                try:
-                    await token_meter.record_rounds(
-                        agent_id=caller_id,
-                        project_id=project_id,
-                        run_id=None,
-                        task_id=None,
-                        rounds=usage_rounds,
-                        model_id=model_config.get("model_id"),
-                        provider=model_config.get("provider_type"),
-                        request_type="verifier",
-                    )
-                except Exception as me:
-                    log.warning("verifier_token_meter_failed", error=str(me))
 
             action = decision_box.get("action")
 
@@ -1194,6 +1258,16 @@ async def _run_verifier_loop(
             return False, report, OFFTURN_STATE.VERIFIER_FAIL
 
     except asyncio.CancelledError:
+        if usage_flusher is not None:
+            try:
+                await asyncio.shield(usage_flusher.flush_and_drain(clear=True))
+            except Exception as flush_exc:
+                log.warning(
+                    "verifier_cancel_usage_flush_failed",
+                    project_id=project_id,
+                    session_id=session_id,
+                    error=str(flush_exc),
+                )
         try:
             await verifier_svc.finalize_session(
                 project_id,
@@ -1212,6 +1286,16 @@ async def _run_verifier_loop(
             )
         raise
     finally:
+        if usage_flusher is not None:
+            try:
+                await asyncio.shield(usage_flusher.flush_and_drain(clear=True))
+            except Exception as flush_exc:
+                log.warning(
+                    "verifier_finally_usage_flush_failed",
+                    project_id=project_id,
+                    session_id=session_id,
+                    error=str(flush_exc),
+                )
         verifier_svc.clear_wake_waiter(session_id)
         agent_router.unregister_transient(vid)
 

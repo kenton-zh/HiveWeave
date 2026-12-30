@@ -92,19 +92,21 @@ def _blocked_bash_round(round_num: int) -> dict:
     ])
 
 
-def _mixed_round(round_num: int) -> dict:
+def _mixed_round(round_num: int, *, same_args: bool = False) -> dict:
+    arg_idx = 1 if same_args else round_num
     return _tool_round([
         {"id": f"b{round_num}", "name": "bash",
-         "arguments": f'{{"command": "echo {round_num}"}}'},
+         "arguments": f'{{"command": "echo {arg_idx}"}}'},
         {"id": f"e{round_num}", "name": "write_file",
-         "arguments": f'{{"path": "f{round_num}.txt"}}'},
+         "arguments": f'{{"path": "f{arg_idx}.txt"}}'},
     ])
 
 
-def _error_round(round_num: int) -> dict:
+def _error_round(round_num: int, *, same_args: bool = False) -> dict:
+    arg_idx = 1 if same_args else round_num
     return _tool_round([
         {"id": f"e{round_num}", "name": "write_file",
-         "arguments": f'{{"path": "f{round_num}.txt"}}'},
+         "arguments": f'{{"path": "f{arg_idx}.txt"}}'},
     ])
 
 
@@ -170,7 +172,8 @@ async def test_mixed_blocked_and_real_error_still_stalls():
     async def fake_stream(*, messages, **kwargs):
         nonlocal stream_calls
         stream_calls += 1
-        return _mixed_round(stream_calls)
+        # 同签名混合失败（同一调用连撞两轮）→ 仍 2 轮收口（P0-3 后换参试错走发散上限）
+        return _mixed_round(stream_calls, same_args=True)
 
     streamer._stream_with_empty_retry = fake_stream  # type: ignore[method-assign]
 
@@ -351,7 +354,8 @@ async def test_alternating_blocked_and_error_still_breaks():
         nonlocal stream_calls
         stream_calls += 1
         if stream_calls % 2 == 1:
-            return _error_round(stream_calls)
+            # 同签名错误与 blocked 交替：e(same) → b → e(same) 仍 3 轮收口
+            return _error_round(stream_calls, same_args=True)
         return _blocked_bash_round(stream_calls)
 
     streamer._stream_with_empty_retry = fake_stream  # type: ignore[method-assign]
@@ -529,7 +533,8 @@ async def test_tool_failure_stall_text_blames_tools_not_model():
     async def fake_stream(*, messages, **kwargs):
         nonlocal stream_calls
         stream_calls += 1
-        return _error_round(stream_calls)
+        # 同签名工具失败连撞 2 轮 → 触发 2 轮快速收口并检验工具层归因文案
+        return _error_round(stream_calls, same_args=True)
 
     streamer._stream_with_empty_retry = fake_stream  # type: ignore[method-assign]
 
@@ -595,7 +600,8 @@ async def test_mixed_noprogress_then_tool_failure_reports_both_counts():
     async def fake_stream(*, messages, **kwargs):
         nonlocal stream_calls
         stream_calls += 1
-        return _error_round(stream_calls)
+        # 同签名工具失败连撞 2 轮 → 触发 2 轮快速收口并检验工具层归因文案
+        return _error_round(stream_calls, same_args=True)
 
     streamer._stream_with_empty_retry = fake_stream  # type: ignore[method-assign]
 

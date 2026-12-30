@@ -63,8 +63,9 @@ class WaitOnItem(BaseModel):
             "落账自动转完整 id）；user = 你真实发出且仍未收口的 question"
             " 的 question_id（等该题的用户答复：question 轮内超时后仍想"
             "合法等答复就用它；答复到达或 TTL 到点会唤醒你；不是通用"
-            "暂停）；fact = 你命名的待验证事实名（如 merge_landed，"
-            "发布时以 [FACT_OBSERVED] 唤醒）。"
+            "暂停）；fact = 结构化事实名 '<fact_kind>[:<subject>]'（如 "
+            "merge_landed、verifier.completed:<session_id> 或 "
+            "verifier:<session_id>；裸 UUID 会被拒；发布时以 [FACT_OBSERVED] 唤醒）。"
         ),
     )
     ref: str = Field(description="被等待对象的 id/名字/短号（非空）")
@@ -308,11 +309,14 @@ async def _validate_ref(
         # pending / cancelled：用户答复不可预验 —— 存在性弱校验到此为止。
         return None, ref
 
-    # fact：等待的是**未来**才发布的事实名 —— 无法预验存在性，从严校验
-    # 退为「非空可读名字」。发布时 [FACT_OBSERVED] 唤醒链原样。
-    if len(ref) > 120:
-        return f"fact name '{ref[:24]}…' too long (<=120 chars)", ""
-    return None, ref
+    # fact：等待的是**未来**才发布的事实名 —— 入口校验结构格式（P1-3：拒绝裸 UUID
+    # / 裸 '*' 等永不命中的 ref，并规范化 verifier:<session_id> 简写）。
+    from hiveweave.services.wait_contract import validate_fact_wait_ref
+
+    fact_err, norm_ref = validate_fact_wait_ref(ref)
+    if fact_err is not None:
+        return fact_err, ""
+    return None, norm_ref
 
 
 @tool(
@@ -424,7 +428,9 @@ async def wait_on_tool(
                 "（ref=任务 id/8 位短号，任务须存在且未终态）；"
                 "等他人先 ask/question 发问拿到 question_id，"
                 "再以 kind=user 等用户答复；"
-                "等自己命名的未来事件用 kind=fact（如 merge_landed）。"
+                "等未来事实用 kind=fact，ref 须为 '<fact_kind>[:<subject>]'"
+                "（如 merge_landed、verifier.completed:<session_id> 或 "
+                "verifier:<session_id>；禁止传裸 UUID）。"
                 "若无物可等，直接停止输出即可 —— "
                 "平台会按 done_slice 收口。"
             ),
