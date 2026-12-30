@@ -1,5 +1,7 @@
 import { useState, useEffect } from "react";
+import { Clock } from "lucide-react";
 import { getProjectGameTime } from "../api";
+import { useAppStore } from "../store";
 
 interface Props {
   projectId: string | null;
@@ -9,6 +11,7 @@ type GameTimeResponse = {
   formatted: string;
   realStartedAt?: number;             // unix seconds — BUG-005 fix
   realSecondsPerGameDay?: number;     // 1 real hour = 1 game day (3600s) — BUG-005 fix
+  gameSeconds?: number;
 };
 
 const GAME_SECONDS_PER_DAY = 86400;
@@ -24,6 +27,9 @@ function formatGameSeconds(gs: number): string {
 
 export default function ProjectTimeBadge({ projectId }: Props) {
   const [formatted, setFormatted] = useState<string | null>(null);
+  const isStarted = useAppStore((s) =>
+    projectId ? (s.projects.find((p) => p.id === projectId)?.isStarted ?? false) : false,
+  );
 
   useEffect(() => {
     if (!projectId) {
@@ -57,7 +63,7 @@ export default function ProjectTimeBadge({ projectId }: Props) {
           // baseGameSeconds = server's current gameSeconds at the moment it took the snapshot.
           // Apply local offset so initial display matches the server snapshot exactly.
           const serverNow = Math.floor(Date.now() / 1000);
-          baseGameSeconds = (data as any).gameSeconds ?? 0;
+          baseGameSeconds = data.gameSeconds ?? 0;
           // Re-anchor: shift realStartedAt so the formula yields baseGameSeconds at serverNow.
           realStartedAt = serverNow;
         }
@@ -86,21 +92,40 @@ export default function ProjectTimeBadge({ projectId }: Props) {
 
   if (!projectId) {
     return (
-      <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-gm bg-g-bg border border-g-border text-xs text-g-fg-3 whitespace-nowrap shrink-0">
-        <svg className="w-3.5 h-3.5 text-g-fg-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-        </svg>
-        无项目
+      <div
+        data-testid="project-time-badge"
+        className="inline-flex items-center gap-2 h-8 px-3 rounded-gm bg-g-bg-soft border border-g-border text-xs text-g-fg-3 whitespace-nowrap shrink-0"
+        title="请先新建或选择一个项目以启动模拟工作日时钟"
+      >
+        <Clock className="w-3.5 h-3.5 text-g-fg-4 shrink-0" aria-hidden="true" />
+        <span>未选项目</span>
       </div>
     );
   }
 
   return (
-    <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-gm bg-g-bg border border-g-border shadow-gm-sm text-xs text-g-fg-3 whitespace-nowrap shrink-0 hover:border-g-border-strong transition-colors">
-      <svg className="w-3.5 h-3.5 text-g-blue" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-      </svg>
-      <span>项目时间 <span className="font-mono text-g-fg">{formatted ?? "—"}</span></span>
+    <div
+      data-testid="project-time-badge"
+      className={`inline-flex items-center gap-2 h-8 px-3 rounded-gm border text-xs whitespace-nowrap shrink-0 transition-colors duration-gm-btn ${
+        isStarted
+          ? "bg-g-blue-bg/50 border-g-blue/20 text-g-fg-2"
+          : "bg-g-bg-soft border-g-border text-g-fg-3"
+      }`}
+      title={
+        isStarted
+          ? "组织工作日时钟（运行中：1 现实小时 = 1 模拟工作日）"
+          : "组织工作日时钟（已下班，时钟暂停）"
+      }
+      aria-label={`工作日时间 ${formatted ?? "同步中"}${isStarted ? "，运行中" : "，已暂停"}`}
+    >
+      <Clock
+        className={`w-3.5 h-3.5 shrink-0 ${isStarted ? "text-g-blue" : "text-g-fg-4"}`}
+        aria-hidden="true"
+      />
+      <span className="hidden md:inline text-g-fg-3">工作日</span>
+      <span className="font-mono tabular-nums font-medium text-g-fg">
+        {formatted ?? "—"}
+      </span>
     </div>
   );
 }

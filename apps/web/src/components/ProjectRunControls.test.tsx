@@ -45,7 +45,9 @@ describe("ProjectRunControls —— 项目运行开关", () => {
 
   it("从 store 渲染运行状态：上班中", () => {
     render(<ProjectRunControls />);
-    expect(screen.getByTestId("project-run-toggle")).toHaveTextContent("上班中");
+    const toggle = screen.getByTestId("project-run-toggle");
+    expect(toggle).toHaveTextContent("上班中");
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
     expect(screen.queryByTestId("project-run-error")).not.toBeInTheDocument();
   });
 
@@ -83,8 +85,10 @@ describe("ProjectRunControls —— 项目运行开关", () => {
     render(<ProjectRunControls />);
     fireEvent.click(screen.getByTestId("project-run-toggle"));
 
-    // 失败提示可见，开关保持可用（即重试入口）
-    expect(await screen.findByTestId("project-run-error")).toHaveTextContent("可重试");
+    // 失败提示可见且带 role="alert"，开关保持可用（即重试入口）
+    const errBadge = await screen.findByTestId("project-run-error");
+    expect(errBadge).toHaveTextContent("可重试");
+    expect(errBadge).toHaveAttribute("role", "alert");
     expect(screen.getByTestId("project-run-toggle")).not.toBeDisabled();
 
     // 重试成功：提示清除，状态刷新

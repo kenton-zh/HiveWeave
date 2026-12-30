@@ -1,34 +1,42 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "../lib/utils";
 
 /**
- * 共享模态原语（2026-10-05 无障碍加固）。
+ * 共享模态原语（无障碍加固：dialog 语义、焦点陷阱、初始聚焦、卸载还原）。
  *
- * 一次补齐所有弹窗长期缺失的 dialog 语义与键盘行为（Audit P1）：
- * - role="dialog" + aria-modal + aria-labelledby/aria-label；
- * - 焦点陷阱（Tab/Shift+Tab 在面板内循环）+ 挂载聚焦 + 卸载还原；
- * - Escape 关闭、点遮罩关闭。
- *
- * 走 body portal：祖先若有 transform/filter，fixed 遮罩会被困在祖先盒内
- * （同 ImageLightbox.tsx 的成因），portal 规避。
- *
- * 调用方本就按需挂载（`{open && <X/>}`），故本组件默认「挂载即打开」。
- * 类名经 `cn` 合并，调用方可覆盖 z-index / 背景 / 面板宽度。
+ * - role="dialog" + aria-modal="true" + aria-labelledby/aria-label + aria-describedby；
+ * - 焦点陷阱（Tab/Shift+Tab 在面板内循环）+ 挂载聚焦（支持 initialFocusRef）+ 卸载还原（支持 returnFocusRef 兜底）；
+ * - Escape 关闭（尊重 IME 组合态与嵌套模态栈）、仅当按下与抬起都在遮罩上时关闭；
+ * - 走 body portal，避免祖先 transform/filter 困住 fixed 遮罩。
  */
 const FOCUSABLE =
   'a[href],button:not([disabled]),textarea:not([disabled]),input:not([disabled]),select:not([disabled]),[tabindex]:not([tabindex="-1"])';
 
-// 模块级模态栈：多个 Modal 叠加时（如 SettingsPanel 内嵌 ConfirmDialog、
-// ModelConfigPage 内嵌子对话框），只有最上层响应 Escape/Tab。否则每个 Modal
-// 各自在 window 上监听 —— stopPropagation 挡不住**同一 target** 上的兄弟监听，
-// 一次 Esc 会把整叠全关掉。
+// 模块级模态栈：多个 Modal 叠加时，只有最上层响应 Escape/Tab。
 const MODAL_STACK: symbol[] = [];
+
+function isElementFocusableVisible(el: HTMLElement): boolean {
+  if (el.hasAttribute("hidden") || el.getAttribute("aria-hidden") === "true") {
+    return false;
+  }
+  if (el.closest('[hidden],[inert],[aria-hidden="true"]')) {
+    return false;
+  }
+  const style = window.getComputedStyle(el);
+  if (style.display === "none" || style.visibility === "hidden") {
+    return false;
+  }
+  return true;
+}
 
 export default function Modal({
   onClose,
   labelledBy,
+  describedBy,
   ariaLabel,
+  initialFocusRef,
+  returnFocusRef,
   className,
   overlayClassName,
   overlayTestId,
@@ -37,7 +45,13 @@ export default function Modal({
   onClose?: () => void;
   /** 标题元素 id（推荐）；与 ariaLabel 二选一。 */
   labelledBy?: string;
+  /** 正文/说明元素 id，用于 aria-describedby 关联读屏播报。 */
+  describedBy?: string;
   ariaLabel?: string;
+  /** 指定挂载后优先获得焦点的元素（如危险确认框优先聚焦「取消」）。 */
+  initialFocusRef?: RefObject<HTMLElement | null>;
+  /** 原触发元素在关闭时已卸载（例如弹出菜单项）时的焦点还原目标。 */
+  returnFocusRef?: RefObject<HTMLElement | null>;
   /** 面板类名（宽度/内边距等）。 */
   className?: string;
   /** 遮罩类名（z-index / 背景 / 布局对齐）。 */
@@ -47,7 +61,13 @@ export default function Modal({
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
   const restoreRef = useRef<HTMLElement | null>(null);
+  const returnFallbackRef = useRef<RefObject<HTMLElement | null> | undefined>(returnFocusRef);
+  const mouseDownInsidePanelRef = useRef(false);
   const [modalId] = useState(() => Symbol("modal"));
+
+  useEffect(() => {
+    returnFallbackRef.current = returnFocusRef;
+  }, [returnFocusRef]);
 
   // 入栈/出栈（栈顶 = 最上层模态）
   useEffect(() => {
@@ -58,16 +78,29 @@ export default function Modal({
     };
   }, [modalId]);
 
-  // 挂载聚焦 + 卸载还原焦点到打开者
+  // 挂载聚焦 + 卸载还原焦点到打开者（或回落到 returnFocusRef）
   useEffect(() => {
     restoreRef.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const panel = panelRef.current;
-    const first = panel?.querySelector<HTMLElement>(FOCUSABLE);
-    (first ?? panel)?.focus();
+    const preferred = initialFocusRef?.current;
+    if (preferred && isElementFocusableVisible(preferred)) {
+      preferred.focus();
+    } else {
+      const first = panel
+        ? Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE)).find(isElementFocusableVisible)
+        : null;
+      (first ?? panel)?.focus();
+    }
     return () => {
-      if (restoreRef.current?.isConnected) restoreRef.current.focus();
+      if (restoreRef.current?.isConnected && restoreRef.current !== document.body) {
+        restoreRef.current.focus();
+      } else if (returnFallbackRef.current?.current?.isConnected) {
+        returnFallbackRef.current.current.focus();
+      }
     };
+    // initialFocusRef 是稳定的 ref 对象，仅在挂载/卸载时执行一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -75,8 +108,7 @@ export default function Modal({
       if (MODAL_STACK[MODAL_STACK.length - 1] !== modalId) return; // 只处理最上层
       if (e.defaultPrevented) return; // 内层控件已处理（如地址栏 Esc 还原）
       if (e.key === "Escape") {
-        // 组合态下 Esc 是「取消候选词」，不是关闭对话框 —— 否则用户在输入框里
-        // 用拼音按 Esc 取消候选，整个模态会消失（QuestionDialog 等全部中招）。
+        // 组合态下 Esc 是「取消候选词」，不是关闭对话框
         if (e.isComposing || e.keyCode === 229) return;
         e.stopPropagation();
         onClose?.();
@@ -86,7 +118,7 @@ export default function Modal({
       const panel = panelRef.current;
       if (!panel) return;
       const items = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
-        (el) => el.offsetParent !== null || el === document.activeElement,
+        (el) => isElementFocusableVisible(el) || el === document.activeElement,
       );
       if (items.length === 0) {
         e.preventDefault();
@@ -96,16 +128,16 @@ export default function Modal({
       const first = items[0];
       const last = items[items.length - 1];
       const active = document.activeElement;
-      if (e.shiftKey && (active === first || active === panel)) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && active === last) {
+      if (e.shiftKey) {
+        if (active === first || active === panel || !panel.contains(active)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (active === last || !panel.contains(active)) {
         e.preventDefault();
         first.focus();
       }
     };
-    // 冒泡相（非 capture）：让输入框等内层控件的 Escape 有机会先处理并
-    // stopPropagation，从而不误关整个模态。
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose, modalId]);
@@ -115,13 +147,18 @@ export default function Modal({
       data-testid={overlayTestId}
       className={cn(
         // 遮罩先压暗、面板后浮现（hw-modal-* 见 index.css：160ms / 220ms）。
-        // 不用 animate-fade-in / animate-scale-in —— 那是全局令牌，改它会影响
-        // SettingsPanel 等非模态动效。
         "fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-[2px] hw-modal-overlay",
         overlayClassName,
       )}
+      onMouseDown={(e) => {
+        mouseDownInsidePanelRef.current = e.target !== e.currentTarget;
+      }}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose?.();
+        const startedInside = mouseDownInsidePanelRef.current;
+        mouseDownInsidePanelRef.current = false;
+        if (e.target === e.currentTarget && !startedInside) {
+          onClose?.();
+        }
       }}
     >
       <div
@@ -129,10 +166,11 @@ export default function Modal({
         role="dialog"
         aria-modal="true"
         aria-labelledby={labelledBy}
+        aria-describedby={describedBy}
         aria-label={labelledBy ? undefined : ariaLabel}
         tabIndex={-1}
         className={cn(
-          "bg-g-bg border border-g-border rounded-gmLg shadow-gm-lg outline-none hw-modal-panel",
+          "bg-g-bg border border-g-border rounded-gmLg shadow-gm-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-g-blue/40 hw-modal-panel",
           className,
         )}
       >

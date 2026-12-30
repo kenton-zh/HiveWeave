@@ -1,5 +1,5 @@
 import { SkeletonList, OfficeSkeleton } from "./components/Skeleton";
-import { useState, useRef, useEffect, useCallback, Suspense } from "react";
+import { useState, useRef, useEffect, useCallback, useId, Suspense } from "react";
 import { flushSync } from "react-dom";
 import { Panel, PanelGroup, PanelResizeHandle, type ImperativePanelHandle } from "react-resizable-panels";
 import OrgTree from "./components/OrgTree";
@@ -34,19 +34,43 @@ const SettingsPanel = lazyRetry(() => import("./components/SettingsPanel"));
 const GoalsPanel = lazyRetry(() => import("./components/GoalsPanel"));
 const QuestionDialog = lazyRetry(() => import("./components/QuestionDialog"));
 const NewProjectDialog = lazyRetry(() => import("./components/NewProjectDialog"));
-const ConfirmDialog = lazyRetry(() => import("./components/ConfirmDialog"));
 const TimelineView = lazyRetry(() => import("./components/timeline/TimelineView"));
 const TaskTimelinePanel = lazyRetry(() => import("./components/timeline/TaskTimelinePanel"));
 import { useAppStore } from "./store";
 import { getProjects, createProject, deleteProject, leaveAgentChannel, subscribeAgentStatus, getSettings, updateSettings, initApiKeyFromStorage, restartBackend, restartFrontend, updateProject, getSocket } from "./api";
 import ProjectRunControls from "./components/ProjectRunControls";
 import EmptyState from "./components/EmptyState";
-import { SegmentItem } from "./components/SegmentTabs";
+import ConfirmDialog from "./components/ConfirmDialog";
+import { SegmentItem, SegmentTabList } from "./components/SegmentTabs";
+import { HeaderMenu, HeaderMenuItem, HeaderMenuSection } from "./components/HeaderMenu";
 import Modal from "./components/Modal";
 import { isImeComposing } from "./lib/ime";
 import { useMediaQuery } from "./hooks/useMediaQuery";
-import { PanelLeftClose } from "lucide-react";
+import {
+  AlertTriangle,
+  ChevronDown,
+  ClipboardCheck,
+  FolderCog,
+  FolderKanban,
+  FolderPlus,
+  KeyRound,
+  MoreHorizontal,
+  PanelLeftClose,
+  Plug,
+  Plus,
+  RefreshCw,
+  RotateCw,
+  Settings,
+  SlidersHorizontal,
+  Terminal,
+  Trash2,
+  UserRound,
+  Users,
+  X,
+} from "lucide-react";
 import type { DeleteProjectResponse, Project } from "./api";
+
+type NonDebugRightTab = "chat" | "agent" | "logs" | "goals" | "monitor" | "task";
 
 function App() {
   const selectedAgentId = useAppStore((s) => s.selectedAgentId);
@@ -65,18 +89,8 @@ function App() {
   const activeView = useAppStore((s) => s.activeView);
   const setActiveView = useAppStore((s) => s.setActiveView);
 
-  /** 左栏视图切换 —— 走 View Transitions（Modern Web Guidance ·
-   *  same-document-transitions）。
-   *
-   *  原做法：`setActiveView` 直接改 state，`key={activeView}` 让容器整块 remount，
-   *  只靠 CSS 150ms 淡入兜场 —— 旧内容瞬间消失、新内容从零淡入，两个视图之间
-   *  没有任何连续性。改用浏览器原生快照过渡后，旧视图淡出、新视图淡入是**同时**
-   *  发生的（交叉淡入），观感更接近「同一块区域换了内容」而非「闪了一下」。
-   *
-   *  flushSync 是必需的：startViewTransition 的回调要求 DOM 在其返回前完成更新，
-   *  而 React 默认把 setState 批处理到微任务之后，不强制同步刷新的话浏览器会
-   *  在「快照前」就取到新状态，过渡退化成无动画。
-   *  不支持该 API 的浏览器直接 setState（无动画、功能不变）。 */
+  /** 左栏视图切换 —— 走 View Transitions（same-document-transitions）。
+   *  flushSync 保证 startViewTransition 快照前 DOM 已更新；不支持该 API 的浏览器直接 setState。 */
   const switchView = useCallback(
     (view: "tree" | "office" | "timeline" | "token") => {
       const apply = () => setActiveView(view);
@@ -87,9 +101,6 @@ function App() {
       const transition = document.startViewTransition(() => {
         flushSync(apply);
       });
-      // 三个 promise 在过渡被跳过/中断时都会 reject —— 最常见的触发是
-      // 连点页签（第二次把第一次 abort，报 "Transition was skipped"）。
-      // 不 catch 就是一条 unhandled rejection，控制台刷红但对功能无害。
       transition.ready.catch(() => {});
       transition.finished.catch(() => {});
       transition.updateCallbackDone.catch(() => {});
@@ -97,7 +108,7 @@ function App() {
     [setActiveView],
   );
   const rightPanelTab = useAppStore((s) => s.rightPanelTab);
-  // 主界面形态：office = 办公室主界面（ADR-011 §D2）｜ workbench = 三栏工作台（组织图 + Chat）。
+  // 主界面形态：office = 办公室主界面（ADR-011 §D2）｜ workbench = 两栏工作台（组织图 + 对话/详情）。
   // OFFICE_UI_ENABLED=false（办公室暂时关闭）⇒ 强制 workbench，右下角无切换入口。
   const [workspaceMode, setWorkspaceMode] = useState<"office" | "workbench">(
     OFFICE_UI_ENABLED ? "office" : "workbench"
@@ -118,8 +129,10 @@ function App() {
   const [nameDraft, setNameDraft] = useState(userName);
   const nameInputRef = useRef<HTMLInputElement>(null);
 
-  // Project selector state
+  // Header menus & dialog states
   const [showProjectMenu, setShowProjectMenu] = useState(false);
+  const [showSettingsMenu, setShowSettingsMenu] = useState(false);
+  const [showAdvancedMenu, setShowAdvancedMenu] = useState(false);
   const [showFolderPicker, setShowFolderPicker] = useState(false);
   const [folderPickerInitialPath] = useState<string | undefined>(() => {
     if (typeof window === "undefined") return undefined;
@@ -133,19 +146,46 @@ function App() {
   const [newProjectCEO, setNewProjectCEO] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<{ id: string; name: string } | null>(null);
   const [confirmRestart, setConfirmRestart] = useState<"backend" | "frontend" | null>(null);
-  // P1 (§5.5b①)：项目设置 —— 外部只读参考目录
+  const [confirmSwitchProject, setConfirmSwitchProject] = useState<{
+    id: string;
+    name: string;
+    activeAgentCount: number;
+    hasStreaming: boolean;
+  } | null>(null);
+
+  // 项目设置 —— 外部只读参考目录 / 附加可写目录 / 沙箱策略
   const [showProjectSettings, setShowProjectSettings] = useState(false);
   const [readDirsDraft, setReadDirsDraft] = useState("");
   const [savingReadDirs, setSavingReadDirs] = useState(false);
   const [writableDirsDraft, setWritableDirsDraft] = useState("");
   const [sandboxModeDraft, setSandboxModeDraft] = useState("");
+  const [projectSettingsError, setProjectSettingsError] = useState<string | null>(null);
+
   const projectMenuRef = useRef<HTMLDivElement>(null);
+  const projectTriggerRef = useRef<HTMLButtonElement>(null);
   const projectListRef = useRef<HTMLDivElement>(null);
+  const settingsTriggerRef = useRef<HTMLButtonElement>(null);
+  const advancedTriggerRef = useRef<HTMLButtonElement>(null);
+  const lastNonDebugTabRef = useRef<NonDebugRightTab>("chat");
+
+  const projectMenuId = useId();
+  const projectSettingsTitleId = useId();
+  const projectSettingsDescId = useId();
+  const readDirsFieldId = useId();
+  const writableDirsFieldId = useId();
+  const sandboxModeFieldId = useId();
+
   const [deletingProjectId, setDeletingProjectId] = useState<string | null>(null);
   const [queuedDeleteIds, setQueuedDeleteIds] = useState<string[]>([]);
   const deleteQueueRef = useRef<Array<{ id: string; name: string }>>([]);
   const deleteRunningRef = useRef(false);
 
+  // 记录最近一次非调试页签，退出调试视图时平滑回到原位置
+  useEffect(() => {
+    if (rightPanelTab !== "debug") {
+      lastNonDebugTabRef.current = rightPanelTab;
+    }
+  }, [rightPanelTab]);
 
   // Restore API key from localStorage on mount
   useEffect(() => {
@@ -178,32 +218,45 @@ function App() {
       }
     }
     void load();
-  }, []);
+  }, [setProjects, setSelectedAgent, setSelectedProjectId]);
 
   // WebSocket 重连后重新获取项目列表（同步 isStarted 等状态）
   useEffect(() => {
     if (socketReconnectVersion === 0) return; // 跳过初始值
     getProjects().then(setProjects).catch(() => {});
-  }, [socketReconnectVersion]);
+  }, [socketReconnectVersion, setProjects]);
 
-  // Close project menu on outside click
+  // Close project menu on outside click or Escape
   useEffect(() => {
+    if (!showProjectMenu) return;
     function handleClick(e: MouseEvent) {
       if (projectMenuRef.current && !projectMenuRef.current.contains(e.target as Node)) {
         setShowProjectMenu(false);
       }
     }
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setShowProjectMenu(false);
+        projectTriggerRef.current?.focus();
+      }
+    }
     document.addEventListener("mousedown", handleClick);
-    return () => document.removeEventListener("mousedown", handleClick);
-  }, []);
-
-  // Open the project menu with the selected project scrolled into view
-  // (list area is height-capped and scrolls internally once projects grow).
-  useEffect(() => {
-    if (!showProjectMenu) return;
-    projectListRef.current?.querySelector('[data-selected="true"]')?.scrollIntoView({ block: "nearest" });
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleClick);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
   }, [showProjectMenu]);
 
+  // Open the project menu with the selected project scrolled into view
+  useEffect(() => {
+    if (!showProjectMenu) return;
+    const selected = projectListRef.current?.querySelector('[data-selected="true"]');
+    if (selected && typeof selected.scrollIntoView === "function") {
+      selected.scrollIntoView({ block: "nearest" });
+    }
+  }, [showProjectMenu]);
 
   useEffect(() => {
     if (!deletingProjectId && queuedDeleteIds.length === 0) return;
@@ -219,9 +272,6 @@ function App() {
   }, [deletingProjectId, queuedDeleteIds.length]);
 
   // WebSocket 重连信号 — socket 层无条件触发，不依赖 lobby 快照内容变化。
-  // 此前 bump 只在 processing 集合快照 key 变化时发出：断连前后集合恰好
-  // 相同（如重连横跨一个完整轮次）时聊天层永远不知道发生过重连，错过
-  // 的 done/整轮不会补偿，面板停在断连时刻的快照上。
   useEffect(() => {
     const g = globalThis as any;
     if (g.__hw_socketReconnectHooked) return;
@@ -249,9 +299,6 @@ function App() {
         if (key === lastSnapshotKey) return;
         lastSnapshotKey = key;
         setProcessingAgents(agentIds);
-        // 重连信号不再由快照发出：断连前后集合恰好相同时（重连横跨一个
-        // 完整轮次）这里永远不触发。唯一信号源是上方 socket.onOpen 的
-        // bump —— socketReconnectVersion 因此只统计真实重连。
       },
       (agentId, processing, disposition) => {
         updateProcessingAgent(agentId, processing);
@@ -268,7 +315,7 @@ function App() {
       (signal) => useAppStore.getState().notifyTaskEvent(signal.project_id, signal.task_id),
     );
     return () => controller.abort();
-  }, []);
+  }, [refreshOrgTree, setProcessingAgents, updateProcessingAgent]);
 
   useEffect(() => {
     getSettings().then((settings) => {
@@ -276,26 +323,32 @@ function App() {
         setUserName(settings.operatorName);
       }
     }).catch(() => {});
-  }, []);
-
-  // FE-05（UX-06）：「上班/下班」开关已抽成 ProjectRunControls 共享组件
-  // （单一业务实现），挂载在共用顶栏 + 旧工作台左栏，见下方两处 <ProjectRunControls />。
+  }, [setUserName]);
 
   const currentProject = projects.find((p) => p.id === selectedProjectId);
 
-  // P1/P2 (§5.5b)：打开项目设置 —— 编辑外部只读参考 / 附加可写目录
+  const closeAllHeaderOverlays = useCallback(() => {
+    setShowProjectMenu(false);
+    setShowSettingsMenu(false);
+    setShowAdvancedMenu(false);
+    setPendingOpen(false);
+  }, []);
+
+  // 打开项目设置 —— 编辑外部只读参考 / 附加可写目录 / 沙箱模式
   const openProjectSettings = () => {
     if (!currentProject) return;
     setReadDirsDraft((currentProject.additionalReadDirs ?? []).join(", "));
     setWritableDirsDraft((currentProject.additionalWritableDirs ?? []).join(", "));
     setSandboxModeDraft((currentProject.sandboxMode ?? "").trim());
+    setProjectSettingsError(null);
     setShowProjectSettings(true);
-    setShowProjectMenu(false);
+    closeAllHeaderOverlays();
   };
 
   const saveProjectDirs = async () => {
     if (!selectedProjectId) return;
     setSavingReadDirs(true);
+    setProjectSettingsError(null);
     try {
       const readDirs = readDirsDraft
         .split(/[,，\n]/)
@@ -313,30 +366,62 @@ function App() {
       const list = await getProjects();
       setProjects(list);
       setShowProjectSettings(false);
-      showToast("项目目录设置已保存", "success");
+      showToast("项目目录与权限设置已保存", "success");
     } catch (err) {
       console.error("Save project dirs failed:", err);
-      showToast("保存失败", "error");
+      const msg = err instanceof Error ? err.message : "请检查路径格式或稍后重试";
+      setProjectSettingsError(`保存失败：${msg}`);
+      showToast("项目设置保存失败", "error");
     } finally {
       setSavingReadDirs(false);
     }
   };
 
+  const performSwitchProject = useCallback(
+    (id: string, targetName?: string) => {
+      const st = useAppStore.getState();
+      if (st.selectedAgentId) {
+        try { leaveAgentChannel(st.selectedAgentId); } catch { /* noop */ }
+      }
+      useAppStore.setState({
+        selectedProjectId: id,
+        selectedAgentId: null,
+        selectedTaskId: null,
+        chatSessions: {},
+        processingAgents: [],
+        orgTreeVersion: st.orgTreeVersion + 1,
+      });
+      setRightPanelTab("chat");
+      setShowProjectMenu(false);
+      if (targetName) {
+        showToast(`已切换到项目「${targetName}」`, "info");
+      }
+    },
+    [setRightPanelTab, showToast],
+  );
+
   const handleSwitchProject = (id: string) => {
-    const st = useAppStore.getState();
-    if (st.selectedAgentId) {
-      try { leaveAgentChannel(st.selectedAgentId); } catch { /* noop */ }
+    if (id === selectedProjectId) {
+      setShowProjectMenu(false);
+      return;
     }
-    useAppStore.setState({
-      selectedProjectId: id,
-      selectedAgentId: null,
-      selectedTaskId: null,
-      chatSessions: {},
-      processingAgents: [],
-      orgTreeVersion: st.orgTreeVersion + 1,
-    });
-    setRightPanelTab("chat");
-    setShowProjectMenu(false);
+    const st = useAppStore.getState();
+    const target = st.projects.find((p) => p.id === id);
+    const activeAgentCount = st.processingAgents.length;
+    const hasStreaming = Object.values(st.chatSessions).some((msgs) =>
+      msgs.some((m) => m.isStreaming),
+    );
+    if (activeAgentCount > 0 || hasStreaming) {
+      setShowProjectMenu(false);
+      setConfirmSwitchProject({
+        id,
+        name: target?.name ?? "目标项目",
+        activeAgentCount,
+        hasStreaming,
+      });
+      return;
+    }
+    performSwitchProject(id, target?.name);
   };
 
   const handleCreateProjectFromFolder = async (folderPath: string) => {
@@ -354,7 +439,7 @@ function App() {
       return;
     }
 
-    const name = folderPath.split(/[\\/]/).filter(Boolean).pop() || "New Project";
+    const name = folderPath.split(/[\\/]/).filter(Boolean).pop() || "新建项目";
     try {
       const { project, mainAgentId, adopted } = await createProject(name, folderPath, undefined, undefined, "zh");
       const updated = await getProjects();
@@ -401,12 +486,11 @@ function App() {
     setNewProjectCEO(null);
   };
 
-
   const showDeleteCleanupToasts = (result: DeleteProjectResponse | undefined) => {
     if (!result) return;
     const wc = result.workspaceCleanup;
     if (wc?.status === "skipped" && wc.reason === "shared") {
-      const peers = wc.sharedWith?.length ? wc.sharedWith.join(", ") : "其他项目";
+      const peers = wc.sharedWith?.length ? wc.sharedWith.join("、") : "其他项目";
       showToast(`工作区 .hiveweave 已保留（与 ${peers} 共享路径）`, "info");
     }
     if (wc?.status === "scheduled") {
@@ -423,7 +507,6 @@ function App() {
       showToast(result.warning, "warning");
     }
   };
-
 
   const runDeleteQueue = async () => {
     if (deleteRunningRef.current) return;
@@ -442,7 +525,7 @@ function App() {
           if (msg.includes("404") || msg.toLowerCase().includes("abort")) {
             showToast(`项目「${item.name}」已删除`, "success");
           } else {
-            showToast(`删除项目「${item.name}」失败: ${msg}`, "error");
+            showToast(`删除项目「${item.name}」失败：${msg}`, "error");
           }
         }
         try {
@@ -507,25 +590,21 @@ function App() {
     try {
       if (target === "backend") {
         await restartBackend();
-        showToast("后端正在重启…", "info");
+        showToast("后端服务正在重启，请稍候重连…", "info");
       } else {
         await restartFrontend();
-        showToast("前端正在重启…", "info");
+        showToast("前端开发服务器正在重启…", "info");
       }
     } catch {
-      showToast(target === "backend" ? "后端重启失败" : "前端重启失败", "error");
+      showToast(target === "backend" ? "后端重启失败，请检查本地进程" : "前端重启失败，请检查本地进程", "error");
     }
   };
 
   const leftPanel = resolveLeftPanel(activeView, selectedProjectId);
+  const leftActiveTabId =
+    leftPanel === "token-empty" ? "hw-left-tab-token" : `hw-left-tab-${leftPanel}`;
 
-  // ── 左栏折叠（2026-10-01「组织图太占地方」修复）────────────────
-  // 收起后左 Panel 缩到 collapsedSize≈3.5%（窄条 OrgRail：头像+状态点），
-  // 页头与视图用 display:none 保持挂载 —— OrgTree 的 approvals/闹钟轮询、
-  // 缩放与折叠状态都不中断，展开即恢复原样。
-  // 布局经 autoSaveId 持久化（恢复是 layout-effect 内同步读，且库在首帧
-  // 必回调 onResize）；挂载 effect 再兜一次 isCollapsed()，之后变化全走
-  // onResize —— 三条路径互为保险。
+  // ── 左栏折叠（组织图收成 OrgRail 窄条）────────────────
   const leftPanelRef = useRef<ImperativePanelHandle>(null);
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   useEffect(() => {
@@ -533,13 +612,36 @@ function App() {
     if (p) setLeftCollapsed(p.isCollapsed());
   }, []);
 
-  // 合并栏的 "chat" 页签只在选中成员时存在：无成员时残留的 chat tab 归一为
-  // "目标"（避免未高亮的空页签）。
+  // 合并栏的 "chat" 页签只在选中成员时存在：无成员时残留的 chat tab 归一为 "goals"。
   const effectiveRightTab =
     rightPanelTab === "chat" && !selectedAgentId ? "goals" : rightPanelTab;
 
+  const exitDebugTab = () => {
+    const fallback = lastNonDebugTabRef.current;
+    if (
+      !selectedAgentId &&
+      (fallback === "chat" || fallback === "agent" || fallback === "logs" || fallback === "monitor")
+    ) {
+      setRightPanelTab("goals");
+      return;
+    }
+    if (fallback === "task" && !selectedTaskId) {
+      setRightPanelTab(selectedAgentId ? "chat" : "goals");
+      return;
+    }
+    setRightPanelTab(fallback);
+  };
+
+  const toggleDebugTab = () => {
+    setShowAdvancedMenu(false);
+    if (effectiveRightTab === "debug") {
+      exitDebugTab();
+    } else {
+      setRightPanelTab("debug");
+    }
+  };
+
   // 合并栏详情面板块（agent/logs/monitor/debug；goals 与 task 在外层链处理）。
-  // key=tab：错误不跨 tab sticky（boundary 随 tab 重挂载清 state）。
   const detailPanels = (
     <ErrorBoundary key={effectiveRightTab} label="右栏面板">
       <Suspense fallback={<SkeletonList rows={5} />}>
@@ -569,206 +671,419 @@ function App() {
 
   return (
     <div className="h-screen flex flex-col bg-g-bg-soft">
-      {/* Top Bar */}
-      <header className="h-14 border-b border-g-border flex items-center gap-2 px-3 sm:px-5 bg-white shrink-0 relative z-30">
+      {/* Top Bar — 品牌标识 + 当前组织与工作日时钟 ｜ 运行开关与待办 ｜ 设置与维护 */}
+      <header className="h-14 border-b border-g-border flex items-center gap-2 sm:gap-3 px-3 sm:px-4 bg-white shrink-0 relative z-30">
+        {/* Zone 1: Brand Emblem & Organization / Workday Cluster */}
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-          <div className="w-8 h-8 rounded-gm bg-gradient-to-br from-g-blue to-g-purple flex items-center justify-center shrink-0 shadow-gm-sm transition-transform duration-200 hover:scale-105">
-            <span className="text-white font-bold text-sm">H</span>
+          <div className="flex items-center gap-2 shrink-0 select-none">
+            <div
+              className="w-8 h-8 rounded-gm bg-gradient-to-br from-g-blue to-g-purple flex items-center justify-center shrink-0 shadow-gm-sm"
+              aria-hidden="true"
+            >
+              <svg className="w-5 h-5 text-white" viewBox="0 0 24 24" fill="none">
+                <path
+                  d="M12 2.75L19.5 7.1V15.8L12 20.15L4.5 15.8V7.1L12 2.75Z"
+                  stroke="currentColor"
+                  strokeWidth="1.7"
+                  strokeLinejoin="round"
+                  opacity="0.92"
+                />
+                <path
+                  d="M12 7.2V11.5M12 11.5L8.2 13.8M12 11.5L15.8 13.8"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                  strokeLinecap="round"
+                />
+                <circle cx="12" cy="7.2" r="1.5" fill="currentColor" />
+                <circle cx="8.2" cy="13.8" r="1.5" fill="currentColor" />
+                <circle cx="15.8" cy="13.8" r="1.5" fill="currentColor" />
+              </svg>
+            </div>
+            <div className="hidden sm:flex flex-col leading-none">
+              <h1 className="text-[14px] font-semibold text-g-fg tracking-tight">
+                HiveWeave
+              </h1>
+              <span className="text-[10px] font-medium text-g-fg-3 tracking-wide mt-0.5">
+                自治组织工作台
+              </span>
+            </div>
           </div>
-          <h1 className="hidden sm:block text-[14px] font-semibold text-g-fg tracking-tight shrink-0 select-none">
-            HiveWeave
-          </h1>
+
+          <span className="hidden sm:block h-5 w-px bg-g-border shrink-0" aria-hidden="true" />
+
+          {/* Project Selector */}
+          <div className="relative min-w-0" ref={projectMenuRef}>
+            <button
+              ref={projectTriggerRef}
+              type="button"
+              data-testid="project-trigger"
+              aria-haspopup="menu"
+              aria-expanded={showProjectMenu}
+              aria-controls={showProjectMenu ? projectMenuId : undefined}
+              aria-label={
+                currentProject
+                  ? `当前项目：${currentProject.name}，点击切换或管理项目`
+                  : "选择或新建项目"
+              }
+              title={currentProject ? `切换项目（当前：${currentProject.name}）` : "选择或新建项目"}
+              onClick={() => {
+                const next = !showProjectMenu;
+                closeAllHeaderOverlays();
+                setShowProjectMenu(next);
+              }}
+              className={`inline-flex items-center gap-2 h-8 px-3 rounded-gm bg-white border transition-colors duration-gm-btn text-xs font-medium text-g-fg shadow-gm-sm hover:shadow-gm active:scale-[0.98] ${
+                showProjectMenu
+                  ? "border-g-blue/50 ring-2 ring-g-blue/15"
+                  : "border-g-border hover:border-g-border-strong"
+              }`}
+            >
+              {currentProject ? (
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    currentProject.isStarted ? "bg-g-green-vivid" : "bg-g-fg-4"
+                  }`}
+                  aria-hidden="true"
+                />
+              ) : (
+                <FolderKanban className="w-4 h-4 text-g-fg-3 shrink-0" aria-hidden="true" />
+              )}
+              <span className="max-w-[112px] md:max-w-[160px] truncate">
+                {currentProject?.name || "选择项目"}
+              </span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 text-g-fg-3 shrink-0 transition-transform duration-gm-btn ${
+                  showProjectMenu ? "rotate-180" : ""
+                }`}
+                aria-hidden="true"
+              />
+            </button>
+
+            {(deletingProjectId || queuedDeleteIds.length > 0) && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="absolute top-full left-0 mt-2 w-60 px-3 py-2 text-xs text-g-fg-2 bg-white border border-g-border rounded-gm shadow-gm-md z-50 animate-slide-down"
+              >
+                正在删除项目，请稍候…
+                {queuedDeleteIds.length > 1 ? `（队列 ${queuedDeleteIds.length} 个）` : ""}
+              </div>
+            )}
+
+            {showProjectMenu && (
+              <div
+                id={projectMenuId}
+                role="menu"
+                aria-label="项目列表"
+                data-testid="project-menu"
+                className="absolute top-full left-0 mt-2 w-64 max-h-[calc(100vh-5rem)] flex flex-col bg-white border border-g-border rounded-gmLg shadow-gm-pop z-50 p-1 animate-scale-in origin-top-left"
+              >
+                <div className="flex items-center justify-between px-3 py-1 text-[11px] font-medium text-g-fg-3 select-none">
+                  <span>工作区项目</span>
+                  <span className="font-mono tabular-nums">{projects.length}</span>
+                </div>
+                <div ref={projectListRef} className="overflow-y-auto min-h-0">
+                  {projects.length === 0 ? (
+                    <div className="px-3 py-4 text-xs text-g-fg-3 text-center">
+                      暂无项目，点击下方新建
+                    </div>
+                  ) : (
+                    projects.map((p) => {
+                      const isSelected = p.id === selectedProjectId;
+                      const isDeleting =
+                        deletingProjectId === p.id || queuedDeleteIds.includes(p.id);
+                      return (
+                        <div
+                          key={p.id}
+                          data-selected={isSelected}
+                          className={`flex items-center justify-between gap-2 px-2 py-1 rounded-gm transition-colors duration-gm-btn ${
+                            isSelected ? "bg-g-blue-bg text-g-blue" : "text-g-fg hover:bg-g-bg-soft"
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => handleSwitchProject(p.id)}
+                            className="flex-1 min-w-0 flex items-center gap-2 py-1 px-1 text-left text-xs font-medium rounded-gm"
+                          >
+                            <span
+                              className={`w-2 h-2 rounded-full shrink-0 ${
+                                p.isStarted ? "bg-g-green-vivid" : "bg-g-fg-4"
+                              }`}
+                              aria-hidden="true"
+                            />
+                            <span className="truncate flex-1">{p.name}</span>
+                            <span
+                              className={`text-[10px] px-2 py-0.5 rounded-gmSm whitespace-nowrap shrink-0 ${
+                                p.isStarted
+                                  ? "bg-g-green-bg text-g-green"
+                                  : "bg-g-bg-muted text-g-fg-3"
+                              }`}
+                            >
+                              {p.isStarted ? "上班中" : "已下班"}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isDeleting}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleDeleteProject(p.id);
+                            }}
+                            aria-label={isDeleting ? `正在删除项目 ${p.name}` : `删除项目 ${p.name}`}
+                            title={isDeleting ? "删除中…" : "删除项目"}
+                            className="text-g-fg-3 hover:text-g-red hover:bg-g-red-bg rounded-gm p-1 transition-colors duration-gm-btn disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+
+                <div className="border-t border-g-border mt-1 pt-1 shrink-0">
+                  {selectedProjectId && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={openProjectSettings}
+                      className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-g-fg-2 hover:text-g-blue hover:bg-g-blue-bg/60 rounded-gm transition-colors duration-gm-btn"
+                    >
+                      <FolderCog className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>项目目录与权限</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowProjectMenu(false);
+                      setShowFolderPicker(true);
+                    }}
+                    className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-g-fg-2 hover:text-g-blue hover:bg-g-blue-bg/60 rounded-gm transition-colors duration-gm-btn"
+                  >
+                    <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>新建项目</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Workday Simulated Clock */}
           <ProjectTimeBadge projectId={selectedProjectId} />
         </div>
 
-        {/* Project Selector */}
-        <div className="ml-2 sm:ml-6 relative min-w-0" ref={projectMenuRef}>
-          <button
-            data-testid="project-trigger"
-            onClick={() => setShowProjectMenu(!showProjectMenu)}
-            className={`flex items-center gap-2 px-3 py-1.5 rounded-gm bg-white border transition-all duration-200 text-[12px] text-g-fg shadow-gm-sm hover:shadow-gm active:scale-[0.98] ${
-              showProjectMenu ? "border-g-blue/50 ring-2 ring-g-blue/15" : "border-g-border hover:border-g-border-strong"
-            }`}
-          >
-            <svg className="w-4 h-4 text-g-fg-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
-            </svg>
-            <span className="max-w-[120px] truncate">{currentProject?.name || "选择项目"}</span>
-            <svg className={`w-3 h-3 text-g-fg-3 transition-transform duration-200 ${showProjectMenu ? "rotate-180" : ""}`} fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-            </svg>
-          </button>
+        {/* Zone 2: Right Actions — Workday Controls | Settings & Maintenance | Operator */}
+        <div className="ml-auto flex items-center gap-2 shrink-0">
+          {/* 项目运行开关（FE-05/UX-06）：上班 / 下班核心工作日主操作 */}
+          <ProjectRunControls />
 
-          {(deletingProjectId || queuedDeleteIds.length > 0) && (
-            <div className="absolute top-full left-0 mt-1.5 w-56 px-3 py-2 text-xs text-g-fg-2 bg-white border border-g-border rounded-gm shadow-gm-md z-50 animate-slide-down">
-              正在删除项目，请稍候...
-              {queuedDeleteIds.length > 1 ? `（队列 ${queuedDeleteIds.length} 个）` : ""}
-            </div>
-          )}
-          {showProjectMenu && (
-            <div
-              data-testid="project-menu"
-              className="absolute top-full left-0 mt-1.5 w-56 max-h-[calc(100vh-5rem)] flex flex-col bg-white border border-g-border rounded-gmLg shadow-gm-pop z-50 py-1.5 px-1 animate-scale-in origin-top-left"
-            >
-              <div ref={projectListRef} className="overflow-y-auto min-h-0">
-                {projects.map((p) => (
-                  <div
-                    key={p.id}
-                    data-selected={p.id === selectedProjectId}
-                    className={`flex items-center justify-between px-3 py-2 text-sm cursor-pointer rounded-gm hover:bg-g-bg-muted transition-colors ${
-                      p.id === selectedProjectId ? "text-g-blue bg-g-blue-bg" : "text-g-fg"
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => handleSwitchProject(p.id)}
-                      className="flex-1 min-w-0 truncate text-left"
-                    >
-                      {p.name}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={deletingProjectId === p.id || queuedDeleteIds.includes(p.id)}
-                      onClick={(e) => { e.stopPropagation(); handleDeleteProject(p.id); }}
-                      className="ml-2 text-g-fg-4 hover:text-g-red hover:bg-g-red-bg rounded-full p-1 transition-all disabled:opacity-30 disabled:cursor-not-allowed"
-                      title={deletingProjectId === p.id ? "删除中..." : "删除项目"}
-                    >
-                      <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                      </svg>
-                    </button>
-                  </div>
-                ))}
-              </div>
-
-              <div className="border-t border-g-border mt-1 pt-1 shrink-0">
-                {selectedProjectId && (
-                  <button
-                    onClick={openProjectSettings}
-                    className="w-full flex items-center gap-2 px-3 py-2 text-sm text-g-fg-3 hover:text-g-blue hover:bg-g-blue-bg/60 rounded-gm transition-colors"
-                  >
-                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                    </svg>
-                    项目设置
-                  </button>
-                )}
-                <button
-                  onClick={() => setShowFolderPicker(true)}
-                  className="w-full flex items-center gap-2 px-3 py-2 text-sm text-g-fg-3 hover:text-g-blue hover:bg-g-blue-bg/60 rounded-gm transition-colors"
-                >
-                  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
-                  </svg>
-                  新建项目
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-
-        <div className="ml-auto flex items-center gap-1.5">
-          {/* 待我处理：工作台形态由顶栏承接（办公室形态走 OfficeWorkspace 自带
-              HUD 入口，两处同时挂 = 双份轮询）。徽标 = 未处理总数 */}
+          {/* 待我处理：工作台形态由顶栏承接（办公室形态走 OfficeWorkspace 自带 HUD 入口） */}
           {workspaceMode === "workbench" && (
-          <div className="relative">
-            <button
-              data-testid="pending-trigger"
-              aria-expanded={pendingOpen}
-              aria-haspopup="dialog"
-              onClick={() => setPendingOpen((v) => !v)}
-              className={`flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium rounded-gm border transition-all duration-200 active:scale-[0.97] ${
-                pendingOpen
-                  ? "text-g-blue border-g-blue/40 bg-g-blue-bg shadow-gm-sm"
-                  : "text-g-fg-2 bg-white border-g-border shadow-gm-sm hover:text-g-blue hover:border-g-blue/40 hover:shadow-gm"
-              }`}
-              title="查看所有等待你处理的事项（提问 / 授权 / 验收 / 提醒）"
-            >
-              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
-              </svg>
-              <span className="hidden xl:inline">待我处理</span>
-              {pendingTotal > 0 && (
-                <span
-                  data-testid="pending-hud-badge"
-                  className="min-w-[1.1rem] px-1 py-px text-center text-[10px] leading-4 font-semibold rounded-full bg-g-red text-white"
-                >
-                  {pendingTotal > 99 ? "99+" : pendingTotal}
-                </span>
-              )}
-            </button>
-            <PendingPanel
-              open={pendingOpen}
-              onClose={() => setPendingOpen(false)}
-              onTotalChange={setPendingTotal}
-              overlayClassName="fixed right-3 top-[3.75rem] z-40 w-[380px] max-w-[calc(100vw-1.5rem)] max-h-[calc(100vh-4.75rem)]"
-            />
-          </div>
+            <div className="relative">
+              <button
+                type="button"
+                data-testid="pending-trigger"
+                aria-expanded={pendingOpen}
+                aria-haspopup="dialog"
+                aria-label={pendingTotal > 0 ? `待我处理（${pendingTotal} 项）` : "待我处理"}
+                onClick={() => {
+                  const next = !pendingOpen;
+                  closeAllHeaderOverlays();
+                  setPendingOpen(next);
+                }}
+                className={`inline-flex items-center gap-2 h-8 px-3 text-xs font-medium rounded-gm border transition-colors duration-gm-btn active:scale-[0.98] whitespace-nowrap ${
+                  pendingOpen
+                    ? "text-g-blue border-g-blue/40 bg-g-blue-bg shadow-gm-sm"
+                    : "text-g-fg-2 bg-white border-g-border shadow-gm-sm hover:text-g-blue hover:border-g-blue/40 hover:shadow-gm"
+                }`}
+                title="查看等待你处理的提问、授权、验收与提醒"
+              >
+                <ClipboardCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span className="hidden lg:inline">待我处理</span>
+                {pendingTotal > 0 && (
+                  <span
+                    data-testid="pending-hud-badge"
+                    className="min-w-[1.1rem] px-1 py-px text-center text-[10px] leading-4 font-semibold font-mono tabular-nums rounded-full bg-g-red text-white"
+                  >
+                    {pendingTotal > 99 ? "99+" : pendingTotal}
+                  </span>
+                )}
+              </button>
+              <PendingPanel
+                open={pendingOpen}
+                onClose={() => setPendingOpen(false)}
+                onTotalChange={setPendingTotal}
+                overlayClassName="fixed right-3 top-[3.75rem] z-40 w-[380px] max-w-[calc(100vw-1.5rem)] max-h-[calc(100vh-4.75rem)]"
+              />
+            </div>
           )}
-          {/* 项目运行开关（FE-05/UX-06）：office / workbench 两种工作区共用的顶栏入口，
-              与旧工作台左栏渲染同一个 ProjectRunControls 实例逻辑 */}
-          <ProjectRunControls className="mr-1" />
-          {/* Restart buttons */}
-          <div className="hidden sm:flex items-center gap-0.5 bg-g-bg-soft border border-g-border rounded-gm p-0.5">
-            <button
-              onClick={() => setConfirmRestart("backend")}
-              aria-label="重启后端"
-              className="text-g-fg-3 hover:text-g-fg hover:bg-g-bg-muted rounded-gm p-1.5 transition-all active:scale-90"
-              title="重启后端（uvicorn）"
-            >
-              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-              </svg>
-            </button>
-            <button
-              onClick={() => setConfirmRestart("frontend")}
-              aria-label="重启前端"
-              className="text-g-fg-3 hover:text-g-fg hover:bg-g-bg-muted rounded-gm p-1.5 transition-all active:scale-90"
-              title="重启前端（Vite）"
-            >
-              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 17V7m0 10a2 2 0 01-2 2H5a2 2 0 01-2-2V7a2 2 0 012-2h2a2 2 0 012 2m0 10a2 2 0 002 2h2a2 2 0 002-2M9 7a2 2 0 012-2h2a2 2 0 012 2m0 10V7m0 10a2 2 0 002 2h2a2 2 0 002-2V7a2 2 0 00-2-2h-2a2 2 0 00-2 2" />
-              </svg>
-            </button>
-          </div>
-          {/* Model Config page (模型清单 + 层级配置) — 带文字的醒目入口 */}
-          <button
-            onClick={() => setShowModelConfig(true)}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium text-g-fg-2 bg-white border border-g-border rounded-gm shadow-gm-sm hover:text-g-blue hover:border-g-blue/40 hover:shadow-gm transition-all duration-200 active:scale-[0.97] whitespace-nowrap"
-            title="模型配置"
+
+          <span className="h-5 w-px bg-g-border shrink-0" aria-hidden="true" />
+
+          {/* Unified Labeled Settings Menu (模型配置 / API Key / 系统与 MCP / 项目设置) */}
+          <HeaderMenu
+            open={showSettingsMenu}
+            onOpenChange={(next) => {
+              if (next) closeAllHeaderOverlays();
+              setShowSettingsMenu(next);
+            }}
+            triggerRef={settingsTriggerRef}
+            menuLabel="配置与设置"
+            menuTestId="settings-menu"
+            trigger={(triggerProps) => (
+              <button
+                {...triggerProps}
+                type="button"
+                data-testid="settings-menu-trigger"
+                aria-label="配置与设置"
+                title="模型配置、API Key 与系统设置"
+                className={`inline-flex items-center gap-2 h-8 px-3 text-xs font-medium rounded-gm border transition-colors duration-gm-btn active:scale-[0.98] whitespace-nowrap ${
+                  showSettingsMenu
+                    ? "text-g-blue border-g-blue/40 bg-g-blue-bg shadow-gm-sm"
+                    : "text-g-fg-2 bg-white border-g-border shadow-gm-sm hover:text-g-blue hover:border-g-blue/40 hover:shadow-gm"
+                }`}
+              >
+                <Settings className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span className="hidden sm:inline">设置</span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 text-g-fg-3 shrink-0 transition-transform duration-gm-btn ${
+                    showSettingsMenu ? "rotate-180" : ""
+                  }`}
+                  aria-hidden="true"
+                />
+              </button>
+            )}
           >
-            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 21v-7m0-4V3m8 18v-9m0-4V3m8 18v-5m0-4V3M1 14h6m2-6h6m2 8h6" />
-            </svg>
-            <span className="hidden lg:inline">模型配置</span>
-          </button>
-          {/* API Key 设置 */}
-          <button
-            onClick={() => setShowApiKeyDialog(true)}
-            aria-label="API Key 设置"
-            className="text-g-fg-3 hover:text-g-blue hover:bg-g-blue-bg/60 rounded-full p-1.5 transition-all active:scale-90"
-            title="API Key 设置"
+            <HeaderMenuSection title="模型与接入">
+              <HeaderMenuItem
+                icon={<SlidersHorizontal />}
+                label="模型配置"
+                description="管理模型清单与角色层级路由"
+                testId="menu-model-config"
+                onClick={() => {
+                  setShowSettingsMenu(false);
+                  setShowModelConfig(true);
+                }}
+              />
+              <HeaderMenuItem
+                icon={<KeyRound />}
+                label="API Key 管理"
+                description="配置各模型提供商的访问密钥"
+                testId="menu-api-key"
+                onClick={() => {
+                  setShowSettingsMenu(false);
+                  setShowApiKeyDialog(true);
+                }}
+              />
+            </HeaderMenuSection>
+            <div className="border-t border-g-border my-1" role="separator" />
+            <HeaderMenuSection title="运行与项目">
+              <HeaderMenuItem
+                icon={<Plug />}
+                label="系统与 MCP 设置"
+                description="无人值守模式与外部工具服务"
+                testId="menu-mcp-settings"
+                onClick={() => {
+                  setShowSettingsMenu(false);
+                  setShowMcpPanel(true);
+                }}
+              />
+              {selectedProjectId && (
+                <HeaderMenuItem
+                  icon={<FolderCog />}
+                  label="当前项目设置"
+                  description="只读参考目录、可写目录与沙箱策略"
+                  testId="menu-project-settings"
+                  onClick={openProjectSettings}
+                />
+              )}
+            </HeaderMenuSection>
+          </HeaderMenu>
+
+          {/* Secondary / Advanced Maintenance Overflow Menu (调试面板 / 重启服务) */}
+          <HeaderMenu
+            open={showAdvancedMenu}
+            onOpenChange={(next) => {
+              if (next) closeAllHeaderOverlays();
+              setShowAdvancedMenu(next);
+            }}
+            triggerRef={advancedTriggerRef}
+            menuLabel="高级与维护"
+            menuTestId="advanced-menu"
+            trigger={(triggerProps) => (
+              <button
+                {...triggerProps}
+                type="button"
+                data-testid="advanced-menu-trigger"
+                aria-label="高级与维护"
+                title="高级与维护（调试面板 / 重启服务）"
+                className={`relative inline-flex items-center justify-center w-8 h-8 rounded-gm border transition-colors duration-gm-btn active:scale-[0.98] ${
+                  showAdvancedMenu || effectiveRightTab === "debug"
+                    ? "text-g-blue border-g-blue/40 bg-g-blue-bg"
+                    : "text-g-fg-2 bg-white border-g-border hover:text-g-fg hover:border-g-border-strong"
+                }`}
+              >
+                <MoreHorizontal className="w-4 h-4" aria-hidden="true" />
+                {effectiveRightTab === "debug" && (
+                  <span
+                    className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-g-yellow ring-2 ring-white"
+                    aria-hidden="true"
+                  />
+                )}
+              </button>
+            )}
           >
-            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 7a4 4 0 11-8 0 4 4 0 018 0zM12 15v6m-3-3h6" />
-            </svg>
-          </button>
-          {/* 设置面板（无人值守 / MCP 服务器） */}
-          <button
-            onClick={() => setShowMcpPanel(true)}
-            aria-label="设置"
-            className="text-g-fg-3 hover:text-g-blue hover:bg-g-blue-bg/60 rounded-full p-1.5 transition-all active:scale-90"
-            title="设置"
-          >
-            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
-            </svg>
-          </button>
-          {/* Editable user name */}
+            <HeaderMenuSection title="开发诊断">
+              <HeaderMenuItem
+                icon={<Terminal />}
+                label="调试面板"
+                description="查看接口请求、WebSocket 事件与状态日志"
+                active={effectiveRightTab === "debug"}
+                badge={
+                  effectiveRightTab === "debug" ? (
+                    <span className="text-[10px] font-medium px-2 py-0.5 rounded-gmSm bg-g-blue text-white shrink-0">
+                      已打开
+                    </span>
+                  ) : undefined
+                }
+                testId="menu-debug-toggle"
+                onClick={toggleDebugTab}
+              />
+            </HeaderMenuSection>
+            <div className="border-t border-g-border my-1" role="separator" />
+            <HeaderMenuSection title="服务维护">
+              <HeaderMenuItem
+                icon={<RotateCw />}
+                label="重启后端服务"
+                description="重启后端 API 服务并自动重连"
+                danger
+                testId="menu-restart-backend"
+                onClick={() => {
+                  setShowAdvancedMenu(false);
+                  setConfirmRestart("backend");
+                }}
+              />
+              <HeaderMenuItem
+                icon={<RefreshCw />}
+                label="重启前端服务"
+                description="重启本地前端开发服务器"
+                danger
+                testId="menu-restart-frontend"
+                onClick={() => {
+                  setShowAdvancedMenu(false);
+                  setConfirmRestart("frontend");
+                }}
+              />
+            </HeaderMenuSection>
+          </HeaderMenu>
+
+          {/* Editable Operator Name */}
           {editingName ? (
             <input
               ref={nameInputRef}
+              aria-label="操作者名称"
               value={nameDraft}
               onChange={(e) => setNameDraft(e.target.value)}
               onKeyDown={(e) => {
@@ -778,44 +1093,39 @@ function App() {
                 if (e.key === "Escape") setEditingName(false);
               }}
               onBlur={saveName}
-              className="w-24 px-2 py-1 text-xs bg-white border border-g-blue/40 rounded-gm text-g-fg focus:outline-none focus:border-g-blue focus:ring-2 focus:ring-g-blue/25 transition-all"
+              className="w-24 h-8 px-2 text-xs bg-white border border-g-blue rounded-gm text-g-fg focus:outline-none focus:ring-2 focus:ring-g-blue/25 transition-colors duration-gm-btn"
             />
           ) : (
             <button
+              type="button"
               onClick={startEditName}
-              className="flex items-center gap-1.5 text-xs text-g-fg-3 hover:text-g-fg hover:bg-g-bg-muted rounded-full px-2.5 py-1.5 transition-all active:scale-95"
-              title="点击修改你的名称"
+              aria-label={`操作者名称：${userName}，点击修改`}
+              title="点击修改你的称呼"
+              className="inline-flex items-center gap-2 h-8 px-2 text-xs font-medium text-g-fg-2 hover:text-g-fg hover:bg-g-bg-muted rounded-gm transition-colors duration-gm-btn active:scale-[0.98] whitespace-nowrap"
             >
-              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
-              </svg>
-              <span className="hidden sm:inline">{userName}</span>
+              <UserRound className="w-4 h-4 text-g-fg-3 shrink-0" aria-hidden="true" />
+              <span className="hidden sm:inline max-w-[72px] truncate">{userName}</span>
             </button>
           )}
         </div>
       </header>
 
-      {/* 主界面形态：办公室（OFFICE_UI_ENABLED=true 时默认）/ 工作台（组织图 + Chat 三栏）。
+      {/* 主界面形态：办公室（OFFICE_UI_ENABLED=true 时默认）/ 工作台（组织图 + Chat 两栏）。
           办公室暂时关闭（OFFICE_UI_ENABLED=false）⇒ 恒为工作台，OfficeWorkspace chunk
-          不渲染、不加载（pixi.js ~1MB 不进主流程）。
-          ⚠ 三栏分支的内部缩进刻意保持原样未动 —— 1000+ 行文件重排缩进的出错
-          风险大于收益，等三栏按 ADR-011 正式退役时一并清理。 */}
+          不渲染、不加载（pixi.js ~1MB 不进主流程）。 */}
       {OFFICE_UI_ENABLED && workspaceMode === "office" ? (
         <Suspense fallback={<OfficeSkeleton />}>
           <OfficeWorkspace onExitToWorkbench={() => setWorkspaceMode("workbench")} />
         </Suspense>
       ) : (
       <>
-      {/* Main Content — floating panels on a gray workbench.
-          10-01 改版：两栏（组织图 ｜ 对话+详情合并栏）。原三栏的中栏 Chat 与
-          右栏详情合并成一栏、对话成为页签之一 —— 三栏时 Chat 只有 ~31% 宽，
-          消息流太挤。可拖拽分栏（autoSaveId 持久化栏宽到 localStorage）。 */}
+      {/* Main Content — floating panels on a cool-neutral workbench */}
       <PanelGroup
         direction={isNarrow ? "vertical" : "horizontal"}
         autoSaveId={isNarrow ? "hw-main-columns-v" : "hw-main-columns-v2"}
         className="flex-1 overflow-hidden"
       >
-        {/* Left Panel - Org Tree / Office；collapsible：一键收成 OrgRail 窄条 */}
+        {/* Left Panel - Org Tree / Timeline / Token；collapsible：一键收成 OrgRail 窄条 */}
         <Panel
           id="left"
           ref={leftPanelRef}
@@ -824,15 +1134,14 @@ function App() {
           collapsible
           collapsedSize={3.5}
           onResize={(size) => setLeftCollapsed(size < 4)}
-          // 折叠态去掉 pl-3：窄条只有 ~40–56px，12px 内边距会让深层头像溢出（审计 L3）
           className={`min-w-0 pt-3 pb-3 ${leftCollapsed ? "" : "pl-3"}`}
         >
         <div className="hw-cq h-full flex flex-col bg-white rounded-gmLg border border-g-border shadow-gm-sm overflow-hidden min-w-0">
-          <div className={`px-3 py-2.5 border-b border-g-border bg-white flex items-center gap-3 ${leftCollapsed ? "hidden" : ""}`}>
-            {/* View tabs（办公室关闭时不渲染 Office 页签）。
-                pillId 统一 "hw-seg-left"：切换时白底指示条滑动（SegmentItem） */}
-            <div className="hw-segment">
+          <div className={`px-3 py-2 border-b border-g-border bg-white flex items-center gap-2 ${leftCollapsed ? "hidden" : ""}`}>
+            <SegmentTabList ariaLabel="左栏工作区视图">
               <SegmentItem
+                id="hw-left-tab-tree"
+                ariaControls="hw-left-tabpanel"
                 active={leftPanel === "tree"}
                 pillId="hw-seg-left"
                 onClick={() => switchView("tree")}
@@ -841,6 +1150,8 @@ function App() {
               </SegmentItem>
               {OFFICE_UI_ENABLED && (
                 <SegmentItem
+                  id="hw-left-tab-office"
+                  ariaControls="hw-left-tabpanel"
                   active={activeView === "office"}
                   pillId="hw-seg-left"
                   onClick={() => switchView("office")}
@@ -849,6 +1160,8 @@ function App() {
                 </SegmentItem>
               )}
               <SegmentItem
+                id="hw-left-tab-timeline"
+                ariaControls="hw-left-tabpanel"
                 active={activeView === "timeline"}
                 pillId="hw-seg-left"
                 onClick={() => switchView("timeline")}
@@ -857,6 +1170,8 @@ function App() {
               </SegmentItem>
               {selectedProjectId && (
                 <SegmentItem
+                  id="hw-left-tab-token"
+                  ariaControls="hw-left-tabpanel"
                   active={activeView === "token"}
                   pillId="hw-seg-left"
                   onClick={() => switchView("token")}
@@ -864,27 +1179,33 @@ function App() {
                   Token
                 </SegmentItem>
               )}
-            </div>
+            </SegmentTabList>
 
-            {/* Project-level start/stop button —— FE-05：与顶栏共用 ProjectRunControls，
-                业务实现只有一份（不再在 App 内维护第二套开关逻辑） */}
-            <ProjectRunControls className="hw-panel-run ml-auto shrink-0" />
-            {/* 收起侧栏（2026-10-01）：组织图常驻占宽 → 一键变窄条 */}
-            <button
-              onClick={() => leftPanelRef.current?.collapse()}
-              title="收起侧栏（组织图变为窄条，可随时展开）"
-              aria-label="收起侧栏"
-              className="shrink-0 p-1 rounded-gm text-g-fg-4 hover:text-g-fg hover:bg-g-bg-muted transition-colors"
-            >
-              <PanelLeftClose className="w-4 h-4" />
-            </button>
+            {/* 宽容器下左栏保留一份便捷开关；≤640px 由 .hw-panel-run 自动隐藏（顶栏常驻） */}
+            <div className="ml-auto flex items-center gap-2 shrink-0">
+              <ProjectRunControls className="hw-panel-run shrink-0" />
+              <button
+                type="button"
+                onClick={() => leftPanelRef.current?.collapse()}
+                title="收起侧栏（组织图切换为窄条，可随时展开）"
+                aria-label="收起侧栏"
+                className="shrink-0 p-1 rounded-gm text-g-fg-3 hover:text-g-fg hover:bg-g-bg-muted transition-colors duration-gm-btn"
+              >
+                <PanelLeftClose className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
           </div>
-          <div className={`flex-1 overflow-hidden bg-app-tint ${leftCollapsed ? "hidden" : ""}`}>
+          <div
+            id="hw-left-tabpanel"
+            role="tabpanel"
+            aria-labelledby={leftActiveTabId}
+            className={`flex-1 overflow-hidden bg-app-tint ${leftCollapsed ? "hidden" : ""}`}
+          >
             <div key={activeView} className="hw-tab-in hw-vt-view h-full">
               {leftPanel === "tree" ? (
                 <OrgTree />
               ) : leftPanel === "timeline" ? (
-                <ErrorBoundary label="Timeline">
+                <ErrorBoundary label="时间线">
                   <Suspense fallback={<SkeletonList rows={6} />}>
                     <TimelineView />
                   </Suspense>
@@ -892,11 +1213,18 @@ function App() {
               ) : leftPanel === "token" && selectedProjectId ? (
                 <TokenUsagePanel key={selectedProjectId} projectId={selectedProjectId} />
               ) : leftPanel === "token-empty" ? (
-                <div className="h-full flex items-center justify-center text-g-fg-3 text-sm">
-                  请先选择一个项目
-                </div>
+                <EmptyState
+                  icon={<FolderPlus />}
+                  title="尚未选择项目"
+                  description="请先新建或选择一个项目，即可查看该项目的 Token 用量统计。"
+                  action={{
+                    label: "新建项目",
+                    onClick: () => setShowFolderPicker(true),
+                    variant: "primary",
+                  }}
+                />
               ) : (
-                <ErrorBoundary label="Office">
+                <ErrorBoundary label="办公室">
                   <Suspense fallback={<OfficeSkeleton />}>
                     <OfficeView />
                   </Suspense>
@@ -911,81 +1239,112 @@ function App() {
 
         <PanelResizeHandle className="w-2 self-stretch my-3 rounded-gm transition-colors hover:bg-g-blue-bg/70 data-[resize-handle-state=drag]:bg-g-blue/30" />
 
-        {/* 合并栏：对话 + 详情同栏切页签（原中栏 Chat 与右栏详情合并）。
-            ChatPanel 跨页签常驻挂载 —— hidden 只切可见性，不打断通道生命周期，
-            切到详情再切回来不会丢流式进度。 */}
-        {/* defaultSize 与左栏合计须 =100（32+68）：两栏都设 defaultSize 时
-            库不会补差额，合计≠100 会触发归一化 warning 并持久化偏离值（审计 M2） */}
+        {/* Right Panel — 成员上下文页签（对话/详情/日志/监控）与项目级页签（目标/任务）分区呈现，
+            调试面板收进顶栏「高级与维护」溢出菜单，避免 7 个平铺页签争抢注意力。 */}
         <Panel id="work" defaultSize={68} minSize={40} className="min-w-0 pt-3 pr-3 pb-3">
         <div className="hw-cq h-full flex flex-col bg-white rounded-gmLg border border-g-border shadow-gm-sm overflow-hidden min-w-0">
           {/* Tab bar */}
-          <div className="px-3 py-2.5 border-b border-g-border bg-white flex items-center gap-1">
+          <div className="px-3 py-2 border-b border-g-border bg-white flex items-center justify-between gap-2">
             {/* pillId 统一 "hw-seg-right"：与左栏隔离，避免跨栏串联动画 */}
-            <div className="hw-segment mr-2 overflow-x-auto">
-            {selectedAgentId && (
+            <SegmentTabList ariaLabel="工作面板页签" className="overflow-x-auto max-w-full">
+              {selectedAgentId && (
+                <>
+                  <SegmentItem
+                    id="hw-right-tab-chat"
+                    ariaControls="hw-right-tabpanel"
+                    active={effectiveRightTab === "chat"}
+                    tabIndex={effectiveRightTab === "debug" ? 0 : undefined}
+                    pillId="hw-seg-right"
+                    onClick={() => setRightPanelTab("chat")}
+                  >
+                    对话
+                  </SegmentItem>
+                  <SegmentItem
+                    id="hw-right-tab-agent"
+                    ariaControls="hw-right-tabpanel"
+                    active={effectiveRightTab === "agent"}
+                    pillId="hw-seg-right"
+                    onClick={() => setRightPanelTab("agent")}
+                  >
+                    详情
+                  </SegmentItem>
+                  <SegmentItem
+                    id="hw-right-tab-logs"
+                    ariaControls="hw-right-tabpanel"
+                    active={effectiveRightTab === "logs"}
+                    pillId="hw-seg-right"
+                    onClick={() => setRightPanelTab("logs")}
+                  >
+                    日志
+                  </SegmentItem>
+                  <SegmentItem
+                    id="hw-right-tab-monitor"
+                    ariaControls="hw-right-tabpanel"
+                    active={effectiveRightTab === "monitor"}
+                    pillId="hw-seg-right"
+                    onClick={() => setRightPanelTab("monitor")}
+                  >
+                    监控
+                  </SegmentItem>
+                  <span
+                    role="presentation"
+                    aria-hidden="true"
+                    className="w-px h-4 bg-g-border-strong/70 mx-1 self-center shrink-0"
+                  />
+                </>
+              )}
               <SegmentItem
-                active={rightPanelTab === "chat"}
+                id="hw-right-tab-goals"
+                ariaControls="hw-right-tabpanel"
+                active={effectiveRightTab === "goals"}
+                tabIndex={effectiveRightTab === "debug" && !selectedAgentId ? 0 : undefined}
                 pillId="hw-seg-right"
-                onClick={() => setRightPanelTab("chat")}
+                onClick={() => setRightPanelTab("goals")}
               >
-                对话
+                目标
               </SegmentItem>
-            )}
-            <SegmentItem
-              active={effectiveRightTab === "goals"}
-              pillId="hw-seg-right"
-              onClick={() => setRightPanelTab("goals")}
-            >
-              目标
-            </SegmentItem>
-            {selectedAgentId && (
-              <>
+              {selectedTaskId && (
                 <SegmentItem
-                  active={effectiveRightTab === "agent"}
+                  id="hw-right-tab-task"
+                  ariaControls="hw-right-tabpanel"
+                  active={effectiveRightTab === "task"}
                   pillId="hw-seg-right"
-                  onClick={() => setRightPanelTab("agent")}
+                  onClick={() => setRightPanelTab("task")}
                 >
-                  详情
+                  任务
                 </SegmentItem>
-                <SegmentItem
-                  active={effectiveRightTab === "logs"}
-                  pillId="hw-seg-right"
-                  onClick={() => setRightPanelTab("logs")}
+              )}
+            </SegmentTabList>
+
+            {effectiveRightTab === "debug" && (
+              <div className="flex items-center gap-2 shrink-0" data-testid="debug-mode-indicator">
+                <span className="inline-flex items-center gap-1 px-2 py-1 rounded-gmSm bg-g-yellow-bg border border-g-yellow/25 text-[11px] font-medium text-g-yellow whitespace-nowrap">
+                  <Terminal className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  调试视图
+                </span>
+                <button
+                  type="button"
+                  onClick={exitDebugTab}
+                  aria-label="退出调试视图"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-gm text-xs font-medium text-g-fg-2 hover:text-g-fg hover:bg-g-bg-muted transition-colors duration-gm-btn whitespace-nowrap"
                 >
-                  日志
-                </SegmentItem>
-                <SegmentItem
-                  active={effectiveRightTab === "monitor"}
-                  pillId="hw-seg-right"
-                  onClick={() => setRightPanelTab("monitor")}
-                >
-                  监控
-                </SegmentItem>
-              </>
+                  <X className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>退出</span>
+                </button>
+              </div>
             )}
-            {selectedTaskId && (
-              <SegmentItem
-                active={effectiveRightTab === "task"}
-                pillId="hw-seg-right"
-                onClick={() => setRightPanelTab("task")}
-              >
-                任务
-              </SegmentItem>
-            )}
-            <SegmentItem
-              active={effectiveRightTab === "debug"}
-              pillId="hw-seg-right"
-              onClick={() => setRightPanelTab("debug")}
-            >
-              调试
-            </SegmentItem>
-            </div>
           </div>
 
-          {/* Tab content —— ChatPanel 跨页签常驻（hidden 只切可见性，不打断
-              通道生命周期）。详情区用 effectiveRightTab 判定：无成员时残留的
-              chat tab 归一为 goals，避免整栏空白。 */}
-          <div className="flex-1 overflow-hidden">
+          {/* Tab content —— ChatPanel 跨页签常驻（hidden 只切可见性，不打断通道生命周期）。 */}
+          <div
+            id="hw-right-tabpanel"
+            role="tabpanel"
+            aria-labelledby={
+              effectiveRightTab !== "debug" ? `hw-right-tab-${effectiveRightTab}` : undefined
+            }
+            aria-label={effectiveRightTab === "debug" ? "调试面板" : undefined}
+            className="flex-1 overflow-hidden"
+          >
             {selectedAgentId && (
               <ChatPanel key="panel-chat" agentId={selectedAgentId} hidden={rightPanelTab !== "chat"} />
             )}
@@ -999,7 +1358,7 @@ function App() {
                   </Suspense>
                 </ErrorBoundary>
               ) : effectiveRightTab === "goals" ? (
-                <ErrorBoundary key="panel-goals" label="右栏面板">
+                <ErrorBoundary key="panel-goals" label="目标工作簿">
                   <div className="hw-tab-in h-full">
                     {selectedProjectId ? (
                       <Suspense fallback={<SkeletonList rows={5} />}>
@@ -1007,13 +1366,9 @@ function App() {
                       </Suspense>
                     ) : (
                       <EmptyState
-                        icon={
-                          <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 4v16m8-8H4" />
-                          </svg>
-                        }
+                        icon={<FolderPlus />}
                         title="尚未选择项目"
-                        description="新建项目 → 点「上班」启动组织 → 与 CEO 对话，团队会出现在组织图中。"
+                        description="新建项目 → 点击顶栏「上班」启动组织 → 与 CEO 对话，团队成员会自动出现在左侧组织图中。"
                         action={{
                           label: "新建项目",
                           onClick: () => setShowFolderPicker(true),
@@ -1024,17 +1379,13 @@ function App() {
                   </div>
                 </ErrorBoundary>
               ) : effectiveRightTab === "debug" ? (
-                // 调试面板不依赖成员，无选中成员时也应可看（否则高亮「调试」却显示空态）。
+                // 调试面板不依赖成员，无选中成员时也应可看
                 detailPanels
               ) : !selectedAgentId ? (
                 <EmptyState
-                  icon={
-                    <svg fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
-                    </svg>
-                  }
-                  title="未选中成员"
-                  description="在左侧组织图中点击成员节点，即可查看其对话、详情、日志与监控"
+                  icon={<Users />}
+                  title="尚未选中成员"
+                  description="在左侧组织图中点击任意成员节点，即可查看其对话、详情、工作日志与运行监控。"
                 />
               ) : (
                 detailPanels
@@ -1050,8 +1401,9 @@ function App() {
       {/* 工作台模式下的回办公室入口（办公室模式内已有 HUD 入口；办公室关闭时隐藏） */}
       {OFFICE_UI_ENABLED && workspaceMode === "workbench" && (
         <button
+          type="button"
           onClick={() => setWorkspaceMode("office")}
-          className="fixed bottom-5 right-5 z-40 px-3.5 py-2 rounded-full bg-[#394d6a] text-white text-xs font-medium shadow-gm-md hover:bg-[#2f405a] transition-colors"
+          className="fixed bottom-5 right-5 z-40 px-3 py-2 rounded-full bg-g-win-header text-g-win-header-fg text-xs font-medium shadow-gm-md hover:bg-g-win-header-hover transition-colors duration-gm-btn"
           title="切回办公室主界面"
         >
           办公室
@@ -1087,25 +1439,54 @@ function App() {
         {confirmDelete && (
           <ConfirmDialog
             title="删除项目"
-            message={`确定删除项目「${confirmDelete.name}」吗？所有相关数据将被永久删除。`}
-            confirmLabel="删除"
+            message={`确定永久删除项目「${confirmDelete.name}」吗？该操作不可撤销，相关组织数据将被清除。`}
+            confirmLabel="确认删除"
+            cancelLabel="保留项目"
             danger
+            returnFocusRef={projectTriggerRef}
             onConfirm={handleConfirmDelete}
             onCancel={() => setConfirmDelete(null)}
           />
         )}
 
+        {confirmSwitchProject && (
+          <ConfirmDialog
+            title="切换项目"
+            message={
+              confirmSwitchProject.activeAgentCount > 0
+                ? `当前项目「${currentProject?.name ?? "当前项目"}」有 ${confirmSwitchProject.activeAgentCount} 位成员正在运行中，切换到「${confirmSwitchProject.name}」会重置当前对话视图（后台任务不受影响）。确定切换吗？`
+                : `当前项目「${currentProject?.name ?? "当前项目"}」有对话正在生成中，切换到「${confirmSwitchProject.name}」会重置当前对话视图。确定切换吗？`
+            }
+            confirmLabel="确认切换"
+            cancelLabel="留在这里"
+            variant="warning"
+            returnFocusRef={projectTriggerRef}
+            onConfirm={() => {
+              const next = confirmSwitchProject;
+              setConfirmSwitchProject(null);
+              performSwitchProject(next.id, next.name);
+            }}
+            onCancel={() => setConfirmSwitchProject(null)}
+          />
+        )}
+
         {confirmRestart && (
           <ConfirmDialog
-            title={confirmRestart === "backend" ? "重启后端" : "重启前端"}
+            title={confirmRestart === "backend" ? "重启后端服务" : "重启前端服务"}
             message={
               confirmRestart === "backend"
-                ? "将结束并重新启动 uvicorn 服务，进行中的请求会中断。确定继续？"
-                : "将结束并重新启动 Vite 开发服务器，页面会短暂断开。确定继续？"
+                ? "将结束并重新启动后端服务进程，进行中的成员响应与连接会短暂中断，完成后自动重连。确定继续吗？"
+                : "将结束并重新启动本地前端开发服务器，页面会短暂断开并在数秒后恢复。确定继续吗？"
             }
-            confirmLabel="重启"
+            confirmLabel="确认重启"
+            cancelLabel="取消"
             danger
-            onConfirm={() => { const target = confirmRestart; setConfirmRestart(null); void doRestart(target); }}
+            returnFocusRef={advancedTriggerRef}
+            onConfirm={() => {
+              const target = confirmRestart;
+              setConfirmRestart(null);
+              void doRestart(target);
+            }}
             onCancel={() => setConfirmRestart(null)}
           />
         )}
@@ -1113,56 +1494,138 @@ function App() {
         {showProjectSettings && (
           <Modal
             onClose={() => setShowProjectSettings(false)}
-            ariaLabel={`项目设置 — ${currentProject?.name ?? ""}`}
-            className="w-full max-w-[min(28rem,calc(100vw-2rem))] p-5 shadow-gm-pop"
+            labelledBy={projectSettingsTitleId}
+            describedBy={projectSettingsDescId}
+            returnFocusRef={projectTriggerRef}
+            className="w-full max-w-[min(30rem,calc(100vw-2rem))] p-6 shadow-gm-pop"
           >
-              <div className="flex items-center justify-between mb-3">
-                <h3 className="text-[14px] font-semibold text-g-fg">项目设置 — {currentProject?.name}</h3>
-                <button type="button" aria-label="关闭" onClick={() => setShowProjectSettings(false)} className="text-g-fg-4 hover:text-g-fg rounded-full p-1 transition-colors">
-                  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                  </svg>
-                </button>
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h3 id={projectSettingsTitleId} className="text-base font-semibold text-g-fg leading-snug">
+                  项目目录与权限设置
+                </h3>
+                <p id={projectSettingsDescId} className="text-xs text-g-fg-3 mt-1 truncate">
+                  当前项目：{currentProject?.name ?? "未命名项目"}
+                </p>
               </div>
-              <label className="block text-xs text-g-fg-2 mb-1">
-                外部参考目录（只读，逗号分隔；agent 的 read_file/grep/list 可读，不授予写）
-              </label>
-              <textarea
-                value={readDirsDraft}
-                onChange={(e) => setReadDirsDraft(e.target.value)}
-                rows={4}
-                placeholder={"D:\\参考资料\nD:\\共享组件库"}
-                className="w-full px-3 py-2 text-[12px] text-g-fg bg-g-bg-muted border border-g-border rounded-gm focus:border-g-blue focus:ring-1 focus:ring-g-blue/30 outline-none resize-y"
-              />
-              <label className="block text-xs text-g-fg-2 mb-1 mt-3">
-                附加可写目录（仅 ACL 沙箱 on 时生效；逗号分隔；agent 受限令牌可写，拒绝系统目录/项目 .hiveweave 内）
-              </label>
-              <textarea
-                value={writableDirsDraft}
-                onChange={(e) => setWritableDirsDraft(e.target.value)}
-                rows={4}
-                placeholder={"D:\\素材库\nD:\\共享可写目录"}
-                className="w-full px-3 py-2 text-[12px] text-g-fg bg-g-bg-muted border border-g-border rounded-gm focus:border-g-blue focus:ring-1 focus:ring-g-blue/30 outline-none resize-y"
-              />
-              <label className="block text-xs text-g-fg-2 mb-1 mt-3">
-                沙箱模式（ACL 沙箱 on 时生效；默认继承环境，危险全开放=信任项目跳过沙箱）
-              </label>
-              <select
-                value={sandboxModeDraft}
-                onChange={(e) => setSandboxModeDraft(e.target.value)}
-                className="w-full px-3 py-2 text-[12px] text-g-fg bg-g-bg-muted border border-g-border rounded-gm focus:border-g-blue focus:ring-1 focus:ring-g-blue/30 outline-none"
+              <button
+                type="button"
+                aria-label="关闭项目设置"
+                onClick={() => setShowProjectSettings(false)}
+                className="text-g-fg-3 hover:text-g-fg hover:bg-g-bg-muted rounded-gm p-1 transition-colors duration-gm-btn shrink-0"
               >
-                <option value="">继承环境（默认启用沙箱）</option>
-                <option value="danger-full-access">danger-full-access（逃生门，跳过沙箱）</option>
-              </select>
-              <div className="flex justify-end gap-2 mt-4">
-                <button type="button" onClick={() => setShowProjectSettings(false)} className="px-3 py-1.5 text-[12px] text-g-fg-2 hover:text-g-fg rounded-gm transition-colors">
-                  取消
-                </button>
-                <button type="button" disabled={savingReadDirs} onClick={saveProjectDirs} className="px-3 py-1.5 text-[12px] text-white bg-g-blue hover:bg-g-blue/90 rounded-gm transition-all disabled:opacity-50">
-                  {savingReadDirs ? "保存中..." : "保存"}
-                </button>
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            {projectSettingsError && (
+              <div
+                role="alert"
+                className="mt-4 flex items-start gap-2 px-3 py-2 rounded-gm bg-g-red-bg border border-g-red/20 text-xs text-g-red"
+              >
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                <span className="break-words">{projectSettingsError}</span>
               </div>
+            )}
+
+            <div className="mt-4 space-y-4">
+              <div>
+                <label
+                  htmlFor={readDirsFieldId}
+                  className="block text-xs font-medium text-g-fg mb-1"
+                >
+                  只读参考目录
+                </label>
+                <p className="text-[11px] text-g-fg-3 mb-2 leading-relaxed">
+                  允许成员读取这些外部目录（逗号或换行分隔），不授予写入权限。
+                </p>
+                <textarea
+                  id={readDirsFieldId}
+                  value={readDirsDraft}
+                  onChange={(e) => {
+                    setReadDirsDraft(e.target.value);
+                    if (projectSettingsError) setProjectSettingsError(null);
+                  }}
+                  rows={3}
+                  placeholder={"D:\\参考资料\nD:\\共享组件库"}
+                  className="gm-input text-xs resize-y"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor={writableDirsFieldId}
+                  className="block text-xs font-medium text-g-fg mb-1"
+                >
+                  附加可写目录
+                </label>
+                <p className="text-[11px] text-g-fg-3 mb-2 leading-relaxed">
+                  仅在目录沙箱启用时生效（逗号或换行分隔），系统目录与项目 .hiveweave 目录始终受保护。
+                </p>
+                <textarea
+                  id={writableDirsFieldId}
+                  value={writableDirsDraft}
+                  onChange={(e) => {
+                    setWritableDirsDraft(e.target.value);
+                    if (projectSettingsError) setProjectSettingsError(null);
+                  }}
+                  rows={3}
+                  placeholder={"D:\\素材库\nD:\\共享可写目录"}
+                  className="gm-input text-xs resize-y"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor={sandboxModeFieldId}
+                  className="block text-xs font-medium text-g-fg mb-1"
+                >
+                  目录访问策略（沙箱模式）
+                </label>
+                <p className="text-[11px] text-g-fg-3 mb-2 leading-relaxed">
+                  默认继承环境配置启用沙箱限制；仅对完全信任的本地项目放开全部目录权限。
+                </p>
+                <select
+                  id={sandboxModeFieldId}
+                  value={sandboxModeDraft}
+                  onChange={(e) => {
+                    setSandboxModeDraft(e.target.value);
+                    if (projectSettingsError) setProjectSettingsError(null);
+                  }}
+                  className="gm-input text-xs"
+                >
+                  <option value="">继承环境默认（推荐，启用目录沙箱）</option>
+                  <option value="danger-full-access">完全信任模式（跳过目录沙箱，谨慎开启）</option>
+                </select>
+                {sandboxModeDraft === "danger-full-access" && (
+                  <div
+                    role="status"
+                    className="mt-2 flex items-start gap-2 px-3 py-2 rounded-gm bg-g-yellow-bg border border-g-yellow/25 text-[11px] text-g-yellow leading-relaxed"
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                    <span>当前已选择跳过目录沙箱，项目成员将直接访问宿主目录，请仅在完全信任的工作区使用。</span>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 mt-6">
+              <button
+                type="button"
+                onClick={() => setShowProjectSettings(false)}
+                className="px-4 py-2 text-xs font-medium text-g-fg-2 bg-g-bg border border-g-border-strong hover:text-g-fg hover:bg-g-bg-soft rounded-gm transition-colors duration-gm-btn"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={savingReadDirs}
+                onClick={() => { void saveProjectDirs(); }}
+                className="px-4 py-2 text-xs font-medium text-white bg-g-blue hover:bg-indigo-700 rounded-gm shadow-gm-sm transition-colors duration-gm-btn disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {savingReadDirs ? "保存中…" : "保存设置"}
+              </button>
+            </div>
           </Modal>
         )}
 
