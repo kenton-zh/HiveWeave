@@ -23,7 +23,7 @@ export function formatAlarmCountdown(realMs: number): string {
 /** Live countdown hook — ticks once per second ONLY while an alarm is present. */
 export function useAlarmDisplay(
   alarm?: AgentAlarmInfo,
-): { label: string; title: string } | null {
+): { label: string; title: string; ariaLabel: string } | null {
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
@@ -40,9 +40,17 @@ export function useAlarmDisplay(
   const remainingGameSec = alarm.fireAtGameSeconds - currentGameSec;
   const remainingRealMs = gameSecondsToRealMs(remainingGameSec);
   const gt = decomposeGameSeconds(Math.max(0, remainingGameSec));
+  const label = formatAlarmCountdown(remainingRealMs);
+  const gameRemain =
+    gt.day > 0
+      ? `${gt.day}天${gt.hours}时${gt.minutes}分`
+      : gt.hours > 0
+        ? `${gt.hours}时${gt.minutes}分`
+        : `${gt.minutes}分`;
 
   return {
-    label: formatAlarmCountdown(remainingRealMs),
-    title: `闹钟：${alarm.purpose}\n剩余游戏时间：${gt.day}天${gt.hours}时${gt.minutes}分`,
+    label,
+    title: `闹钟：${alarm.purpose}\n剩余游戏时间：${gameRemain}`,
+    ariaLabel: `定时闹钟，${label}后触发：${alarm.purpose}`,
   };
 }

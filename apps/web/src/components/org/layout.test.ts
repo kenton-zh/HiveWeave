@@ -1,12 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildNodeAccessibleMeta,
   classifyAgentBucket,
   computeLayoutParams,
   computeOrgStats,
   extractPods,
   filterExtractedPods,
+  findAncestorIds,
+  getRoleIconKind,
+  getShortStatusCue,
   layoutHybridTree,
   measureTree,
+  resolveRoleColor,
+  ROLE_COLORS,
   sanitizeTree,
   type AgentRuntimeSignals,
   type LayoutNode,
@@ -292,5 +298,69 @@ describe("Pod extraction, classification & filtering", () => {
     expect(cleaned).toEqual([
       { id: "ok", name: "?", role: "unknown", position: "", status: "idle" },
     ]);
+  });
+
+  it("findAncestorIds returns the complete reporting chain from root to selected node", () => {
+    const org = make24AgentOrg();
+    expect([...findAncestorIds([org], "f2")].sort()).toEqual(["ceo", "f2", "fe"]);
+    expect([...findAncestorIds([org], "ceo")]).toEqual(["ceo"]);
+    expect(findAncestorIds([org], "nonexistent").size).toBe(0);
+    expect(findAncestorIds([org], null).size).toBe(0);
+  });
+
+  it("getShortStatusCue and buildNodeAccessibleMeta reflect resolveAgentStatus single source of truth", () => {
+    const node: OrgNodeData = {
+      id: "dev1",
+      name: "叠嶂",
+      role: "developer",
+      position: "前端工程师",
+      status: "active",
+    };
+
+    expect(
+      getShortStatusCue(node, { ...defaultSignals(), healthError: "HTTP 500", isProcessing: true }),
+    ).toEqual({ label: "异常", tone: "error", prominent: true });
+
+    expect(
+      getShortStatusCue(node, { ...defaultSignals(), isProcessing: true, disposition: "waiting_human" }),
+    ).toEqual({ label: "运行中", tone: "active", prominent: true });
+
+    expect(
+      getShortStatusCue(node, { ...defaultSignals(), disposition: "waiting_human" }),
+    ).toEqual({ label: "待你处理", tone: "warning", prominent: true });
+
+    expect(getShortStatusCue(node, defaultSignals())).toEqual({
+      label: "空闲",
+      tone: "muted",
+      prominent: false,
+    });
+
+    const meta = buildNodeAccessibleMeta(
+      node,
+      {
+        ...defaultSignals(),
+        isProcessing: true,
+        pendingCount: 2,
+        hasUserPing: true,
+        live: { agent_id: "dev1", status: "active", phase: "tool", detail: "vitest", since_ms: 0 },
+      },
+      "3分10秒",
+    );
+    expect(meta.ariaLabel).toContain("叠嶂");
+    expect(meta.ariaLabel).toContain("前端工程师");
+    expect(meta.ariaLabel).toContain("运行中");
+    expect(meta.ariaLabel).toContain("工具");
+    expect(meta.ariaLabel).toContain("3分10秒");
+    expect(meta.ariaLabel).toContain("2 项待审批");
+    expect(meta.ariaLabel).toContain("有发给你的提醒");
+
+    expect(getRoleIconKind("ceo")).toBe("crown");
+    expect(getRoleIconKind("security_auditor")).toBe("shield");
+    expect(getRoleIconKind("unknown_role")).toBe("user");
+    expect(resolveRoleColor("coordinator", "后端技术负责人")).toBe(ROLE_COLORS.manager);
+    expect(getRoleIconKind("unknown", "独立验收 QA 工程师")).toBe("flask");
+    expect(resolveRoleColor("unknown", "独立验收 QA 工程师")).toBe(ROLE_COLORS.qa);
+    expect(resolveRoleColor("unknown", "权限系统工程师")).toBe(ROLE_COLORS.developer);
+    expect(getRoleIconKind("unknown", "权限系统工程师")).toBe("code");
   });
 });

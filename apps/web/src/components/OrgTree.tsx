@@ -1,4 +1,4 @@
-import { Users } from "lucide-react";
+import { Radio, Users } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import {
   getCommunications,
@@ -266,7 +266,7 @@ function OrgTree() {
     <div className="w-full h-full relative overflow-hidden">
       {roots.length === 0 ? (
         <EmptyState
-          icon={<Users />}
+          icon={<Users aria-hidden="true" />}
           title="暂无组织成员"
           description="创建项目并点「上班」启动后，CEO 与团队成员会出现在这里"
         />
@@ -293,6 +293,7 @@ function OrgTree() {
           onApproval={setApprovalAgentId}
           viewMode={viewMode}
           onViewModeChange={handleViewModeChange}
+          hasMeetingBadge={!!meetingBadge}
         />
       )}
 
@@ -300,17 +301,23 @@ function OrgTree() {
       {meetingBadge && (
         <div
           data-testid="org-meeting-badge"
-          className="absolute top-2.5 left-1/2 -translate-x-1/2 z-30 px-3 py-1 rounded-full bg-g-yellow-bg border border-g-yellow text-xs text-g-yellow shadow-gm-sm flex items-center gap-2 pointer-events-none"
+          role="status"
+          aria-live="polite"
+          className="absolute top-2.5 left-1/2 -translate-x-1/2 z-30 max-w-[calc(100%-24px)] px-3 py-1 rounded-full bg-g-yellow-bg border border-g-yellow/50 text-xs text-g-yellow shadow-gm-sm flex items-center gap-1.5 pointer-events-none"
         >
-          <span className="w-1.5 h-1.5 rounded-full bg-g-yellow-vivid hw-status-live shrink-0" />
-          <span className="font-semibold shrink-0">
+          <Radio className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <span
+            aria-hidden="true"
+            className="w-1.5 h-1.5 rounded-full bg-g-yellow-vivid hw-status-live shrink-0"
+          />
+          <span className="font-semibold shrink-0 whitespace-nowrap">
             {meetingBadge.status === "assembling" ? "会议集合中" : "开会中"}
           </span>
           {meetingBadge.title ? (
-            <span className="max-w-[16rem] truncate">{meetingBadge.title}</span>
+            <span className="min-w-0 max-w-[14rem] truncate">{meetingBadge.title}</span>
           ) : null}
           {meetingBadge.status !== "assembling" && (
-            <span className="shrink-0 tabular-nums">
+            <span className="shrink-0 whitespace-nowrap tabular-nums">
               议题 {(meetingBadge.topicIndex || 0) + 1} · 第 {meetingBadge.roundIndex || 1}/3 轮
             </span>
           )}

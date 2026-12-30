@@ -1,5 +1,6 @@
 import type { AgentLiveStatus } from "../../api";
-import { resolveAgentStatus } from "../../utils/agentStatus";
+import { deriveAgentDot, resolveAgentStatus } from "../../utils/agentStatus";
+import { LIVE_PHASE_LABEL } from "../../utils/livePhase";
 import { getPositionLabel } from "../../utils/role-styles";
 
 // ── Shared Types & Role Palette ────────────────────────────────
@@ -76,22 +77,263 @@ export interface OrgStats {
   pendingApprovals: number;
 }
 
-/** export：OrgRail 与 OrgTree 头像同色（角色色单一真值源） */
+/** export：OrgRail 与 OrgTree 头像同色（角色色单一真值源，全系 ≥4.5:1 WCAG AA 对比度） */
+export const DEFAULT_ROLE_COLOR = "#575e6c";
+
 export const ROLE_COLORS: Record<string, string> = {
-  ceo: "#d97706",
-  hr: "#e11d48",
-  architect: "#9333ea",
+  ceo: "#a14d05",
+  hr: "#be123c",
+  architect: "#7e22ce",
   manager: "#4f46e5",
+  coordinator: "#4f46e5",
+  tech_lead: "#4f46e5",
   developer: "#0f7a3d",
   module_dev: "#0f7a3d",
+  executor: "#0f7a3d",
   test_engineer: "#946200",
   qa: "#946200",
   qa_lead: "#946200",
-  code_reviewer: "#7c3aed",
+  qa_engineer: "#946200",
+  verifier: "#946200",
+  code_reviewer: "#6d28d9",
   security_auditor: "#c0272d",
-  web_perf_auditor: "#0891b2",
-  devops: "#0d9488",
+  web_perf_auditor: "#0e7490",
+  devops: "#0f766e",
 };
+
+export type RoleIconKind =
+  | "crown"
+  | "users"
+  | "compass"
+  | "briefcase"
+  | "code"
+  | "flask"
+  | "search"
+  | "shield"
+  | "gauge"
+  | "terminal"
+  | "user";
+
+type RoleCategory =
+  | "ceo"
+  | "hr"
+  | "security"
+  | "reviewer"
+  | "perf"
+  | "architect"
+  | "devops"
+  | "lead"
+  | "qa"
+  | "dev"
+  | "other";
+
+function classifyRoleCategory(role: string, position?: string): RoleCategory {
+  const r = (role || "").trim().toLowerCase();
+  if (r === "ceo") return "ceo";
+  if (r === "hr" || r.includes("人力")) return "hr";
+  if (r === "security_auditor") return "security";
+  if (r === "code_reviewer") return "reviewer";
+  if (r === "web_perf_auditor") return "perf";
+  if (r === "architect") return "architect";
+  if (r === "devops") return "devops";
+  if (r === "qa" || r === "qa_lead" || r === "qa_engineer" || r === "test_engineer" || r === "verifier") {
+    return "qa";
+  }
+  if (r === "manager" || r === "coordinator" || r === "tech_lead") return "lead";
+  if (r === "developer" || r === "module_dev" || r === "executor") return "dev";
+
+  const hay = `${role || ""} ${position || ""}`.toLowerCase();
+  if (/\bceo\b/.test(hay)) return "ceo";
+  if (/\bhr\b|人力/.test(hay)) return "hr";
+  if (/security|安全/.test(hay)) return "security";
+  if (/review|审查/.test(hay)) return "reviewer";
+  if (/perf|性能/.test(hay)) return "perf";
+  if (/architect|架构/.test(hay)) return "architect";
+  if (/devops|\bsre\b|运维/.test(hay)) return "devops";
+  if (/负责人|经理|主管|总监|\blead\b|\bmanager\b|\bcoordinator\b/.test(hay)) return "lead";
+  if (/\bqa\b|测试|验收|verifier|\btest\b/.test(hay)) return "qa";
+  if (/工程|开发|前端|后端|engineer|developer|\bdev\b|executor/.test(hay)) return "dev";
+  return "other";
+}
+
+const CATEGORY_COLOR: Record<RoleCategory, string> = {
+  ceo: ROLE_COLORS.ceo,
+  hr: ROLE_COLORS.hr,
+  security: ROLE_COLORS.security_auditor,
+  reviewer: ROLE_COLORS.code_reviewer,
+  perf: ROLE_COLORS.web_perf_auditor,
+  architect: ROLE_COLORS.architect,
+  devops: ROLE_COLORS.devops,
+  lead: ROLE_COLORS.manager,
+  qa: ROLE_COLORS.qa,
+  dev: ROLE_COLORS.developer,
+  other: DEFAULT_ROLE_COLOR,
+};
+
+const CATEGORY_ICON: Record<RoleCategory, RoleIconKind> = {
+  ceo: "crown",
+  hr: "users",
+  security: "shield",
+  reviewer: "search",
+  perf: "gauge",
+  architect: "compass",
+  devops: "terminal",
+  lead: "briefcase",
+  qa: "flask",
+  dev: "code",
+  other: "user",
+};
+
+/** Resolve an AA-compliant role accent color from role key or position title. */
+export function resolveRoleColor(role: string, position?: string): string {
+  const exact = ROLE_COLORS[(role || "").trim().toLowerCase()];
+  if (exact) return exact;
+  return CATEGORY_COLOR[classifyRoleCategory(role, position)];
+}
+
+/** Map role key / position to a semantic icon kind so roles never rely on color alone. */
+export function getRoleIconKind(role: string, position?: string): RoleIconKind {
+  return CATEGORY_ICON[classifyRoleCategory(role, position)];
+}
+
+export type StatusPillTone = "error" | "active" | "warning" | "info" | "purple" | "muted";
+
+export interface ShortStatusCue {
+  label: string;
+  tone: StatusPillTone;
+  /** True when the state warrants an explicit text pill even in dense cards. */
+  prominent: boolean;
+}
+
+/**
+ * Derive a concise non-color-only status cue strictly from `resolveAgentStatus`
+ * so Graph, Pod, and Rail views share the exact single source of truth.
+ */
+export function getShortStatusCue(
+  node: Pick<OrgNodeData, "status">,
+  sig: Pick<AgentRuntimeSignals, "healthError" | "isProcessing" | "disposition">,
+): ShortStatusCue {
+  const r = resolveAgentStatus({
+    healthError: sig.healthError,
+    isProcessing: sig.isProcessing,
+    disposition: sig.disposition,
+    lifecycle: node.status,
+  });
+
+  if (r.layer === "health") {
+    return { label: "异常", tone: "error", prominent: true };
+  }
+  if (r.layer === "processing") {
+    return { label: "运行中", tone: "active", prominent: true };
+  }
+  if (r.layer === "disposition") {
+    switch (r.key) {
+      case "waiting_human":
+        return { label: "待你处理", tone: "warning", prominent: true };
+      case "waiting_agent":
+        return { label: "等协作", tone: "info", prominent: true };
+      case "waiting_timer":
+        return { label: "定时等", tone: "info", prominent: true };
+      case "blocked":
+        return { label: "阻塞", tone: "error", prominent: true };
+      case "complete":
+        return { label: "已交付", tone: "info", prominent: true };
+      default:
+        return { label: r.key, tone: "muted", prominent: false };
+    }
+  }
+  switch (r.key) {
+    case "promoted":
+      return { label: "已晋升", tone: "info", prominent: true };
+    case "receiving":
+      return { label: "接收中", tone: "warning", prominent: true };
+    case "merging":
+      return { label: "合并中", tone: "purple", prominent: true };
+    case "dissolving":
+      return { label: "解散中", tone: "error", prominent: true };
+    case "archived":
+      return { label: "已归档", tone: "error", prominent: true };
+    default:
+      return { label: "空闲", tone: "muted", prominent: false };
+  }
+}
+
+/** Build consistent screen-reader label + hover summary for an org member. */
+export function buildNodeAccessibleMeta(
+  node: Pick<OrgNodeData, "name" | "role" | "position" | "status">,
+  sig: AgentRuntimeSignals,
+  alarmLabel?: string,
+): { ariaLabel: string; tooltip: string } {
+  const positionLabel = getPositionLabel(node.position, node.role);
+  const dot = deriveAgentDot({
+    healthError: sig.healthError,
+    isProcessing: sig.isProcessing,
+    disposition: sig.disposition,
+    lifecycle: node.status,
+  });
+
+  const parts: string[] = [node.name];
+  if (positionLabel) parts.push(positionLabel);
+  parts.push(`状态：${dot.title}`);
+  if (sig.live && sig.live.phase !== "idle") {
+    const phaseLabel = LIVE_PHASE_LABEL[sig.live.phase];
+    parts.push(
+      sig.live.detail ? `阶段：${phaseLabel}（${sig.live.detail}）` : `阶段：${phaseLabel}`,
+    );
+  }
+  if (alarmLabel) parts.push(`闹钟：${alarmLabel}`);
+  if (sig.pendingCount > 0) parts.push(`${sig.pendingCount} 项待审批`);
+  if (sig.hasUserPing) parts.push("有发给你的提醒");
+
+  const tooltipLines: string[] = [
+    positionLabel ? `${node.name} · ${positionLabel}` : node.name,
+    `状态：${dot.title}`,
+  ];
+  if (sig.live && sig.live.phase !== "idle") {
+    const phaseLabel = LIVE_PHASE_LABEL[sig.live.phase];
+    tooltipLines.push(
+      sig.live.detail ? `活动：${phaseLabel} — ${sig.live.detail}` : `活动：${phaseLabel}`,
+    );
+  }
+  if (alarmLabel) tooltipLines.push(`闹钟：${alarmLabel}`);
+  if (sig.pendingCount > 0) tooltipLines.push(`待审批：${sig.pendingCount} 项`);
+  if (sig.hasUserPing) tooltipLines.push("提醒：有发给你的消息");
+
+  return {
+    ariaLabel: parts.join("，"),
+    tooltip: tooltipLines.join("\n"),
+  };
+}
+
+/** Return the ancestor-to-target ID set along the reporting chain for `targetId`. */
+export function findAncestorIds(
+  roots: OrgNodeData[],
+  targetId: string | null,
+): Set<string> {
+  const path = new Set<string>();
+  if (!targetId) return path;
+
+  function dfs(node: OrgNodeData): boolean {
+    if (node.id === targetId) {
+      path.add(node.id);
+      return true;
+    }
+    if (node.children) {
+      for (const child of node.children) {
+        if (dfs(child)) {
+          path.add(node.id);
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  for (const root of roots) {
+    if (dfs(root)) break;
+  }
+  return path;
+}
 
 // ── Tree Sanitization & Analysis ───────────────────────────────
 
@@ -154,36 +396,36 @@ export function computeLayoutParams(roots: OrgNodeData[]): LayoutParams {
     ...roots.map((r) => getEffectiveHorizontalBreadth(r, 0)),
   );
 
-  let nodeH = 54;
-  let hGap = 20;
-  let vGap = 36;
-  let minW = 128;
-  let maxW = 224;
+  let nodeH = 60;
+  let hGap = 24;
+  let vGap = 40;
+  let minW = 152;
+  let maxW = 240;
   let strokeWidth = 1.5;
-  let stackIndent = 18;
-  let stackTopGap = 10;
-  let stackVGap = 8;
+  let stackIndent = 20;
+  let stackTopGap = 12;
+  let stackVGap = 10;
 
   if (effBreadth > 9 || total > 45) {
-    nodeH = 46;
-    hGap = Math.max(10, 18 - Math.max(0, effBreadth - 9) * 2);
-    vGap = Math.max(20, 34 - Math.max(0, maxDepth - 3) * 3);
-    minW = 112;
-    maxW = 184;
-    strokeWidth = 1.1;
-    stackIndent = 15;
+    nodeH = 50;
+    hGap = Math.max(12, 18 - Math.max(0, effBreadth - 9) * 2);
+    vGap = Math.max(24, 34 - Math.max(0, maxDepth - 3) * 3);
+    minW = 124;
+    maxW = 196;
+    strokeWidth = 1.25;
+    stackIndent = 16;
     stackTopGap = 8;
     stackVGap = 6;
   } else if (effBreadth > 5 || total > 18) {
-    nodeH = 50;
-    hGap = 16;
-    vGap = 30;
-    minW = 124;
-    maxW = 208;
-    strokeWidth = 1.25;
-    stackIndent = 16;
-    stackTopGap = 9;
-    stackVGap = 7;
+    nodeH = 56;
+    hGap = 18;
+    vGap = 32;
+    minW = 140;
+    maxW = 220;
+    strokeWidth = 1.35;
+    stackIndent = 18;
+    stackTopGap = 10;
+    stackVGap = 8;
   }
 
   return {
@@ -201,12 +443,14 @@ export function computeLayoutParams(roots: OrgNodeData[]): LayoutParams {
 
 /** Estimate card width from name + position text. */
 export function estimateWidth(node: OrgNodeData, minW: number, maxW: number): number {
-  let w = 0;
-  for (const ch of node.name) w += /[\u4e00-\u9fff]/.test(ch) ? 13 : 7.5;
-  if (node.position) w += 48;
-  if (node.children?.length) w += 20; // expand/collapse chevron
-  // +62: role avatar (18) + gaps (12) + status dot (8) + horizontal padding (16) + slack
-  return Math.max(minW, Math.min(maxW, Math.ceil(w + 62)));
+  let nameW = 0;
+  for (const ch of node.name) nameW += /[\u4e00-\u9fff]/.test(ch) ? 13 : 7.5;
+  const posLabel = getPositionLabel(node.position, node.role);
+  let posW = 0;
+  for (const ch of posLabel.slice(0, 12)) posW += /[\u4e00-\u9fff]/.test(ch) ? 10.5 : 6;
+  const row1W = nameW + (node.children?.length ? 26 : 0) + 64;
+  const row2W = posW + 64;
+  return Math.max(minW, Math.min(maxW, Math.ceil(Math.max(row1W, row2W))));
 }
 
 function shiftNode(n: LayoutNode, dx: number): LayoutNode {

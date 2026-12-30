@@ -1,5 +1,30 @@
-import { ChevronsDownUp, ChevronsUpDown, Search, X } from "lucide-react";
-import { AnimatePresence, motion } from "motion/react";
+import {
+  AlertTriangle,
+  Bell,
+  Briefcase,
+  ChevronDown,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  ClipboardCheck,
+  Clock,
+  Code2,
+  Compass,
+  Crown,
+  FileSearch,
+  FlaskConical,
+  Gauge,
+  Maximize2,
+  Minus,
+  Plus,
+  Search,
+  Shield,
+  Terminal,
+  User,
+  Users,
+  X,
+} from "lucide-react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
   useCallback,
   useEffect,
@@ -15,22 +40,75 @@ import { LIVE_PHASE_LABEL, LIVE_PHASE_STYLE } from "../../utils/livePhase";
 import { getPositionLabel } from "../../utils/role-styles";
 import { useAlarmDisplay } from "./alarm";
 import {
-  ROLE_COLORS,
+  buildNodeAccessibleMeta,
   classifyAgentBucket,
   computeLayoutParams,
   computeOrgStats,
+  findAncestorIds,
+  getRoleIconKind,
+  getShortStatusCue,
   layoutHybridTree,
   measureTree,
+  resolveRoleColor,
   type AgentRuntimeSignals,
   type LayoutNode,
   type OrgNodeData,
   type OrgViewMode,
   type StatusFilter,
+  type StatusPillTone,
 } from "./layout";
-import { OrgConnectors } from "./OrgConnectors";
-import { OrgViewSwitch } from "./OrgViewSwitch";
+import { OrgConnectors, type ConnectorTone } from "./OrgConnectors";
+import {
+  ORG_VIEW_PANEL_IDS,
+  ORG_VIEW_TAB_IDS,
+  OrgViewSwitch,
+} from "./OrgViewSwitch";
 
 const INNER_PAD = 48;
+
+const STATUS_PILL_STYLE: Record<StatusPillTone, string> = {
+  error: "bg-g-red-bg text-g-red",
+  active: "bg-g-green-bg text-g-green",
+  warning: "bg-g-yellow-bg text-g-yellow",
+  info: "bg-g-blue-bg text-g-blue",
+  purple: "bg-g-purple-bg text-g-purple",
+  muted: "bg-g-bg-muted text-g-fg-3",
+};
+
+function RoleGlyph({
+  role,
+  position,
+  className,
+}: {
+  role: string;
+  position?: string;
+  className: string;
+}) {
+  switch (getRoleIconKind(role, position)) {
+    case "crown":
+      return <Crown className={className} aria-hidden="true" />;
+    case "users":
+      return <Users className={className} aria-hidden="true" />;
+    case "compass":
+      return <Compass className={className} aria-hidden="true" />;
+    case "briefcase":
+      return <Briefcase className={className} aria-hidden="true" />;
+    case "code":
+      return <Code2 className={className} aria-hidden="true" />;
+    case "flask":
+      return <FlaskConical className={className} aria-hidden="true" />;
+    case "search":
+      return <FileSearch className={className} aria-hidden="true" />;
+    case "shield":
+      return <Shield className={className} aria-hidden="true" />;
+    case "gauge":
+      return <Gauge className={className} aria-hidden="true" />;
+    case "terminal":
+      return <Terminal className={className} aria-hidden="true" />;
+    default:
+      return <User className={className} aria-hidden="true" />;
+  }
+}
 
 // ── Node Card (Architectural Hybrid Graph) ─────────────────────
 
@@ -42,12 +120,14 @@ function TreeNodeCard({
   isSpotlighted,
   hiddenChildCount,
   onSelect,
+  onFocusNode,
   onApproval,
   onToggle,
   expanded,
   signals,
   nodeH,
   alarm,
+  prefersReducedMotion,
 }: {
   node: LayoutNode;
   isRoot: boolean;
@@ -56,14 +136,16 @@ function TreeNodeCard({
   isSpotlighted: boolean;
   hiddenChildCount: number;
   onSelect: (id: string) => void;
+  onFocusNode: (node: LayoutNode) => void;
   onApproval: (id: string) => void;
   onToggle: () => void;
   expanded: boolean;
   signals: AgentRuntimeSignals;
   nodeH: number;
   alarm?: AgentAlarmInfo;
+  prefersReducedMotion: boolean;
 }) {
-  const compact = nodeH < 50;
+  const compact = nodeH <= 50;
   const hasError = !!signals.healthError;
   const dot = deriveAgentDot({
     healthError: signals.healthError,
@@ -71,50 +153,65 @@ function TreeNodeCard({
     disposition: signals.disposition,
     lifecycle: node.status,
   });
+  const statusCue = getShortStatusCue(node, signals);
   const hasChildren = !!node.children?.length;
   const positionLabel = getPositionLabel(node.position, node.role);
-  const accentColor = ROLE_COLORS[node.role] || "#6b7280";
+  const accentColor = resolveRoleColor(node.role, node.position);
   const alarmDisplay = useAlarmDisplay(alarm);
   const live = signals.live;
+  const accessible = buildNodeAccessibleMeta(node, signals, alarmDisplay?.label);
 
   const borderColor = hasError
-    ? "rgba(229,72,77,.62)"
+    ? "rgba(192,39,45,.58)"
     : isSelected
-      ? "rgba(79,70,229,.65)"
+      ? "rgba(79,70,229,.70)"
       : isSpotlighted
-        ? "rgba(79,70,229,.50)"
+        ? "rgba(79,70,229,.48)"
         : isRoot
-          ? "rgba(217,119,6,.42)"
+          ? "rgba(161,77,5,.38)"
           : signals.isProcessing
-            ? "rgba(24,154,82,.38)"
-            : "rgba(214,219,230,.95)";
+            ? "rgba(15,122,61,.40)"
+            : "rgba(211,215,225,.95)";
 
   const boxShadow = hasError
-    ? "0 0 0 3px rgba(229,72,77,.14), 0 4px 14px -2px rgba(229,72,77,.22)"
+    ? "0 0 0 3px rgba(192,39,45,.12), 0 4px 12px -2px rgba(192,39,45,.18)"
     : isSelected
-      ? "0 0 0 3px rgba(79,70,229,.14), 0 8px 20px -4px rgba(79,70,229,.18)"
+      ? "0 0 0 3px rgba(79,70,229,.16), 0 8px 20px -4px rgba(79,70,229,.18)"
       : isSpotlighted
         ? "0 0 0 3px rgba(79,70,229,.10), 0 6px 16px -4px rgba(23,25,35,.12)"
         : isRoot
-          ? "0 1px 2px rgba(23,25,35,.04), 0 6px 18px -6px rgba(217,119,6,.16)"
+          ? "0 1px 2px rgba(23,25,35,.05), 0 6px 16px -6px rgba(161,77,5,.16)"
           : "0 1px 2px rgba(23,25,35,.04), 0 2px 6px -2px rgba(23,25,35,.05)";
+
+  const topAccentColor = hasError
+    ? "#c0272d"
+    : isSelected
+      ? "#4f46e5"
+      : isRoot || hasChildren
+        ? accentColor
+        : null;
 
   return (
     <motion.div
-      onClick={(e) => {
-        e.stopPropagation();
-        onSelect(node.id);
-      }}
       data-interactive="true"
-      className="absolute cursor-pointer rounded-[11px] overflow-hidden hw-org-node group"
-      initial={{ x: node.x, y: node.y, opacity: 0 }}
-      animate={{ x: node.x, y: node.y, opacity: isDimmed ? 0.22 : 1 }}
+      data-selected={isSelected ? "true" : undefined}
+      className="absolute rounded-[11px] hw-org-node group"
+      initial={
+        prefersReducedMotion
+          ? { x: node.x, y: node.y, opacity: isDimmed ? 0.24 : 1 }
+          : { x: node.x, y: node.y, opacity: 0 }
+      }
+      animate={{ x: node.x, y: node.y, opacity: isDimmed ? 0.24 : 1 }}
       exit={{ opacity: 0, pointerEvents: "none" }}
-      transition={{
-        x: { type: "spring", stiffness: 340, damping: 34 },
-        y: { type: "spring", stiffness: 340, damping: 34 },
-        opacity: { duration: 0.18 },
-      }}
+      transition={
+        prefersReducedMotion
+          ? { duration: 0 }
+          : {
+              x: { type: "spring", stiffness: 340, damping: 34 },
+              y: { type: "spring", stiffness: 340, damping: 34 },
+              opacity: { duration: 0.18 },
+            }
+      }
       style={{
         left: 0,
         top: 0,
@@ -124,180 +221,207 @@ function TreeNodeCard({
         background: isSelected
           ? "linear-gradient(180deg, rgba(246,247,255,1) 0%, rgba(239,241,255,1) 100%)"
           : isRoot
-            ? "linear-gradient(180deg, rgba(255,254,250,1) 0%, rgba(255,255,255,1) 100%)"
+            ? "linear-gradient(180deg, rgba(255,253,248,1) 0%, rgba(255,255,255,1) 100%)"
             : "rgba(255,255,255,0.98)",
         boxShadow,
         textRendering: "optimizeLegibility",
         WebkitFontSmoothing: "antialiased",
       }}
     >
-      {/* Row 1: role avatar + name + expand/count + status dot */}
-      <div
-        className={`flex items-center ${
-          compact ? "gap-1 px-2 pt-1.5" : "gap-1.5 px-2.5 pt-1.5"
-        }`}
-      >
-        <span
-          className={`shrink-0 rounded-[6px] flex items-center justify-center font-semibold ${
-            compact ? "w-4 h-4 text-[10px]" : "w-[19px] h-[19px] text-[10px]"
-          }`}
-          style={{ background: `${accentColor}16`, color: accentColor }}
-        >
-          {node.name.charAt(0)}
-        </span>
-        <span
-          className={`font-semibold truncate ${
-            compact ? "text-[11px]" : "text-xs"
-          } ${isSelected ? "text-g-blue" : "text-g-fg"}`}
-        >
-          {node.name}
-        </span>
-        {hasError && (
-          <span
-            className="shrink-0 text-g-red flex items-center"
-            title={`模型/LLM 调用出错：${signals.healthError}`}
-          >
-            <svg
-              className={compact ? "w-2.5 h-2.5" : "w-3 h-3"}
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-              strokeWidth={2}
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z"
-              />
-            </svg>
-          </span>
-        )}
-        {hasChildren && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggle();
-            }}
-            title={expanded ? "收起下属" : `展开 ${hiddenChildCount} 名下属`}
-            className="text-g-fg-4 hover:text-g-fg hover:bg-g-bg-muted/80 rounded px-0.5 py-0.5 cursor-pointer shrink-0 flex items-center gap-0.5 transition-colors"
-          >
-            {!expanded && hiddenChildCount > 0 && (
-              <span className="text-[9px] font-semibold tabular-nums leading-none">
-                +{hiddenChildCount}
-              </span>
-            )}
-            <svg
-              className={compact ? "w-2.5 h-2.5" : "w-3 h-3"}
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-              strokeWidth={2.75}
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                d={expanded ? "M19 9l-7 7-7-7" : "M9 5l7 7-7 7"}
-              />
-            </svg>
-          </button>
-        )}
-        <span className="flex-1" />
-        {signals.hasUserPing && (
-          <span
-            className={`${
-              compact ? "w-1.5 h-1.5" : "w-1.5 h-1.5"
-            } bg-g-red rounded-full animate-pulse shrink-0`}
-          />
-        )}
-        <span
-          title={dot.title}
-          className={`rounded-full shrink-0 ${
-            compact ? "w-1.5 h-1.5" : "w-2 h-2"
-          } ${dot.dotClass}`}
-        />
-      </div>
+      {/* Full-card semantic primary button (avoids nested interactive elements) */}
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onSelect(node.id);
+        }}
+        onFocus={() => onFocusNode(node)}
+        aria-pressed={isSelected}
+        aria-current={isSelected ? "true" : undefined}
+        aria-label={accessible.ariaLabel}
+        title={accessible.tooltip}
+        className="absolute inset-0 w-full h-full rounded-[10px] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-g-blue focus-visible:ring-offset-2"
+      />
 
-      {/* Row 2: position badge + live phase + alarm + pending */}
-      <div
-        className={`flex items-center ${
-          compact ? "gap-1 px-2 pb-1.5 pt-0.5" : "gap-1 px-2.5 pb-1.5 pt-1"
-        }`}
-      >
-        {positionLabel ? (
+      {/* Clipped decorative hairline accent */}
+      {topAccentColor && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 h-[2px] rounded-t-[10px] overflow-hidden"
+          style={{
+            background: topAccentColor,
+            opacity: hasError || isSelected ? 0.9 : 0.65,
+          }}
+        />
+      )}
+
+      {/* Visual card body (clicks pass through to full-card button; sibling controls opt in) */}
+      <div className="relative pointer-events-none flex flex-col justify-between h-full">
+        {/* Row 1: role avatar + name + error + expand/count + attention/status */}
+        <div
+          className={`flex items-center ${
+            compact ? "gap-1 px-2 pt-1.5" : "gap-1.5 px-2.5 pt-2"
+          }`}
+        >
           <span
-            title={positionLabel}
-            className={`font-medium rounded-gm truncate ${
-              compact ? "text-[10px] px-1" : "text-[10px] px-1.5 py-px"
+            aria-hidden="true"
+            className={`shrink-0 rounded-gmSm flex items-center justify-center font-semibold ${
+              compact ? "w-4 h-4 text-[10px]" : "w-5 h-5 text-[10px]"
             }`}
             style={{
-              background: `${accentColor}12`,
+              background: `${accentColor}14`,
               color: accentColor,
+              boxShadow: `inset 0 0 0 1px ${accentColor}26`,
             }}
           >
-            {positionLabel}
+            {node.name.charAt(0)}
           </span>
-        ) : (
-          <span />
-        )}
-        {live && (
           <span
-            title={`${LIVE_PHASE_LABEL[live.phase]}${
-              live.detail ? `：${live.detail}` : ""
-            }${
-              live.since_ms
-                ? ` · ${Math.max(1, Math.floor((Date.now() - live.since_ms) / 1000))}s`
-                : ""
-            }`}
-            className={`shrink-0 font-medium rounded-gm leading-none flex items-center gap-0.5 ${
-              compact ? "text-[10px] px-1" : "text-[10px] px-1.5 py-px"
-            } ${LIVE_PHASE_STYLE[live.phase]}`}
+            className={`min-w-0 font-semibold truncate ${
+              compact ? "text-[11px]" : "text-xs"
+            } ${isSelected ? "text-g-blue" : "text-g-fg"}`}
           >
-            <span
-              className={`rounded-full bg-current ${
-                compact ? "w-1 h-1" : "w-1.5 h-1.5"
-              } ${live.phase === "llm" || live.phase === "subagent" ? "animate-pulse" : ""}`}
+            {node.name}
+          </span>
+          {hasError && (
+            <AlertTriangle
+              className={`${compact ? "w-3 h-3" : "w-3.5 h-3.5"} shrink-0 text-g-red`}
+              aria-hidden="true"
             />
-            {LIVE_PHASE_LABEL[live.phase]}
-          </span>
-        )}
-        <span className="flex-1" />
-        {alarmDisplay && (
-          <span
-            title={alarmDisplay.title}
-            className={`shrink-0 font-medium bg-g-blue-bg text-g-blue rounded-gm leading-none flex items-center gap-0.5 ${
-              compact ? "text-[10px] px-1 py-px" : "text-[10px] px-1 py-0.5"
-            }`}
-          >
-            <svg
-              className={compact ? "w-1.5 h-1.5" : "w-2 h-2"}
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-              strokeWidth={2.5}
+          )}
+          {hasChildren && (
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggle();
+              }}
+              aria-expanded={expanded}
+              aria-label={
+                expanded
+                  ? `收起 ${node.name} 的下属`
+                  : `展开 ${node.name} 的 ${hiddenChildCount} 名下属`
+              }
+              title={expanded ? "收起下属" : `展开 ${hiddenChildCount} 名下属`}
+              className="pointer-events-auto relative z-10 text-g-fg-3 hover:text-g-fg hover:bg-g-bg-muted rounded-gmSm px-1 py-0.5 cursor-pointer shrink-0 inline-flex items-center gap-0.5 transition-colors duration-gm-btn focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-g-blue"
             >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"
-              />
-            </svg>
-            {alarmDisplay.label}
-          </span>
-        )}
-        {signals.pendingCount > 0 && (
+              {!expanded && hiddenChildCount > 0 && (
+                <span className="text-[10px] font-semibold tabular-nums leading-none whitespace-nowrap">
+                  +{hiddenChildCount}
+                </span>
+              )}
+              {expanded ? (
+                <ChevronDown
+                  className={compact ? "w-3 h-3" : "w-3.5 h-3.5"}
+                  aria-hidden="true"
+                />
+              ) : (
+                <ChevronRight
+                  className={compact ? "w-3 h-3" : "w-3.5 h-3.5"}
+                  aria-hidden="true"
+                />
+              )}
+            </button>
+          )}
+          <span className="flex-1" />
+          {signals.hasUserPing && (
+            <Bell
+              className="w-3 h-3 text-g-red animate-pulse shrink-0"
+              aria-hidden="true"
+            />
+          )}
           <span
-            onClick={(e) => {
-              e.stopPropagation();
-              onApproval(node.id);
-            }}
-            className={`shrink-0 font-semibold bg-g-yellow-bg text-g-yellow rounded-gm cursor-pointer hover:bg-g-yellow/20 leading-none ${
-              compact ? "text-[10px] px-1 py-px" : "text-[10px] px-1.5 py-0.5"
-            }`}
-          >
-            {signals.pendingCount}
-          </span>
-        )}
+            aria-hidden="true"
+            className={`rounded-full shrink-0 ${
+              compact ? "w-1.5 h-1.5" : "w-2 h-2"
+            } ${dot.dotClass}`}
+          />
+        </div>
+
+        {/* Row 2: role pill (icon + label) + live phase / status cue + alarm + pending */}
+        <div
+          className={`flex items-center min-w-0 ${
+            compact ? "gap-1 px-2 pb-1.5 pt-0.5" : "gap-1.5 px-2.5 pb-2 pt-1"
+          }`}
+        >
+          {positionLabel ? (
+            <span
+              className={`inline-flex items-center gap-1 font-medium rounded-gmSm min-w-0 leading-none ${
+                compact ? "text-[10px] px-1 py-0.5" : "text-[10px] px-1.5 py-0.5"
+              }`}
+              style={{
+                background: `${accentColor}12`,
+                color: accentColor,
+              }}
+            >
+              <RoleGlyph
+                role={node.role}
+                position={node.position}
+                className="w-2.5 h-2.5 shrink-0"
+              />
+              <span className="truncate whitespace-nowrap">{positionLabel}</span>
+            </span>
+          ) : (
+            <span />
+          )}
+
+          {live ? (
+            <span
+              className={`shrink-0 whitespace-nowrap font-medium rounded-gmSm leading-none inline-flex items-center gap-1 ${
+                compact ? "text-[10px] px-1 py-0.5" : "text-[10px] px-1.5 py-0.5"
+              } ${LIVE_PHASE_STYLE[live.phase]}`}
+            >
+              <span
+                aria-hidden="true"
+                className={`rounded-full bg-current shrink-0 ${
+                  compact ? "w-1 h-1" : "w-1.5 h-1.5"
+                } ${live.phase === "llm" || live.phase === "subagent" ? "animate-pulse" : ""}`}
+              />
+              {LIVE_PHASE_LABEL[live.phase]}
+            </span>
+          ) : statusCue.prominent ? (
+            <span
+              className={`shrink-0 whitespace-nowrap font-medium rounded-gmSm leading-none inline-flex items-center gap-0.5 ${
+                compact ? "text-[10px] px-1 py-0.5" : "text-[10px] px-1.5 py-0.5"
+              } ${STATUS_PILL_STYLE[statusCue.tone]}`}
+            >
+              {statusCue.label}
+            </span>
+          ) : null}
+
+          <span className="flex-1" />
+
+          {alarmDisplay && (
+            <span
+              className={`shrink-0 whitespace-nowrap font-medium bg-g-blue-bg text-g-blue rounded-gmSm leading-none inline-flex items-center gap-0.5 tabular-nums ${
+                compact ? "text-[10px] px-1 py-0.5" : "text-[10px] px-1.5 py-0.5"
+              }`}
+            >
+              <Clock className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+              {alarmDisplay.label}
+            </span>
+          )}
+
+          {signals.pendingCount > 0 && (
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onApproval(node.id);
+              }}
+              aria-label={`${node.name} 有 ${signals.pendingCount} 项待审批，点击处理`}
+              title={`${signals.pendingCount} 项待审批，点击处理`}
+              className={`pointer-events-auto relative z-10 shrink-0 whitespace-nowrap font-semibold bg-g-yellow-bg text-g-yellow border border-g-yellow/25 hover:bg-g-yellow/15 rounded-gmSm cursor-pointer leading-none inline-flex items-center gap-0.5 tabular-nums transition-colors duration-gm-btn focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-g-blue ${
+                compact ? "text-[10px] px-1 py-0.5" : "text-[10px] px-1.5 py-0.5"
+              }`}
+            >
+              <ClipboardCheck className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+              {signals.pendingCount}
+            </button>
+          )}
+        </div>
       </div>
     </motion.div>
   );
@@ -309,51 +433,63 @@ function ZoomControls({
   scale,
   onZoomIn,
   onZoomOut,
+  onResetZoom,
   onFit,
 }: {
   scale: number;
   onZoomIn: () => void;
   onZoomOut: () => void;
+  onResetZoom: () => void;
   onFit: () => void;
 }) {
+  const pct = Math.round(scale * 100);
   return (
     <div
       data-interactive="true"
+      role="group"
+      aria-label="画布缩放控制"
       onPointerDown={(e) => e.stopPropagation()}
-      className="absolute bottom-3 right-3 flex items-center gap-0.5 glass rounded-gm border border-g-border/80 p-0.5 z-20 shadow-gm-md"
+      className="absolute bottom-3 right-3 flex items-center gap-0.5 glass rounded-gm border border-g-border/80 p-1 z-20 shadow-gm-md"
     >
-      {[
-        { label: "−", onClick: onZoomOut, title: "缩小" },
-        null,
-        {
-          label: `${Math.round(scale * 100)}%`,
-          onClick: onFit,
-          title: "当前缩放（点击适应屏幕）",
-          isText: true,
-        },
-        null,
-        { label: "+", onClick: onZoomIn, title: "放大" },
-        null,
-        { label: "⊡", onClick: onFit, title: "适应屏幕" },
-      ].map((btn, i) =>
-        btn === null ? (
-          <div key={i} className="w-px h-4 bg-g-border" />
-        ) : (
-          <button
-            key={i}
-            type="button"
-            onClick={btn.onClick}
-            title={btn.title}
-            className={`rounded-gm text-g-fg-3 hover:text-g-fg hover:bg-g-bg-soft transition-colors flex items-center justify-center ${
-              "isText" in btn && btn.isText
-                ? "text-[10px] px-1.5 py-1 min-w-[40px] font-mono"
-                : "w-7 h-7 text-sm"
-            }`}
-          >
-            {btn.label}
-          </button>
-        ),
-      )}
+      <button
+        type="button"
+        onClick={onZoomOut}
+        title="缩小画布"
+        aria-label="缩小画布"
+        className="w-7 h-7 rounded-gmSm text-g-fg-3 hover:text-g-fg hover:bg-g-bg-soft active:scale-95 transition-transform duration-gm-btn flex items-center justify-center"
+      >
+        <Minus className="w-3.5 h-3.5" aria-hidden="true" />
+      </button>
+      <div className="w-px h-4 bg-g-border" aria-hidden="true" />
+      <button
+        type="button"
+        onClick={onResetZoom}
+        title="重置缩放为 100%"
+        aria-label={`当前缩放 ${pct}%，点击重置为 100%`}
+        className="h-7 min-w-[44px] px-1.5 rounded-gmSm text-[11px] font-mono tabular-nums whitespace-nowrap text-g-fg-2 hover:text-g-fg hover:bg-g-bg-soft active:scale-95 transition-transform duration-gm-btn flex items-center justify-center"
+      >
+        {pct}%
+      </button>
+      <div className="w-px h-4 bg-g-border" aria-hidden="true" />
+      <button
+        type="button"
+        onClick={onZoomIn}
+        title="放大画布"
+        aria-label="放大画布"
+        className="w-7 h-7 rounded-gmSm text-g-fg-3 hover:text-g-fg hover:bg-g-bg-soft active:scale-95 transition-transform duration-gm-btn flex items-center justify-center"
+      >
+        <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+      </button>
+      <div className="w-px h-4 bg-g-border" aria-hidden="true" />
+      <button
+        type="button"
+        onClick={onFit}
+        title="适应画布"
+        aria-label="适应画布"
+        className="w-7 h-7 rounded-gmSm text-g-fg-3 hover:text-g-fg hover:bg-g-bg-soft active:scale-95 transition-transform duration-gm-btn flex items-center justify-center"
+      >
+        <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
+      </button>
     </div>
   );
 }
@@ -370,6 +506,7 @@ interface OrgGraphViewProps {
   onApproval: (id: string) => void;
   viewMode: OrgViewMode;
   onViewModeChange: (mode: OrgViewMode) => void;
+  hasMeetingBadge?: boolean;
 }
 
 function countDescendants(node: LayoutNode): number {
@@ -391,7 +528,9 @@ export function OrgGraphView({
   onApproval,
   viewMode,
   onViewModeChange,
+  hasMeetingBadge,
 }: OrgGraphViewProps) {
+  const prefersReducedMotion = !!useReducedMotion();
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -405,9 +544,17 @@ export function OrgGraphView({
     startTy: number;
   } | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const hudRef = useRef<HTMLDivElement>(null);
+  const userNavigatedRef = useRef(false);
+  const glideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const stats = useMemo(() => computeOrgStats(roots, getSignals), [roots, getSignals]);
   const params = useMemo(() => computeLayoutParams(roots), [roots]);
+
+  const selectedChainIds = useMemo(
+    () => findAncestorIds(roots, selectedAgentId),
+    [roots, selectedAgentId],
+  );
 
   const layoutData = useMemo(() => {
     if (!roots.length) return { centeredRoots: [] as LayoutNode[], maxW: 0, maxH: 0 };
@@ -459,6 +606,7 @@ export function OrgGraphView({
     collapsibleLeadIds.every((id) => collapsed.has(id));
 
   const toggleAllLeads = useCallback(() => {
+    userNavigatedRef.current = false;
     setCollapsed((prev) => {
       if (allLeadsCollapsed) return new Set();
       const next = new Set(prev);
@@ -535,15 +683,37 @@ export function OrgGraphView({
     return { x1, y1, x2, y2 };
   }, [visible, params.nodeH]);
 
+  const triggerCameraGlide = useCallback(() => {
+    if (prefersReducedMotion) return;
+    if (glideTimerRef.current) clearTimeout(glideTimerRef.current);
+    setIsCameraGliding(true);
+    glideTimerRef.current = setTimeout(() => {
+      setIsCameraGliding(false);
+      glideTimerRef.current = null;
+    }, 240);
+  }, [prefersReducedMotion]);
+
+  useEffect(() => {
+    return () => {
+      if (glideTimerRef.current) clearTimeout(glideTimerRef.current);
+    };
+  }, []);
+
+  const getSafeTopClearance = useCallback(() => {
+    const hudH = hudRef.current?.offsetHeight ?? 44;
+    const baseTop = hasMeetingBadge ? 44 : 10;
+    return baseTop + hudH + 16;
+  }, [hasMeetingBadge]);
+
   const computeFitTransform = useCallback(() => {
     const el = containerRef.current;
     if (!el || !bounds) return null;
     const vw = el.clientWidth;
     const vh = el.clientHeight;
     if (vw === 0 || vh === 0) return null;
-    const padX = 44;
-    const padTop = 64; // clear floating glass HUD
-    const padBottom = 52;
+    const padX = 36;
+    const padTop = getSafeTopClearance();
+    const padBottom = 56;
     const bw = bounds.x2 - bounds.x1;
     const bh = bounds.y2 - bounds.y1;
     if (bw <= 0 || bh <= 0) return null;
@@ -561,7 +731,7 @@ export function OrgGraphView({
       tx: vw / 2 - (INNER_PAD + cx) * scale,
       ty: centerY - (INNER_PAD + cy) * scale,
     };
-  }, [bounds]);
+  }, [bounds, getSafeTopClearance]);
 
   /** Smoothly fly camera to center a specific LayoutNode (used by Search Enter). */
   const focusNode = useCallback(
@@ -574,27 +744,69 @@ export function OrgGraphView({
       const targetScale = Math.max(transform.scale, 1.05);
       const cx = node.x + node.w / 2;
       const cy = node.y + params.nodeH / 2;
-      setIsCameraGliding(true);
+      triggerCameraGlide();
       setTransform({
         scale: targetScale,
         tx: vw / 2 - (INNER_PAD + cx) * targetScale,
         ty: vh / 2 - (INNER_PAD + cy) * targetScale,
       });
-      setTimeout(() => setIsCameraGliding(false), 260);
     },
-    [transform.scale, params.nodeH],
+    [transform.scale, params.nodeH, triggerCameraGlide],
   );
+
+  /** WCAG 2.2 AA Focus Not Obscured: pan only if focused node is outside safe viewport. */
+  const ensureNodeInView = useCallback(
+    (node: LayoutNode) => {
+      const el = containerRef.current;
+      if (!el) return;
+      const vw = el.clientWidth;
+      const vh = el.clientHeight;
+      if (vw === 0 || vh === 0) return;
+      const safeTop = getSafeTopClearance();
+      const safeBottom = vh - 56;
+      const safeLeft = 16;
+      const safeRight = vw - 16;
+
+      setTransform((prev) => {
+        const sx1 = prev.tx + (INNER_PAD + node.x) * prev.scale;
+        const sy1 = prev.ty + (INNER_PAD + node.y) * prev.scale;
+        const sx2 = sx1 + node.w * prev.scale;
+        const sy2 = sy1 + params.nodeH * prev.scale;
+
+        let dx = 0;
+        let dy = 0;
+        if (sx1 < safeLeft) dx = safeLeft - sx1;
+        else if (sx2 > safeRight) dx = safeRight - sx2;
+        if (sy1 < safeTop) dy = safeTop - sy1;
+        else if (sy2 > safeBottom) dy = safeBottom - sy2;
+
+        if (dx === 0 && dy === 0) return prev;
+        triggerCameraGlide();
+        return {
+          ...prev,
+          tx: prev.tx + dx,
+          ty: prev.ty + dy,
+        };
+      });
+    },
+    [getSafeTopClearance, params.nodeH, triggerCameraGlide],
+  );
+
+  // Reset manual-pan memory when switching projects
+  useEffect(() => {
+    userNavigatedRef.current = false;
+  }, [selectedProjectId]);
 
   const treeW = layoutData.maxW;
   const treeH = layoutData.maxH;
   useLayoutEffect(() => {
-    if (!roots.length) return;
+    if (!roots.length || userNavigatedRef.current) return;
     const rafId = requestAnimationFrame(() => {
       const t = computeFitTransform();
       if (t) setTransform(t);
     });
     return () => cancelAnimationFrame(rafId);
-  }, [roots.length, selectedProjectId, treeW, treeH, allLeadsCollapsed]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [roots.length, selectedProjectId, treeW, treeH, allLeadsCollapsed, hasMeetingBadge]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const el = containerRef.current;
@@ -607,8 +819,10 @@ export function OrgGraphView({
       if (Math.abs(w - prevW) > 2 || Math.abs(h - prevH) > 2) {
         prevW = w;
         prevH = h;
-        const t = computeFitTransform();
-        if (t) setTransform(t);
+        if (!userNavigatedRef.current) {
+          const t = computeFitTransform();
+          if (t) setTransform(t);
+        }
       }
     });
     ro.observe(el);
@@ -620,6 +834,7 @@ export function OrgGraphView({
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
+      userNavigatedRef.current = true;
       const rect = el.getBoundingClientRect();
       const cx = e.clientX - rect.left;
       const cy = e.clientY - rect.top;
@@ -659,6 +874,9 @@ export function OrgGraphView({
   const handlePointerMove = useCallback((e: React.PointerEvent) => {
     const d = dragRef.current;
     if (!d) return;
+    if (Math.abs(e.clientX - d.startX) > 3 || Math.abs(e.clientY - d.startY) > 3) {
+      userNavigatedRef.current = true;
+    }
     setTransform((prev) => ({
       ...prev,
       tx: d.startTx + (e.clientX - d.startX),
@@ -672,15 +890,34 @@ export function OrgGraphView({
   }, []);
 
   const fitToView = useCallback(() => {
+    userNavigatedRef.current = false;
     const t = computeFitTransform();
     if (t) {
-      setIsCameraGliding(true);
+      triggerCameraGlide();
       setTransform(t);
-      setTimeout(() => setIsCameraGliding(false), 240);
     }
-  }, [computeFitTransform]);
+  }, [computeFitTransform, triggerCameraGlide]);
+
+  const resetZoom = useCallback(() => {
+    userNavigatedRef.current = true;
+    triggerCameraGlide();
+    setTransform((p) => {
+      const el = containerRef.current;
+      if (!el) return { ...p, scale: 1 };
+      const cx = el.clientWidth / 2;
+      const cy = el.clientHeight / 2;
+      const wx = (cx - p.tx) / p.scale - INNER_PAD;
+      const wy = (cy - p.ty) / p.scale - INNER_PAD;
+      return {
+        scale: 1,
+        tx: cx - (INNER_PAD + wx),
+        ty: cy - (INNER_PAD + wy),
+      };
+    });
+  }, [triggerCameraGlide]);
 
   const zoomIn = useCallback(() => {
+    userNavigatedRef.current = true;
     setTransform((p) => {
       const el = containerRef.current;
       if (!el) return p;
@@ -698,6 +935,7 @@ export function OrgGraphView({
   }, []);
 
   const zoomOut = useCallback(() => {
+    userNavigatedRef.current = true;
     setTransform((p) => {
       const el = containerRef.current;
       if (!el) return p;
@@ -721,18 +959,21 @@ export function OrgGraphView({
   }, [visible]);
 
   const getEdgeTone = useCallback(
-    (childId: string): "error" | "selected" | "active" | "normal" => {
+    (childId: string): ConnectorTone => {
       const n = nodeById.get(childId);
       if (!n) return "normal";
       const sig = getSignals(n);
       if (sig.healthError) return "error";
-      if (selectedAgentId === childId) return "selected";
-      if (sig.isProcessing || (sig.live?.phase && sig.live.phase !== "idle" && sig.live.phase !== "waiting")) {
+      if (selectedChainIds.has(childId)) return "selected";
+      if (
+        sig.isProcessing ||
+        (sig.live?.phase && sig.live.phase !== "idle" && sig.live.phase !== "waiting")
+      ) {
         return "active";
       }
       return "normal";
     },
-    [nodeById, getSignals, selectedAgentId],
+    [nodeById, getSignals, selectedChainIds],
   );
 
   const hudPills: Array<{
@@ -759,214 +1000,254 @@ export function OrgGraphView({
   return (
     <div
       ref={containerRef}
-      className={`w-full h-full overflow-hidden relative select-none hw-tab-in ${
+      className={`w-full h-full overflow-hidden relative select-none hw-tab-in bg-app-tint ${
         isDragging ? "cursor-grabbing" : "cursor-grab"
       }`}
-      style={{
-        touchAction: "none",
-        backgroundColor: "#fafbfd",
-        backgroundImage: "radial-gradient(rgba(148, 163, 184, 0.28) 1px, transparent 1px)",
-        backgroundSize: "20px 20px",
-      }}
+      style={{ touchAction: "none" }}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
     >
-      {/* Floating top-left glass Spotlight HUD */}
+      {/* Unified responsive floating HUD (reflows cleanly without overlapping on narrow panes) */}
       <div
-        data-interactive="true"
-        onPointerDown={(e) => e.stopPropagation()}
-        className="absolute top-2.5 left-3 z-20 flex items-center gap-0.5 glass rounded-full border border-g-border/80 px-1.5 py-1 shadow-gm-sm"
+        ref={hudRef}
+        className={`absolute inset-x-3 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-none ${
+          hasMeetingBadge ? "top-11" : "top-2.5"
+        }`}
       >
-        {hudPills
-          .filter((p) => !p.hidden)
-          .map((pill) => {
-            const active = statusFilter === pill.key;
-            return (
-              <button
-                key={pill.key}
-                type="button"
-                onClick={() =>
-                  setStatusFilter((curr) =>
-                    curr === pill.key && pill.key !== "all" ? "all" : pill.key,
-                  )
-                }
-                title={
-                  pill.key === "all"
-                    ? "显示全部成员"
-                    : `聚光高亮「${pill.label}」成员（保留架构连线）`
-                }
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium transition-colors tabular-nums ${
-                  active
-                    ? pill.alert
-                      ? "bg-g-red text-white shadow-sm"
-                      : "bg-g-fg text-white shadow-sm"
-                    : pill.alert
-                      ? "bg-g-red/10 text-g-red hover:bg-g-red/15"
-                      : "text-g-fg-3 hover:text-g-fg hover:bg-g-bg-muted/70"
-                }`}
-              >
-                {pill.dotClass && (
+        {/* Status filter pills */}
+        <div
+          data-interactive="true"
+          role="group"
+          aria-label="成员状态筛选"
+          onPointerDown={(e) => e.stopPropagation()}
+          className="pointer-events-auto flex flex-wrap items-center gap-0.5 glass rounded-full border border-g-border/80 px-1.5 py-1 shadow-gm-sm"
+        >
+          {hudPills
+            .filter((p) => !p.hidden)
+            .map((pill) => {
+              const active = statusFilter === pill.key;
+              return (
+                <button
+                  key={pill.key}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() =>
+                    setStatusFilter((curr) =>
+                      curr === pill.key && pill.key !== "all" ? "all" : pill.key,
+                    )
+                  }
+                  title={
+                    pill.key === "all"
+                      ? "显示全部成员"
+                      : `聚光高亮「${pill.label}」成员（保留架构连线）`
+                  }
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium whitespace-nowrap transition-colors duration-gm-btn tabular-nums ${
+                    active
+                      ? pill.alert
+                        ? "bg-g-red text-white shadow-gm-sm"
+                        : "bg-g-fg text-white shadow-gm-sm"
+                      : pill.alert
+                        ? "bg-g-red-bg text-g-red hover:bg-g-red/15"
+                        : "text-g-fg-3 hover:text-g-fg hover:bg-g-bg-muted/80"
+                  }`}
+                >
+                  {pill.alert ? (
+                    <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  ) : pill.dotClass ? (
+                    <span
+                      aria-hidden="true"
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                        active ? "bg-white" : pill.dotClass
+                      }`}
+                    />
+                  ) : null}
+                  <span>{pill.label}</span>
                   <span
-                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                      active ? "bg-white" : pill.dotClass
+                    className={`text-[10px] ${
+                      active ? "text-white" : "text-g-fg-4"
                     }`}
-                  />
-                )}
-                <span>{pill.label}</span>
-                <span className={active ? "text-white/80 text-[10px]" : "text-g-fg-4 text-[10px]"}>
-                  {pill.count}
-                </span>
-              </button>
-            );
-          })}
-      </div>
-
-      {/* Floating top-right glass Find + Fold + Switch HUD */}
-      <div
-        data-interactive="true"
-        onPointerDown={(e) => e.stopPropagation()}
-        className="absolute top-2.5 right-3 z-20 flex items-center gap-1.5"
-      >
-        {/* Instant Spotlight Search (Enter jumps camera to first match) */}
-        <div className="relative flex items-center glass rounded-full border border-g-border/80 shadow-gm-sm">
-          <Search className="w-3 h-3 text-g-fg-4 absolute left-2.5 pointer-events-none" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (isImeComposing(e)) return;
-              if (e.key === "Escape" && searchQuery) {
-                setSearchQuery("");
-              } else if (e.key === "Enter" && matchedIds && matchedIds.size > 0) {
-                const firstHit = visible.find((n) => matchedIds.has(n.id));
-                if (firstHit) {
-                  focusNode(firstHit);
-                  onSelect(firstHit.id);
-                }
-              }
-            }}
-            placeholder="定位成员…"
-            aria-label="在架构图中定位成员"
-            className="w-28 focus:w-40 pl-7 pr-6 py-1 text-[11px] bg-transparent rounded-full text-g-fg placeholder-g-fg-4 focus:outline-none transition-all duration-150"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery("")}
-              title="清空"
-              className="absolute right-2 text-g-fg-4 hover:text-g-fg"
-            >
-              <X className="w-3 h-3" />
-            </button>
-          )}
+                  >
+                    {pill.count}
+                  </span>
+                </button>
+              );
+            })}
         </div>
 
-        {/* Fold / unfold all mid-level leaf columns */}
-        {collapsibleLeadIds.length > 0 && (
-          <button
-            type="button"
-            onClick={toggleAllLeads}
-            title={allLeadsCollapsed ? "展开所有下属成员" : "折叠下属，只看管理骨架"}
-            className="glass rounded-full border border-g-border/80 shadow-gm-sm px-2 py-1 text-[11px] text-g-fg-3 hover:text-g-fg hover:bg-white/90 transition-colors inline-flex items-center gap-1"
-          >
-            {allLeadsCollapsed ? (
-              <ChevronsUpDown className="w-3.5 h-3.5" />
-            ) : (
-              <ChevronsDownUp className="w-3.5 h-3.5" />
+        {/* Search + Fold + ViewSwitch cluster */}
+        <div
+          data-interactive="true"
+          onPointerDown={(e) => e.stopPropagation()}
+          className="pointer-events-auto flex flex-wrap items-center gap-1.5 ml-auto"
+        >
+          {/* Instant Spotlight Search (Enter jumps camera to first match) */}
+          <div className="relative flex items-center glass rounded-full border border-g-border/80 shadow-gm-sm focus-within:border-g-blue focus-within:ring-2 focus-within:ring-g-blue/20 focus-within:bg-g-bg transition-colors duration-gm-btn">
+            <Search
+              className="w-3.5 h-3.5 text-g-fg-4 absolute left-2.5 pointer-events-none"
+              aria-hidden="true"
+            />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (isImeComposing(e)) return;
+                if (e.key === "Escape" && searchQuery) {
+                  setSearchQuery("");
+                } else if (e.key === "Enter" && matchedIds && matchedIds.size > 0) {
+                  const firstHit = visible.find((n) => matchedIds.has(n.id));
+                  if (firstHit) {
+                    focusNode(firstHit);
+                    onSelect(firstHit.id);
+                  }
+                }
+              }}
+              placeholder="定位成员…"
+              aria-label="在架构图中定位成员"
+              className="w-32 sm:w-36 pl-7 pr-6 py-1 text-[11px] bg-transparent rounded-full text-g-fg placeholder-g-fg-4 focus:outline-none"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                title="清空搜索"
+                aria-label="清空搜索"
+                className="absolute right-1.5 p-0.5 rounded-full text-g-fg-4 hover:text-g-fg hover:bg-g-bg-muted/80 transition-colors duration-gm-btn"
+              >
+                <X className="w-3 h-3" aria-hidden="true" />
+              </button>
             )}
-            <span className="hidden sm:inline">
-              {allLeadsCollapsed ? "展开全员" : "只看骨架"}
-            </span>
-          </button>
-        )}
+          </div>
 
-        <OrgViewSwitch
-          viewMode={viewMode}
-          onChange={onViewModeChange}
-          className="glass shadow-gm-sm"
-        />
+          {/* Fold / unfold all mid-level leaf columns */}
+          {collapsibleLeadIds.length > 0 && (
+            <button
+              type="button"
+              onClick={toggleAllLeads}
+              aria-pressed={allLeadsCollapsed}
+              aria-label={allLeadsCollapsed ? "展开所有下属成员" : "折叠下属，只看管理骨架"}
+              title={allLeadsCollapsed ? "展开所有下属成员" : "折叠下属，只看管理骨架"}
+              className={`glass rounded-full border shadow-gm-sm px-2.5 py-1 text-[11px] font-medium whitespace-nowrap transition-colors duration-gm-btn inline-flex items-center gap-1 ${
+                allLeadsCollapsed
+                  ? "border-g-blue/50 text-g-blue bg-g-blue-bg/90"
+                  : "border-g-border/80 text-g-fg-3 hover:text-g-fg hover:bg-g-bg"
+              }`}
+            >
+              {allLeadsCollapsed ? (
+                <ChevronsUpDown className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <ChevronsDownUp className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              )}
+              <span className="hidden sm:inline">
+                {allLeadsCollapsed ? "展开全员" : "只看骨架"}
+              </span>
+            </button>
+          )}
+
+          <OrgViewSwitch
+            viewMode={viewMode}
+            onChange={onViewModeChange}
+            className="glass shadow-gm-sm"
+          />
+        </div>
       </div>
+
+      {/* Screen reader status summary when spotlight filtering */}
+      <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {isSpotlightActive && matchedIds
+          ? `已筛选出 ${matchedIds.size} 名成员，共 ${stats.total} 名`
+          : ""}
+      </span>
 
       {/* Main pan/zoom canvas */}
       <div
-        className="absolute"
-        style={{
-          transform: `translate3d(${Math.round(transform.tx)}px, ${Math.round(
-            transform.ty,
-          )}px, 0) scale(${transform.scale})`,
-          transformOrigin: "0 0",
-          transition: isCameraGliding
-            ? "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)"
-            : undefined,
-        }}
+        role="tabpanel"
+        id={ORG_VIEW_PANEL_IDS.graph}
+        aria-labelledby={ORG_VIEW_TAB_IDS.graph}
+        className="w-full h-full relative"
       >
         <div
-          className="relative"
+          className="absolute"
           style={{
-            width: Math.max(layoutData.maxW + INNER_PAD * 2, 400),
-            height: Math.max(layoutData.maxH + INNER_PAD * 2, 300),
-            padding: INNER_PAD,
+            transform: `translate3d(${Math.round(transform.tx)}px, ${Math.round(
+              transform.ty,
+            )}px, 0) scale(${transform.scale})`,
+            transformOrigin: "0 0",
+            transition:
+              isCameraGliding && !prefersReducedMotion
+                ? "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)"
+                : undefined,
           }}
         >
           <div
             className="relative"
-            style={{ width: layoutData.maxW, height: layoutData.maxH }}
+            style={{
+              width: Math.max(layoutData.maxW + INNER_PAD * 2, 400),
+              height: Math.max(layoutData.maxH + INNER_PAD * 2, 300),
+              padding: INNER_PAD,
+            }}
           >
             <div
-              key={`${params.nodeH}|${visible.map((n) => `${n.id}:${n.x}:${n.y}`).join(",")}`}
-              className="hw-org-lines"
+              className="relative"
+              style={{ width: layoutData.maxW, height: layoutData.maxH }}
             >
-              {connectors.map(({ parent, children }) => {
-                const anyHit =
-                  !matchedIds ||
-                  matchedIds.has(parent.id) ||
-                  children.some((c) => matchedIds.has(c.id));
-                return (
-                  <OrgConnectors
-                    key={parent.id}
-                    parent={parent}
-                    children={children}
-                    nodeH={params.nodeH}
-                    strokeWidth={params.strokeWidth}
-                    getEdgeTone={getEdgeTone}
-                    dimmed={isSpotlightActive && !anyHit}
-                  />
-                );
-              })}
-            </div>
+              <div
+                key={`${params.nodeH}|${visible.map((n) => `${n.id}:${n.x}:${n.y}`).join(",")}`}
+                className="hw-org-lines"
+              >
+                {connectors.map(({ parent, children }) => {
+                  const anyHit =
+                    !matchedIds ||
+                    matchedIds.has(parent.id) ||
+                    children.some((c) => matchedIds.has(c.id));
+                  return (
+                    <OrgConnectors
+                      key={parent.id}
+                      parent={parent}
+                      children={children}
+                      nodeH={params.nodeH}
+                      strokeWidth={params.strokeWidth}
+                      getEdgeTone={getEdgeTone}
+                      dimmed={isSpotlightActive && !anyHit}
+                    />
+                  );
+                })}
+              </div>
 
-            <AnimatePresence initial={false}>
-              {visible.map((n) => {
-                const isHit = !matchedIds || matchedIds.has(n.id);
-                return (
-                  <TreeNodeCard
-                    key={n.id}
-                    node={n}
-                    isRoot={rootIds.has(n.id)}
-                    isSelected={selectedAgentId === n.id}
-                    isDimmed={isSpotlightActive && !isHit}
-                    isSpotlighted={isSpotlightActive && isHit}
-                    hiddenChildCount={countDescendants(n)}
-                    onSelect={onSelect}
-                    onApproval={onApproval}
-                    signals={getSignals(n)}
-                    onToggle={() => {
-                      setCollapsed((prev) => {
-                        const next = new Set(prev);
-                        if (next.has(n.id)) next.delete(n.id);
-                        else next.add(n.id);
-                        return next;
-                      });
-                    }}
-                    expanded={isSpotlightActive || !collapsed.has(n.id)}
-                    nodeH={params.nodeH}
-                    alarm={agentAlarms[n.id]}
-                  />
-                );
-              })}
-            </AnimatePresence>
+              <AnimatePresence initial={false}>
+                {visible.map((n) => {
+                  const isHit = !matchedIds || matchedIds.has(n.id);
+                  return (
+                    <TreeNodeCard
+                      key={n.id}
+                      node={n}
+                      isRoot={rootIds.has(n.id)}
+                      isSelected={selectedAgentId === n.id}
+                      isDimmed={isSpotlightActive && !isHit}
+                      isSpotlighted={isSpotlightActive && isHit}
+                      hiddenChildCount={countDescendants(n)}
+                      onSelect={onSelect}
+                      onFocusNode={ensureNodeInView}
+                      onApproval={onApproval}
+                      signals={getSignals(n)}
+                      onToggle={() => {
+                        setCollapsed((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(n.id)) next.delete(n.id);
+                          else next.add(n.id);
+                          return next;
+                        });
+                      }}
+                      expanded={isSpotlightActive || !collapsed.has(n.id)}
+                      nodeH={params.nodeH}
+                      alarm={agentAlarms[n.id]}
+                      prefersReducedMotion={prefersReducedMotion}
+                    />
+                  );
+                })}
+              </AnimatePresence>
+            </div>
           </div>
         </div>
       </div>
@@ -975,8 +1256,9 @@ export function OrgGraphView({
       {isSpotlightActive && matchedIds && matchedIds.size === 0 && (
         <div
           data-interactive="true"
+          role="status"
           onPointerDown={(e) => e.stopPropagation()}
-          className="absolute bottom-3 left-3 z-20 glass rounded-full border border-g-border/80 shadow-gm-md px-3 py-1.5 text-xs text-g-fg-3 flex items-center gap-2"
+          className="absolute bottom-3 left-3 z-20 glass rounded-full border border-g-border/80 shadow-gm-md px-3 py-1.5 text-xs text-g-fg-2 flex items-center gap-2"
         >
           <span>无匹配成员</span>
           <button
@@ -985,9 +1267,9 @@ export function OrgGraphView({
               setSearchQuery("");
               setStatusFilter("all");
             }}
-            className="text-g-blue hover:underline font-medium"
+            className="text-g-blue hover:underline font-medium whitespace-nowrap"
           >
-            重置
+            重置筛选
           </button>
         </div>
       )}
@@ -996,6 +1278,7 @@ export function OrgGraphView({
         scale={transform.scale}
         onZoomIn={zoomIn}
         onZoomOut={zoomOut}
+        onResetZoom={resetZoom}
         onFit={fitToView}
       />
     </div>
