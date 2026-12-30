@@ -156,6 +156,11 @@ def normalize_usage(
     if not _provider_reports_disjoint_input(provider):
         if ds_miss is not None:
             input_tokens = usage_int(ds_miss)
+            # P1-1c (m03): DeepSeek prompt_cache_miss_tokens is already the
+            # uncached input bucket (prompt = hit + miss). Never double-count
+            # it into cache_creation or mask creation_unreported=1.
+            cache_creation = 0
+            reported = provider_reports_cache_creation(provider)
         elif cache_read > 0:
             input_tokens = max(0, input_tokens - cache_read)
     total = input_tokens + output_tokens + cache_creation

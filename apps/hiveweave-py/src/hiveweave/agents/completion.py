@@ -711,6 +711,17 @@ async def handle_completion(
     if _user_images:
         user_turn["images"] = _user_images
     turn_messages: list[dict] = [user_turn]
+    # P1-1a (m03): persist the exact trailing turn-hint user message(s) sent
+    # between user_turn and tool_turn_messages into conversation_turns (UI
+    # chat_messages stays untouched) so Run N+1 sees a byte-identical
+    # append-only dialog prefix and avoids 69.91% cross-run KV invalidation.
+    _turn_hints = getattr(agent, "_last_turn_hint_messages", None)
+    if isinstance(_turn_hints, list) and _turn_hints:
+        turn_messages.extend(
+            dict(h) for h in _turn_hints if isinstance(h, dict)
+        )
+    if hasattr(agent, "_last_turn_hint_messages"):
+        agent._last_turn_hint_messages = []
     # 如果消息保存失败，注入错误反馈让 AI 意识到问题
     if _save_failed:
         turn_messages.append({
@@ -733,9 +744,10 @@ async def handle_completion(
     turn_messages.extend(
         strip_round_annotations(tool_turn_messages)
     )
-    # Do not persist base64 screenshots into conversation history —
-    # they are for the in-flight tool loop only; next turn can re-screenshot.
-    # keep_user=True: user-uploaded images stay on the persisted user turn.
+    # Do not persist base64 tool screenshots into conversation history —
+    # keeping multi-MB PNGs in SQLite bloats DB/context; next turn can
+    # re-screenshot if needed. keep_user=True preserves user-uploaded images
+    # and pure-text turn hints intact.
     from hiveweave.services.vision import messages_without_images
 
     # ⭐ P1-2：把**主前缀**（System 1 = identity，与主请求逐字相同）与**真实 tools**

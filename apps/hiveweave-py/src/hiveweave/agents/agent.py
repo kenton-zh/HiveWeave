@@ -186,6 +186,7 @@ def _cache_drifts_payload(probe: dict | None) -> str | None:
             "dialog_len": probe.get("dialog_len"),
             "gap_s": probe.get("gap_s"),
             "idle_ms": idle_ms,
+            "ttl_expired": probe.get("ttl_expired"),
             "model_changed": model_changed,
         },
         ensure_ascii=False,
@@ -634,8 +635,12 @@ class Agent:
                 "crash_loop_resume_suppressed_on_boot",
                 agent_id=agent_id, crash_streak=self._crash_streak,
             )
-        # Ephemeral resume hint — injected once into next _build_messages, not history
+        # Ephemeral resume hint — injected once into next _build_messages
         self._pending_resume_hint: str | None = None
+        # P1-1a (m03): exact trailing turn-hint user message(s) emitted by
+        # _build_messages for this turn, persisted into conversation_turns by
+        # completion.py so Run N+1 keeps an append-only prefix.
+        self._last_turn_hint_messages: list[dict] = []
         self.disposition: str = "runnable"  # waiting_human|blocked|complete|…
         self._slice_budget: int = 0  # remaining auto-slices for this external wake
         self._SLICE_BUDGET_MAX = 2
@@ -1111,8 +1116,11 @@ class Agent:
 
             # 保存 inbox_msg_ids（在 LLM 非空输出后标记已读）
             self.pending_inbox_msg_ids = opts.get("inbox_msg_ids")
-            # TEST_DSH_32 O2：每回合重置任务归属（跨回合任务会切换）
-            self._current_task_id = None
+            # P1-4b (m03): honor explicit wake task_id immediately; otherwise
+            # _run_llm resolves the active assigned task BEFORE streaming starts.
+            self._current_task_id = str(opts.get("task_id") or "").strip() or None
+            # P1-1a (m03): reset per-turn hint mirror before _build_messages runs.
+            self._last_turn_hint_messages = []
 
             # 记录当前 job
             self.current_job = {
@@ -1646,6 +1654,12 @@ class Agent:
                     except Exception:
                         pass  # best-effort
 
+                # P1-4b (m03): Resolve active task_id BEFORE IncrementalUsageFlusher
+                # starts flushing per-round usage during streamer.stream().
+                # Previously this ran only AFTER stream() returned, so every
+                # incrementally flushed llm_usage row landed with task_id=NULL.
+                self._current_task_id = await self._resolve_active_task_id(opts)
+
                 # P1-6 + P1-5（TEST_DSH_96）：streamer 每轮 usage 实时推送并增量
                 # 异步单条落库（带游标去重），防进程崩溃/OOM 蒸发前几轮账。
                 from hiveweave.agents.helpers.usage_flush import (
@@ -1702,31 +1716,10 @@ class Agent:
                 # 原设计有两个源且会分叉：error 路径的 result 恒空，而轮次
                 # 早已推入 sink → 紧跟着的 clear() 把账销毁（R11 实测 7/7）。
                 # 现在「有没有账」只有 sink 能回答，分叉从根上消失。
-                # TEST_DSH_32 O2（测量补齐）：task_id 归属——此前
-                # _current_task_id 从未赋值导致 llm_usage.task_id 全空。
-                # best-effort 解析当前 assignee 活动任务（running/claimed）。
+                # P1-4b (m03): Re-check active task_id if still unbound (e.g.
+                # task self-created/assigned mid-run) before final drain + backfill.
                 if getattr(self, "_current_task_id", None) is None:
-                    try:
-                        from hiveweave.services.task import TaskService
-
-                        _my_tasks = await TaskService().list_tasks(
-                            self.project_id, assignee_id=self.id
-                        )
-                        self._current_task_id = next(
-                            (
-                                str(t.get("id"))
-                                for t in _my_tasks
-                                if (t.get("status") or "") in ("running", "claimed")
-                                and not t.get("is_archived")
-                            ),
-                            None,
-                        )
-                    except Exception as _te:
-                        log.debug(
-                            "token_meter_task_resolve_failed",
-                            agent_id=self.id,
-                            error=str(_te),
-                        )
+                    self._current_task_id = await self._resolve_active_task_id(opts)
                 _rounds_this_attempt = list(self._pending_usage)
                 await _usage_flusher.flush_and_drain(clear=True)
                 self._usage_flusher = None
@@ -1735,6 +1728,13 @@ class Agent:
                     # TEST_DSH_64 #7）。置于 record_rounds/clear 之前：
                     # 清空后这个事实只剩这里能作证。
                     self._run_saw_stream_chunk = True
+                    # Backfill Round 0 if task_id was only bound after a mid-run
+                    # claim_task/start_task/review_task tool call.
+                    _bound_tid = getattr(self, "_current_task_id", None)
+                    if _bound_tid and self._current_run_id:
+                        await token_meter.backfill_run_task_id(
+                            self.id, self._current_run_id, _bound_tid
+                        )
                 else:
                     await token_meter.record_rounds(
                         agent_id=self.id,
@@ -1780,12 +1780,24 @@ class Agent:
                 # drift_zero_hit）。best-effort。
                 # L4：首轮取自上一步的 sink 快照（不再是 result 的键）。
                 try:
-                    from hiveweave.llm.streamer.probe import report_cache_readout
+                    from hiveweave.llm.streamer.probe import (
+                        CACHE_TTL_MS,
+                        report_cache_readout,
+                    )
+                    from hiveweave.services.request_snapshot import (
+                        estimate_prompt_cache_ttl_ms,
+                    )
 
                     _first_round = (
                         _rounds_this_attempt[0] if _rounds_this_attempt else None
                     )
                     if _first_round:
+                        _ttl_ms = (
+                            estimate_prompt_cache_ttl_ms(
+                                model_config.get("provider_type")
+                            )
+                            or CACHE_TTL_MS
+                        )
                         _probe = report_cache_readout(
                             self.id,
                             input_tokens=int(_first_round.get("input") or 0),
@@ -1793,6 +1805,7 @@ class Agent:
                             cache_creation=int(
                                 _first_round.get("cache_creation") or 0
                             ),
+                            ttl_ms=_ttl_ms,
                         )
                         # 批次 1（2026-09-11）：把前缀 verdict **落库**。
                         # R3 判据需要在 DB 里分清 hit_ok / cache_window_expired /
@@ -2150,15 +2163,28 @@ class Agent:
             user_entry["images"] = turn_images
         messages.append(user_entry)
 
-        # 5b. Ephemeral hints & RESUME CHECKPOINT — once per turn, not into history
+        # 5b. Turn hints & RESUME CHECKPOINT — isolated as separate trailing
+        # user message(s) after user_entry, AND recorded on
+        # ``self._last_turn_hint_messages`` so completion.py persists the exact
+        # same message(s) into conversation_turns (UI chat_messages stays clean).
+        # P1-1a (m03): omitting these from conversation_turns caused every
+        # Run N -> Run N+1 boundary to drop the message sandwiched before
+        # tool_turn_messages, shifting all subsequent tokens and wiping KV cache.
+        turn_hint_messages: list[dict] = []
         if _ephemeral_turn_hints:
-            messages.append(
-                {"role": "user", "content": "\n\n".join(_ephemeral_turn_hints)}
-            )
+            hint_msg = {
+                "role": "user",
+                "content": "\n\n".join(_ephemeral_turn_hints),
+            }
+            messages.append(hint_msg)
+            turn_hint_messages.append(hint_msg)
         hint = self._pending_resume_hint
         if hint:
-            messages.append({"role": "user", "content": hint})
+            resume_msg = {"role": "user", "content": hint}
+            messages.append(resume_msg)
+            turn_hint_messages.append(resume_msg)
             self._pending_resume_hint = None
+        self._last_turn_hint_messages = turn_hint_messages
 
         # 批次 D：请求级图片预算 offload——历史图片 base64 总量超预算时
         # 最老优先淘汰（确定性，不改输入；近期图片优先保留）。
@@ -4266,6 +4292,59 @@ class Agent:
             self._run_saw_stream_chunk = True
         return await _agent_streaming.on_delta(self, event)
 
+    async def _resolve_active_task_id(
+        self, opts: dict | None = None
+    ) -> str | None:
+        """Resolve active task_id for llm_usage attribution (P1-4b).
+
+        Priority:
+        1. Explicit ``opts["task_id"]`` carried on the wake/trigger.
+        2. Already-bound ``self._current_task_id`` on this turn.
+        3. Active assigned task in DB (preferring ``running`` over ``claimed``;
+           excluding archived tasks).
+        """
+        explicit = str((opts or {}).get("task_id") or "").strip()
+        if explicit:
+            return explicit
+        existing = str(getattr(self, "_current_task_id", None) or "").strip()
+        if existing:
+            return existing
+        try:
+            from hiveweave.services.task import TaskService
+
+            my_tasks = await TaskService().list_tasks(
+                self.project_id, assignee_id=self.id
+            )
+            running = next(
+                (
+                    str(t.get("id"))
+                    for t in my_tasks
+                    if (t.get("status") or "") == "running"
+                    and not t.get("is_archived")
+                    and t.get("id")
+                ),
+                None,
+            )
+            if running:
+                return running
+            return next(
+                (
+                    str(t.get("id"))
+                    for t in my_tasks
+                    if (t.get("status") or "") == "claimed"
+                    and not t.get("is_archived")
+                    and t.get("id")
+                ),
+                None,
+            )
+        except Exception as _te:
+            log.debug(
+                "token_meter_task_resolve_failed",
+                agent_id=self.id,
+                error=str(_te),
+            )
+            return None
+
     async def _on_tool_call(
         self, tool_name: str, arguments: str, tool_call_id: str
     ) -> dict:
@@ -4280,7 +4359,43 @@ class Agent:
         self._last_stream_activity_at = now_ms
         self._active_tools[tool_call_id] = (tool_name, now_ms)
         try:
-            return await _agent_streaming.on_tool_call(self, tool_name, arguments, tool_call_id)
+            res = await _agent_streaming.on_tool_call(
+                self, tool_name, arguments, tool_call_id
+            )
+            # P1-4b (m03): Keep _current_task_id updated mid-run when the agent
+            # claims/starts/submits/reviews a task so subsequent incrementally
+            # flushed llm_usage rows carry the active task_id immediately.
+            if (
+                isinstance(res, dict)
+                and res.get("success")
+                and tool_name in ("start_task", "claim_task", "submit_task", "review_task")
+            ):
+                try:
+                    parsed_args = (
+                        json.loads(arguments)
+                        if isinstance(arguments, str) and arguments.strip()
+                        else (arguments if isinstance(arguments, dict) else {})
+                    )
+                    raw_tid = (
+                        parsed_args.get("taskId")
+                        or parsed_args.get("task_id")
+                        if isinstance(parsed_args, dict)
+                        else None
+                    )
+                    tid = str(raw_tid or "").strip()
+                    if tid and (
+                        tool_name in ("start_task", "claim_task")
+                        or getattr(self, "_current_task_id", None) is None
+                    ):
+                        self._current_task_id = tid
+                except Exception as parse_err:
+                    log.debug(
+                        "token_meter_tool_task_id_parse_failed",
+                        agent_id=self.id,
+                        tool_name=tool_name,
+                        error=str(parse_err),
+                    )
+            return res
         finally:
             self._active_tools.pop(tool_call_id, None)
             self._last_stream_activity_at = time.time() * 1000

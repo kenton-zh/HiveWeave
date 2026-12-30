@@ -407,6 +407,7 @@ class TokenMeter:
             and int(first_round.get("cache_creation", 0) or 0) == 0
             and int(first_round.get("input", 0) or 0) > 0
         )
+        _base_task_id = str(task_id or "").strip() or None
         for i, r in enumerate(rounds):
             if not isinstance(r, dict):
                 continue
@@ -422,6 +423,8 @@ class TokenMeter:
             # model_id 由 streamer 盖在轮 dict 上（当轮实际模型）；缺省
             # （未切换 run 不带键）回退批量值，落库逐字节不变。
             _round_model = str(r.get("model_id") or "").strip() or model_id
+            # P1-4b (m03): round-level task_id override with normalized fallback.
+            _round_task_id = str(r.get("task_id") or "").strip() or _base_task_id
             statements.append((
                 _USAGE_INSERT_ROUNDS,
                 [
@@ -429,7 +432,7 @@ class TokenMeter:
                     agent_id,
                     project_id,
                     run_id,
-                    task_id,
+                    _round_task_id,
                     _round_model,
                     request_type,
                     provider,
@@ -498,6 +501,41 @@ class TokenMeter:
                     agent_id=agent_id,
                     error=str(ev_err),
                 )
+
+    async def backfill_run_task_id(
+        self,
+        agent_id: str,
+        run_id: str | None,
+        task_id: str | None,
+    ) -> int:
+        """P1-4b (m03): Backfill NULL llm_usage.task_id rows for a run once bound.
+
+        Covers the edge case where Round 0 flushed incrementally before the
+        agent called claim_task/start_task/review_task in that same run.
+        Best-effort: logs warning on error, never raises into agent control flow.
+        """
+        _rid = str(run_id or "").strip()
+        _tid = str(task_id or "").strip()
+        if not _rid or not _tid:
+            return 0
+        try:
+            await project_db.execute(
+                agent_id,
+                "UPDATE llm_usage SET task_id = ? "
+                "WHERE run_id = ? AND agent_id = ? "
+                "AND (task_id IS NULL OR task_id = '')",
+                [_tid, _rid, agent_id],
+            )
+            return 1
+        except Exception as exc:
+            log.warning(
+                "token_meter.backfill_run_task_id_failed",
+                agent_id=agent_id,
+                run_id=_rid,
+                task_id=_tid,
+                error=str(exc),
+            )
+            return 0
 
     async def record_compaction(
         self,

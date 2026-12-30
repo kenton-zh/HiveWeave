@@ -115,6 +115,11 @@ _inner_drift: dict[str, dict[str, Any]] = {}
 #: 不要照抄这个数。
 _HIT_OK_MIN_RATIO = 0.05
 
+#: P1-1b (m03, ref pi cache-stats.ts:7): default prompt-cache TTL window (5 min).
+#: Idle gaps at or above this threshold indicate provider KV cache expiration
+#: before prefix comparison is actionable when cache_read == 0.
+CACHE_TTL_MS = 5 * 60 * 1000
+
 
 def reset_probe(agent_id: str | None = None) -> None:
     """清空探针基准（测试隔离用）。agent_id 为 None 时全量重置。"""
@@ -193,6 +198,7 @@ def fingerprint_messages(
         "identity_hash": s1_hash,
         "compacted_hash": compacted_hash,
         "dialog_hashes": [_h(m) for m in dialog],
+        "dialog_roles": [str(m.get("role") or "") for m in dialog],
         "dialog_len": len(dialog),
         "tools_hash": _h(tools) if tools else "",
         "ts": time.time(),
@@ -231,6 +237,8 @@ def compare_and_record(
         fp["ts"] = now
     if slot == "run_first" or prev is None:
         _last_request[agent_id] = fp
+    if slot == "run_first":
+        _inner_drift.pop(agent_id, None)
 
     if prev is None:
         verdict: dict[str, Any] = {
@@ -283,17 +291,33 @@ def compare_and_record(
             if prev_d[i] != cur_d[i]:
                 first_mismatch_index = i
                 break
-        # L7-c（TEST_DSH_62 观测批）：末位单点且 history 仍在增长 ⇒ exit_hint
-        # 假阳签名，改报 tail_hint_drift 与真·中段改写分流。增长判据是签名
-        # 的固有特征：假阳场景下 run2 的 history 必然 ⊇ run1 dialog（追加
-        # 了 assistant 回复与新 user）⇒ len(cur) > len(prev)；对话蒸发 /
-        # 截断（cur 不比 prev 长）即便失配落在末位也是真丢失，仍报
-        # history_rewritten —— 那正是探针要抓的观测价值。
-        # index 0 + len(prev_d)==1 说明整个对话第 0 条就全毁，不得伪装成 tail_hint_drift
+        # L7-c + P1-1b (m03): Only classify as harmless tail_hint_drift when:
+        # 1) len(prev_d) > 1 (index 0 / single-message dialog is never harmless);
+        # 2) mismatch is strictly at len(prev_d) - 1 (never <= len(prev_d) - 2);
+        # 3) dialog grew (len(cur_d) > len(prev_d));
+        # 4) same-slot user message suffix edit (prev_roles[fmi] == cur_roles[fmi]
+        #    == "user"), NOT a deleted ephemeral hint message shifting an
+        #    assistant/tool turn left into that slot;
+        # 5) no multi-turn tool loop sandwiched after the mismatch ("tool" not
+        #    in cur_roles[fmi + 1:]).
+        prev_roles = prev.get("dialog_roles")
+        cur_roles = fp.get("dialog_roles") or []
+        _no_sandwiched_tools = "tool" not in cur_roles[first_mismatch_index + 1 :]
+        _same_tail_user_slot = (
+            prev_roles is None
+            or (
+                first_mismatch_index < len(prev_roles)
+                and first_mismatch_index < len(cur_roles)
+                and prev_roles[first_mismatch_index] == "user"
+                and cur_roles[first_mismatch_index] == "user"
+            )
+        )
         if (
             len(prev_d) > 1
             and first_mismatch_index == len(prev_d) - 1
             and len(cur_d) > len(prev_d)
+            and _no_sandwiched_tools
+            and _same_tail_user_slot
         ):
             drifts.append("tail_hint_drift")
         else:
@@ -322,6 +346,7 @@ def report_cache_readout(
     input_tokens: int,
     cache_read: int | None,
     cache_creation: int,
+    ttl_ms: int = CACHE_TTL_MS,
 ) -> dict[str, Any] | None:
     """首请求 usage 回读后调用（`token_meter.record_rounds` 之后）。
 
@@ -371,6 +396,13 @@ def report_cache_readout(
     if last is None:
         return None
     verdict_str = str(last.get("verdict") or "")
+    _gap_s = last.get("gap_s")
+    idle_ms: int | None = (
+        int(round(_gap_s * 1000)) if isinstance(_gap_s, (int, float)) else None
+    )
+    _effective_ttl = max(1, int(ttl_ms)) if ttl_ms is not None else CACHE_TTL_MS
+    ttl_expired = idle_ms is not None and idle_ms >= _effective_ttl
+    inner_drift = _inner_drift.pop(agent_id, None)
     # 可命中总量 = 本次请求读了 input_tokens + 其中已命中的 cache_read。
     # 只除 input 会让 ratio 在"命中被算进 input"与"不算进去"两种 provider
     # 口径下漂移，故显式把两者都算作分母（保守取大 ⇒ 宁可少判 green）。
@@ -394,6 +426,12 @@ def report_cache_readout(
     elif "no_baseline" in verdict_str or "model_changed" in verdict_str:
         # 无基准 / 换缓存域 ⇒ 没有可读的缓存，零命中是必然而非漂移
         final = "cold_start"
+    elif ttl_expired:
+        # P1-1b (m03, ref pi cache-stats.ts:56-90): check idle_ms / TTL window
+        # BEFORE blaming prefix drift when cache_read == 0 after a long idle
+        # gap (e.g. 听澜 094adaa1 idle 54.85 min -> cr=0). Provider KV cache
+        # already expired; preserve drifts[] in the payload for diagnostics.
+        final = "cache_window_expired"
     elif verdict_str == "prefix_stable":
         # ⭐ P1-1②另半：本 run 内见过漂移（prune/摘要改写过前缀）⇒ 零命中的成因是
         # **我们自己动的刀**，不是「缓存窗口过期（平台侧不可修）」。
@@ -401,7 +439,7 @@ def report_cache_readout(
         # （这就是「探针只报 2 条」的原因）。
         final = (
             "drift_zero_hit"
-            if _inner_drift.get(agent_id)
+            if inner_drift
             else "cache_window_expired"
         )
     else:
@@ -414,16 +452,10 @@ def report_cache_readout(
         "cache_creation": cache_creation,
         "cache_hit_ratio": round(ratio, 4),
     }
-    # 批 G P1-7④（2026-09-26）：按 pi cache-stats ``detectMiss``（:56-90）
-    # 的归因模式补两个观测位 —— ``idle_ms``（同 agent 相邻两次请求间隔，
-    # = verdict gap_s×1000；report P1-7 实测「>60min 命中 0.25%」的判定
-    # 就靠它，`cache_window_expired` 档的机检分诊位）与 ``model_changed``
-    # （换缓存域布尔；cold_start 内分诊 no_baseline vs model_changed）。
-    # 落库走 `_cache_drifts_payload`（既有 cache_drifts JSON，无新列）。
-    _gap_s = last.get("gap_s")
-    result["idle_ms"] = (
-        int(round(_gap_s * 1000)) if isinstance(_gap_s, (int, float)) else None
-    )
+    # 批 G P1-7④（2026-09-26）+ P1-1b（m03）：按 pi cache-stats ``detectMiss``
+    # 的归因模式落 ``idle_ms`` / ``ttl_expired`` / ``model_changed``。
+    result["idle_ms"] = idle_ms
+    result["ttl_expired"] = ttl_expired
     result["model_changed"] = "model_changed" in (last.get("drifts") or [])
     log = logger.bind(agent_id=agent_id)
     log.info(
@@ -441,3 +473,4 @@ def clear_verdict(agent_id: str) -> None:
     与本次 cache_read 合成错误分类。
     """
     _last_verdict.pop(agent_id, None)
+    _inner_drift.pop(agent_id, None)

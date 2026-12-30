@@ -619,12 +619,12 @@ class OpenAIHandler(FormatHandler):
         if "prompt_cache_miss_tokens" in u:
             miss = usage_int(u.get("prompt_cache_miss_tokens"))
             out["prompt_cache_miss_tokens"] = miss
-            # DeepSeek 语义：prompt = hit + miss，miss 即本请求新写缓存
-            # （计费 1.25x，等价 Anthropic 的 cache_creation）。
-            # s3-clone_07 报告 P1-1：此字段此前未映射进账本，3764 行
-            # cache_creation_tokens 恒 0，命中率分母缺分量。
-            if miss:
-                out.setdefault("cache_creation", miss)
+            # P1-1c (m03, ref pi openai-completions.ts & cache-stats.ts):
+            # DeepSeek prompt_cache_miss_tokens is the uncached input bucket
+            # (prompt = hit + miss), NOT a separate Anthropic-style
+            # cache_creation write bucket. normalize_usage maps ds_miss into
+            # input_tokens; duplicating it into cache_creation double-counted
+            # 88,420 tokens across verifier rows and masked creation_unreported=1.
         return out or None
 
 
