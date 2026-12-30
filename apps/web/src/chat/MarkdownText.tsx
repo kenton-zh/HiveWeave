@@ -1,7 +1,8 @@
-import { isValidElement, memo, useRef, useState, type ReactNode } from "react";
+import { isValidElement, memo, useEffect, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkBreaks from "remark-breaks";
+import { Check, Code2, Copy } from "lucide-react";
 import "./MarkdownText.css";
 
 /**
@@ -50,6 +51,11 @@ function remoteHttpUrl(url: string | undefined): string | undefined {
 
 const components: Components = {
   pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
+  table: ({ children }) => (
+    <div className="hw-md-table-wrap">
+      <table>{children}</table>
+    </div>
+  ),
   // href 已过 urlTransform：空 = 协议被拒/相对地址 → 降级纯文本（不留 <a href="">）。
   a: ({ children, href }) => {
     if (!href) return <span>{children}</span>;
@@ -92,8 +98,15 @@ function codeLanguage(node: ReactNode): string {
  */
 function CodeBlock({ children }: { children?: ReactNode }) {
   const preRef = useRef<HTMLPreElement>(null);
+  const timerRef = useRef<number | null>(null);
   const [copied, setCopied] = useState(false);
   const lang = codeLanguage(children);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    };
+  }, []);
 
   async function onCopy() {
     const text = preRef.current?.textContent ?? "";
@@ -103,15 +116,32 @@ function CodeBlock({ children }: { children?: ReactNode }) {
       return;
     }
     setCopied(true);
-    window.setTimeout(() => setCopied(false), 1500);
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => {
+      setCopied(false);
+      timerRef.current = null;
+    }, 1500);
   }
 
   return (
     <div className="hw-md-code">
       <div className="hw-md-code-bar">
-        <span className="hw-md-code-lang">{lang || "text"}</span>
-        <button type="button" className="hw-md-code-copy" onClick={onCopy}>
-          {copied ? "已复制" : "复制"}
+        <span className="hw-md-code-lang">
+          <Code2 className="w-3.5 h-3.5 text-g-fg-4 shrink-0" strokeWidth={2} aria-hidden="true" />
+          <span>{lang || "text"}</span>
+        </span>
+        <button
+          type="button"
+          className="hw-md-code-copy"
+          data-copied={copied ? "true" : undefined}
+          onClick={onCopy}
+        >
+          {copied ? (
+            <Check className="w-3 h-3 shrink-0" strokeWidth={2.5} aria-hidden="true" />
+          ) : (
+            <Copy className="w-3 h-3 shrink-0" strokeWidth={2} aria-hidden="true" />
+          )}
+          <span>{copied ? "已复制" : "复制"}</span>
         </button>
       </div>
       <pre ref={preRef}>{children}</pre>

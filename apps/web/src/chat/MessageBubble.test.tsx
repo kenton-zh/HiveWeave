@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
-import { MessageBubble } from "./MessageBubble";
+import { MessageBubble, getMessageSpeakerGroup } from "./MessageBubble";
 import type { ChatMessage, MsgSegment } from "./types";
 
 /**
@@ -465,5 +465,89 @@ describe("MessageBubble 工具事件条（FE-13 §10.1.4：默认收起 + 流式
     // 详情含入参 + 结果两个 <pre>；结果 pre 必须带上重渲染后的新内容
     const pres = Array.from(container.querySelectorAll("pre"));
     expect(pres.some((p) => p.textContent?.includes("src/b.ts"))).toBe(true);
+  });
+});
+
+describe("MessageBubble 入站信件 / 思考块 / 系统提示 / 分组节奏", () => {
+  it("InboundLetter 移除 border-r-4 side-tab，使用原生 button[aria-expanded] 折叠并解析 digest", () => {
+    const digestContent =
+      "## Messages (chronological) — JSON lines\n" +
+      JSON.stringify({
+        id: "m1",
+        from: "架构师",
+        content: "请补充表格溢出滚动测试",
+        reply_required: true,
+        task_id: "t1234567",
+      });
+    const { container } = render(
+      <MessageBubble
+        msg={{
+          id: "in-1",
+          role: "user",
+          source: "watchdog",
+          content: digestContent,
+          timestamp: 1_700_000_000_000,
+        }}
+      />,
+    );
+    // 不再有 border-r-4 side-tab
+    expect(container.innerHTML).not.toContain("border-r-4");
+    const toggle = screen.getByRole("button");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByText("看门狗")).toBeInTheDocument();
+    // 展开后解析出结构化 digest 卡片，且点击正文不收起
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("来信")).toBeInTheDocument();
+    expect(screen.getByText("需回复")).toBeInTheDocument();
+    expect(screen.getByText("#t1234567")).toBeInTheDocument();
+    const body = screen.getByText("请补充表格溢出滚动测试");
+    fireEvent.click(body);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("ThinkingBlock 使用原生 button[aria-expanded] 折叠思考内容", () => {
+    render(
+      <MessageBubble
+        msg={mkMsg([{ type: "thinking", content: "先检查接口契约再改样式" }])}
+      />,
+    );
+    const btn = screen.getByRole("button");
+    expect(btn).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByText("思考")).toBeInTheDocument();
+    fireEvent.click(btn);
+    expect(btn).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("先检查接口契约再改样式")).toBeInTheDocument();
+  });
+
+  it("system 孤立警告消息剥离前导 emoji 并提供 role=status", () => {
+    render(
+      <MessageBubble
+        msg={{
+          id: "u1-orphan",
+          role: "system",
+          content: "\u26A0\uFE0F 上次对话未收到回复。",
+          timestamp: 1_700_000_000_000,
+        }}
+      />,
+    );
+    const status = screen.getByRole("status");
+    expect(status.textContent).toBe("上次对话未收到回复。");
+  });
+
+  it("getMessageSpeakerGroup 区分连续同源消息与轮次切换", () => {
+    const u1: ChatMessage = { id: "1", role: "user", content: "a", timestamp: 1 };
+    const u2: ChatMessage = { id: "2", role: "user", content: "b", timestamp: 2 };
+    const a1: ChatMessage = { id: "3", role: "assistant", content: "c", timestamp: 3 };
+    const w1: ChatMessage = {
+      id: "4",
+      role: "user",
+      source: "watchdog",
+      content: "d",
+      timestamp: 4,
+    };
+    expect(getMessageSpeakerGroup(u1)).toBe(getMessageSpeakerGroup(u2));
+    expect(getMessageSpeakerGroup(u2)).not.toBe(getMessageSpeakerGroup(a1));
+    expect(getMessageSpeakerGroup(u1)).not.toBe(getMessageSpeakerGroup(w1));
   });
 });

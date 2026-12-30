@@ -128,4 +128,16 @@ describe("ImageLightbox 开关与切换", () => {
     expect(screen.queryByRole("button", { name: "上一张" })).toBeNull();
     expect(screen.getByRole("button", { name: "下一张" })).toBeInTheDocument();
   });
+
+  it("Lightbox Tab 焦点陷阱在弹窗内循环", () => {
+    const { container } = render(<ImageGallery images={[mkImg(1), mkImg(2)]} />);
+    fireEvent.click(container.querySelectorAll("[data-hw-gallery] button")[0]);
+    const closeBtn = screen.getByRole("button", { name: "关闭图片预览" });
+    const nextBtn = screen.getByRole("button", { name: "下一张" });
+    expect(document.activeElement).toBe(closeBtn);
+    fireEvent.keyDown(window, { key: "Tab" });
+    expect(document.activeElement).toBe(nextBtn);
+    fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(closeBtn);
+  });
 });

@@ -1,4 +1,5 @@
 import { memo, useMemo, useState } from "react";
+import { ZoomIn } from "lucide-react";
 import type { GalleryImage } from "./messageUtils";
 import { ImageLightbox } from "./ImageLightbox";
 
@@ -7,9 +8,7 @@ import { ImageLightbox } from "./ImageLightbox";
  * - 单图渲染规则照抄 DSH MessageImage.tsx:45-57 `singleFit`：长边 240px、
  *   显示宽高比 clamp 到 [0.25, 4]（溢出由 object-fit: cover 裁掉）、
  *   **不放大大于自然尺寸**；裁切锚点偏信息密集侧（竖长图贴顶、横宽图贴左）。
- * - 多图 → 固定方格 tile 网格（DSH ImageGallery: lone → large, several →
- *   square tiles；tile 边长从 DSH 的 64px 放大到 96px —— HiveWeave 现有
- *   缩略图量级是 max 200px，64px 观感过小，属记录在案的本地偏差）。
+ * - 多图 → 固定方格 tile 网格（tile 边长 96px）。
  * - 点击任意图打开 lightbox（ImageLightbox，独立组件）。
  */
 
@@ -56,7 +55,7 @@ export const ImageGallery = memo(function ImageGallery({
 
   return (
     <div
-      className={`mt-1.5 mb-1 flex flex-wrap gap-2 ${align === "end" ? "justify-end" : "justify-start"}`}
+      className={`mt-2 mb-1 flex flex-wrap gap-2 ${align === "end" ? "justify-end" : "justify-start"}`}
       data-hw-gallery=""
     >
       {images.map((image, i) => (
@@ -66,8 +65,10 @@ export const ImageGallery = memo(function ImageGallery({
           title="查看原图"
           aria-label={`查看图片${image.name ? `：${image.name}` : ""}`}
           onClick={() => setOpenIndex(i)}
-          className={`shrink-0 cursor-zoom-in overflow-hidden rounded-gm p-0 ${
-            isUserSide(align) ? "ring-1 ring-white/30" : "border border-g-border"
+          className={`group relative shrink-0 cursor-zoom-in overflow-hidden rounded-gm p-0 transition-opacity duration-gm-btn ${
+            isUserSide(align)
+              ? "ring-1 ring-white/30 bg-white/10"
+              : "border border-g-border bg-g-bg-soft shadow-gm-sm"
           }`}
           style={
             single
@@ -80,9 +81,15 @@ export const ImageGallery = memo(function ImageGallery({
             alt={image.name ?? ""}
             loading="lazy"
             decoding="async"
-            className="h-full w-full object-cover"
+            className="h-full w-full object-cover transition-transform duration-gm-panel group-hover:scale-[1.03]"
             style={single ? { objectPosition: fit!.objectPosition } : undefined}
           />
+          <span
+            className="pointer-events-none absolute right-1.5 bottom-1.5 inline-flex items-center justify-center w-6 h-6 rounded-gmSm bg-black/55 text-white opacity-0 transition-opacity duration-gm-btn group-hover:opacity-100 group-focus-visible:opacity-100"
+            aria-hidden="true"
+          >
+            <ZoomIn className="w-3.5 h-3.5" strokeWidth={2} />
+          </span>
         </button>
       ))}
       {openIndex !== null && (

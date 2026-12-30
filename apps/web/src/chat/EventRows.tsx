@@ -1,9 +1,17 @@
 import { useEffect, useState } from "react";
+import {
+  Brain,
+  Check,
+  ChevronDown,
+  Copy,
+  FileText,
+  Loader2,
+  Scissors,
+  X,
+} from "lucide-react";
 import type { ContextMarkerKind, ToolCall } from "./types";
 import { toolCategories } from "./constants";
-import {
-  estimateTokens,
-} from "./tokenEstimate";
+import { estimateTokens } from "./tokenEstimate";
 import {
   extractToolFilePath,
   formatToolInputHint,
@@ -25,51 +33,58 @@ import {
  * 不是删运行记录，而是让用户先读到有意义的信息、仍可追溯证据。
  */
 
-/** DSH 风格思考行：单行 `Think · 摘要`，点击展开全文。
+/** DSH 风格思考行：单行 `思考 · 摘要`，点击展开全文。
  *
- * 原实现是紫框 details 卡片，占大量纵向空间，与工具卡片、外层气泡形成
- * 三层嵌套 —— 「显示太混乱」的主要来源。改为与工具行同构的扁平事件行，
- * 靠图标 + 字重区分类型，而不是靠边框和背景色。
+ * 与工具行同构的轻量折叠行，靠图标 + 淡紫语义标签 + 旋转箭头区分类型，
+ * 避免与正文气泡竞争视觉层级。
  */
 export function ThinkingBlock({ content }: { content: string }) {
   const [open, setOpen] = useState(false);
   const preview = content.replace(/\s+/g, " ").trim();
+  const tokens = estimateTokens(content);
   return (
-    <div className="my-0.5">
+    <div
+      className={`my-1 rounded-gm transition-colors duration-gm-btn ${
+        open ? "bg-g-purple-bg/40 border border-g-purple/20" : "border border-transparent"
+      }`}
+    >
       <button
         type="button"
         onClick={() => setOpen(!open)}
         aria-expanded={open}
-        className="w-full flex items-center gap-2 text-left py-1 px-1 -mx-1 rounded-gm hover:bg-g-bg-muted/70 transition-colors"
+        className={`w-full flex items-center gap-2 text-left py-1.5 px-2 rounded-gm transition-colors duration-gm-btn ${
+          open ? "hover:bg-g-purple-bg/70" : "hover:bg-g-bg-soft"
+        }`}
       >
-        <svg
-          className="w-3 h-3 shrink-0 text-g-purple"
-          fill="none"
-          viewBox="0 0 24 24"
-          stroke="currentColor"
+        <Brain
+          className="w-3.5 h-3.5 shrink-0 text-g-purple"
           strokeWidth={2}
           aria-hidden="true"
-        >
-          <path
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            d="M12 3a6 6 0 00-3.6 10.8V17a1 1 0 001 1h5.2a1 1 0 001-1v-3.2A6 6 0 0012 3z"
-          />
-        </svg>
-        <span className="text-[11px] font-medium text-g-purple shrink-0">Think</span>
-        <span className="text-g-fg-4 text-[11px] shrink-0">·</span>
-        <span className={`text-[11px] text-g-fg-4 min-w-0 ${open ? "hidden" : "truncate"}`}>
-          {preview}
+        />
+        <span className="inline-flex items-center rounded-gmSm bg-g-purple-bg px-1.5 py-0.5 text-[10px] font-semibold text-g-purple whitespace-nowrap shrink-0 leading-none">
+          思考
         </span>
-        {open && (
-          <span className="text-[10px] text-g-fg-4 ml-auto shrink-0">
-            {estimateTokens(content)} tokens
+        {!open && (
+          <span className="text-xs text-g-fg-3 truncate min-w-0">
+            {preview}
           </span>
         )}
+        <span className="ml-auto shrink-0 flex items-center gap-1.5">
+          <span className="text-[11px] font-mono text-g-fg-4 num whitespace-nowrap">
+            {tokens.toLocaleString()} tok
+          </span>
+          <ChevronDown
+            className={`w-3.5 h-3.5 text-g-fg-4 transition-transform duration-gm-btn shrink-0 ${
+              open ? "rotate-180" : ""
+            }`}
+            strokeWidth={2}
+            aria-hidden="true"
+          />
+        </span>
       </button>
       {open && (
-        <div className="mt-1 ml-5 border-l border-g-purple pl-2.5">
-          <div className="text-[11px] text-g-fg-3 whitespace-pre-wrap break-words max-h-64 overflow-y-auto leading-relaxed font-mono select-text">
+        <div className="px-3 pb-2.5 pt-1">
+          <div className="border-l-2 border-g-purple/40 pl-3 text-xs text-g-fg-2 whitespace-pre-wrap break-words max-h-64 overflow-y-auto leading-relaxed font-mono select-text">
             {content}
           </div>
         </div>
@@ -81,49 +96,34 @@ export function ThinkingBlock({ content }: { content: string }) {
 export function ToolStatusIcon({ status }: { status?: ToolCall["status"] }) {
   if (status === "running" || !status) {
     return (
-      <svg
-        className="w-3 h-3 text-g-blue animate-spin shrink-0"
-        fill="none"
-        viewBox="0 0 24 24"
+      <span
+        className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-g-blue-bg text-g-blue shrink-0"
         role="img"
         aria-label="执行中"
       >
-        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-        <path
-          className="opacity-75"
-          fill="currentColor"
-          d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"
-        />
-      </svg>
+        <Loader2 className="w-3 h-3 animate-spin" strokeWidth={2.25} aria-hidden="true" />
+      </span>
     );
   }
   if (status === "error") {
     return (
-      <svg
-        className="w-3 h-3 text-g-red shrink-0"
-        fill="none"
-        viewBox="0 0 24 24"
-        stroke="currentColor"
-        strokeWidth={2.5}
+      <span
+        className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-g-red-bg text-g-red shrink-0"
         role="img"
         aria-label="失败"
       >
-        <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-      </svg>
+        <X className="w-3 h-3" strokeWidth={2.5} aria-hidden="true" />
+      </span>
     );
   }
   return (
-    <svg
-      className="w-3 h-3 text-g-green shrink-0"
-      fill="none"
-      viewBox="0 0 24 24"
-      stroke="currentColor"
-      strokeWidth={2.5}
+    <span
+      className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-g-green-bg text-g-green shrink-0"
       role="img"
       aria-label="成功"
     >
-      <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-    </svg>
+      <Check className="w-3 h-3" strokeWidth={2.5} aria-hidden="true" />
+    </span>
   );
 }
 
@@ -162,67 +162,50 @@ export function FileToolChip({ call, path }: { call: ToolCall; path: string }) {
   };
   return (
     // 可达性：整行是展示性 chip，唯一交互是复制按钮（见下），行本身不带点击。
-    <div className="my-0.5 flex items-center gap-2 py-1 px-1 -mx-1 rounded-gm" data-file-chip="">
-      <svg
-        className="w-3 h-3 shrink-0 text-g-fg-3"
-        fill="none"
-        viewBox="0 0 24 24"
-        stroke="currentColor"
+    <div
+      className={`my-1 flex items-center gap-2 py-1.5 px-2.5 rounded-gm border transition-colors duration-gm-btn ${
+        isError
+          ? "bg-g-red-bg/50 border-g-red/25"
+          : "bg-g-bg-soft/80 border-g-border/80 hover:border-g-border-strong"
+      }`}
+      data-file-chip=""
+    >
+      <FileText
+        className={`w-3.5 h-3.5 shrink-0 ${isError ? "text-g-red" : "text-g-fg-3"}`}
         strokeWidth={2}
         aria-hidden="true"
+      />
+      <span
+        className="font-mono text-xs font-medium text-g-fg shrink-0 whitespace-nowrap"
+        title={path}
       >
-        <path
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"
-        />
-        <path strokeLinecap="round" strokeLinejoin="round" d="M14 2v6h6" />
-      </svg>
-      <span className="font-mono text-[11px] font-medium text-g-fg-2 shrink-0" title={path}>
         {fileName}
       </span>
       {summary && (
         <>
-          <span className="text-g-fg-4 text-[11px] shrink-0">·</span>
+          <span className="text-g-fg-4 text-xs shrink-0" aria-hidden="true">
+            ·
+          </span>
           <span
-            className={`text-[11px] truncate min-w-0 ${isError ? "text-g-red" : "text-g-fg-4"}`}
+            className={`text-xs truncate min-w-0 ${isError ? "text-g-red" : "text-g-fg-3"}`}
             title={call.result}
           >
             {summary}
           </span>
         </>
       )}
-      <span className="ml-auto shrink-0 flex items-center gap-1">
+      <span className="ml-auto shrink-0 flex items-center gap-1.5">
         <button
           type="button"
           aria-label={copied ? "已复制文件路径" : "复制文件路径"}
-          title="复制路径"
+          title={copied ? "已复制路径" : "复制路径"}
           onClick={copy}
-          className="p-0.5 rounded-gm text-g-fg-4 hover:text-g-fg-2 hover:bg-g-bg-muted/70 transition-colors"
+          className="inline-flex items-center justify-center w-6 h-6 rounded-gmSm text-g-fg-3 hover:text-g-fg hover:bg-white border border-transparent hover:border-g-border transition-colors duration-gm-btn"
         >
           {copied ? (
-            <svg
-              className="w-3 h-3 text-g-green"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-              strokeWidth={2.5}
-              aria-hidden="true"
-            >
-              <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-            </svg>
+            <Check className="w-3.5 h-3.5 text-g-green" strokeWidth={2.5} aria-hidden="true" />
           ) : (
-            <svg
-              className="w-3 h-3"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-              strokeWidth={2}
-              aria-hidden="true"
-            >
-              <rect x="9" y="9" width="13" height="13" rx="2" />
-              <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1" />
-            </svg>
+            <Copy className="w-3.5 h-3.5" strokeWidth={2} aria-hidden="true" />
           )}
         </button>
         <ToolStatusIcon status={call.status} />
@@ -234,14 +217,12 @@ export function FileToolChip({ call, path }: { call: ToolCall; path: string }) {
 /**
  * DSH 风格工具行：单行 `● tool_name · 参数 ✓`，点击展开入参与结果。
  *
- * 去掉了原本的圆角卡片 + 边框 + 背景填充 —— 在气泡内再套卡片是三层
- * 嵌套的第三层。状态改由左侧色点 + 右侧图标承担（不单靠颜色：图标
- * 形状本身可区分成功/失败/进行中，满足无障碍要求）。
+ * 状态由语义类别圆点 + 图标形状（执行中/成功/失败）共同承载，不单靠颜色；
+ * 展开态使用统一浅底托盘将标题行与入参/结果收拢为一个可读单元。
  *
  * FE-13（§10.1.4）：默认收起；`live`（流式中）且本工具 `running` 时
- * **自动展开**参数，结果一到（status 翻 ok/error）自动收回 —— 让用户
- * 跟上「正在执行什么」，又不让历史长块常驻占屏。用户手动点过行头后
- * 以用户意图为准（pinned），自动开合不再干预。
+ * **自动展开**参数，结果一到（status 翻 ok/error）自动收回。用户手动
+ * 点过行头后以用户意图为准（pinned），自动开合不再干预。
  */
 export function ToolCallRow({ call, live }: { call: ToolCall; live?: boolean }) {
   const [showDetail, setShowDetail] = useState(false);
@@ -261,12 +242,24 @@ export function ToolCallRow({ call, live }: { call: ToolCall; live?: boolean }) 
   const hasDetail = (call.input && Object.keys(call.input).length > 0) || !!call.result;
   const autoOpen = !!live && call.status === "running";
   const open = userToggled ? showDetail : autoOpen || showDetail;
+  const isError = call.status === "error";
   const resultText =
     call.result && call.result.length > RESULT_RENDER_MAX
       ? call.result.slice(0, RESULT_RENDER_MAX) + "\n…（结果已截断）"
       : call.result;
   return (
-    <div className="my-0.5" data-tool-row={call.tool}>
+    <div
+      className={`my-1 rounded-gm border transition-colors duration-gm-btn ${
+        open
+          ? isError
+            ? "bg-g-red-bg/40 border-g-red/30"
+            : "bg-g-bg-soft/90 border-g-border"
+          : isError
+            ? "bg-g-red-bg/30 border-g-red/20"
+            : "border-transparent"
+      }`}
+      data-tool-row={call.tool}
+    >
       <button
         type="button"
         onClick={() => {
@@ -276,50 +269,66 @@ export function ToolCallRow({ call, live }: { call: ToolCall; live?: boolean }) 
         }}
         aria-expanded={hasDetail ? open : undefined}
         disabled={!hasDetail}
-        className={`w-full flex items-center gap-2 text-left py-1 px-1 -mx-1 rounded-gm transition-colors ${
-          hasDetail ? "hover:bg-g-bg-muted/70" : "cursor-default"
+        className={`w-full flex items-center gap-2 text-left py-1.5 px-2 rounded-gm transition-colors duration-gm-btn ${
+          hasDetail ? "hover:bg-g-bg-soft" : "cursor-default"
         }`}
       >
-        <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${catDot}`} aria-hidden="true" />
-        <span className="font-mono text-[11px] font-medium text-g-fg-2 shrink-0">{call.tool}</span>
+        <span className={`w-2 h-2 rounded-full shrink-0 ${catDot}`} aria-hidden="true" />
+        <span className="font-mono text-xs font-medium text-g-fg shrink-0 whitespace-nowrap">
+          {call.tool}
+        </span>
         {hint && (
           <>
-            <span className="text-g-fg-4 text-[11px] shrink-0">·</span>
-            <span className="text-g-fg-4 text-[11px] truncate min-w-0">{hint}</span>
+            <span className="text-g-fg-4 text-xs shrink-0" aria-hidden="true">
+              ·
+            </span>
+            <span className="text-g-fg-3 text-xs truncate min-w-0">{hint}</span>
           </>
         )}
-        <span className="ml-auto shrink-0 flex items-center gap-1">
-          {/* 可展开提示（§10.1.4「可展开」要可发现）：箭头随开合旋转 */}
+        <span className="ml-auto shrink-0 flex items-center gap-1.5">
           {hasDetail && (
-            <svg
-              className={`w-3 h-3 text-g-fg-4 transition-transform duration-200 shrink-0 ${open ? "rotate-180" : ""}`}
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-              strokeWidth={2.5}
+            <ChevronDown
+              className={`w-3.5 h-3.5 text-g-fg-4 transition-transform duration-gm-btn shrink-0 ${
+                open ? "rotate-180" : ""
+              }`}
+              strokeWidth={2}
               aria-hidden="true"
-            >
-              <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
-            </svg>
+            />
           )}
           <ToolStatusIcon status={call.status} />
         </span>
       </button>
       {open && hasDetail && (
-        <div className="mt-1 ml-3.5 space-y-1.5 border-l border-g-border pl-2.5">
+        <div className="px-2.5 pb-2.5 pt-1 space-y-2 border-t border-g-border/70">
           {call.input && Object.keys(call.input).length > 0 && (
-            <pre className="text-[10px] text-g-yellow whitespace-pre-wrap break-all font-mono leading-relaxed max-h-56 overflow-y-auto select-text">
-              {JSON.stringify(call.input, null, 2)}
-            </pre>
+            <div>
+              <div className="text-[10px] font-semibold text-g-fg-4 uppercase tracking-wider mb-1">
+                参数
+              </div>
+              <pre className="rounded-gmSm border border-g-border/80 bg-white px-2.5 py-2 text-[11px] text-g-fg-2 whitespace-pre-wrap break-all font-mono leading-relaxed max-h-56 overflow-y-auto select-text">
+                {JSON.stringify(call.input, null, 2)}
+              </pre>
+            </div>
           )}
           {resultText && (
-            <pre
-              className={`text-[10px] whitespace-pre-wrap break-all font-mono leading-relaxed max-h-56 overflow-y-auto select-text ${
-                call.status === "error" ? "text-g-red" : "text-g-fg-3"
-              }`}
-            >
-              {resultText}
-            </pre>
+            <div>
+              <div
+                className={`text-[10px] font-semibold uppercase tracking-wider mb-1 ${
+                  isError ? "text-g-red" : "text-g-fg-4"
+                }`}
+              >
+                {isError ? "错误输出" : "返回结果"}
+              </div>
+              <pre
+                className={`rounded-gmSm border px-2.5 py-2 text-[11px] whitespace-pre-wrap break-all font-mono leading-relaxed max-h-56 overflow-y-auto select-text ${
+                  isError
+                    ? "border-g-red/30 bg-white text-g-red"
+                    : "border-g-border/80 bg-white text-g-fg-2"
+                }`}
+              >
+                {resultText}
+              </pre>
+            </div>
           )}
         </div>
       )}
@@ -339,7 +348,9 @@ export function RoundBoundaryRow({ round }: { round?: number }) {
   return (
     <div className="my-3 flex items-center gap-2" role="separator" aria-label={label}>
       <span className="h-px flex-1 bg-g-border" aria-hidden="true" />
-      <span className="text-[10px] font-medium text-g-fg-4 shrink-0 select-none">{label}</span>
+      <span className="rounded-full bg-g-bg-soft border border-g-border px-2 py-0.5 text-[10px] font-medium text-g-fg-3 shrink-0 whitespace-nowrap select-none num">
+        {label}
+      </span>
       <span className="h-px flex-1 bg-g-border" aria-hidden="true" />
     </div>
   );
@@ -360,27 +371,21 @@ export function ContextMarkerRow({ kind, content }: { kind: ContextMarkerKind; c
     // 阅读器会跳过下方解释文字（恰是最需要传达的信息）。容器不设
     // aria-label，否则会覆盖内部文本；视觉分隔线整体 aria-hidden。
     <div className="my-4 hw-msg-in" role="note">
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-3">
         <span
-          className="h-px flex-1 bg-gradient-to-r from-transparent to-g-yellow-vivid"
+          className="h-px flex-1 bg-gradient-to-r from-transparent to-g-yellow/40"
           aria-hidden="true"
         />
-        <span className="flex items-center gap-1.5 rounded-full border border-g-yellow bg-g-yellow-bg px-2.5 py-1 shrink-0">
-          <svg
-            className="w-3 h-3 text-g-yellow shrink-0"
-            fill="none"
-            viewBox="0 0 24 24"
-            stroke="currentColor"
-            strokeWidth={2}
-            aria-hidden="true"
-          >
-            <path strokeLinecap="round" strokeLinejoin="round" d="M4 8h16M7 12h10M10 16h4" />
-          </svg>
-          <span className="text-[10px] font-semibold text-g-yellow">{label}</span>
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-g-yellow/35 bg-g-yellow-bg px-3 py-1 shrink-0 whitespace-nowrap">
+          <Scissors className="w-3 h-3 text-g-yellow shrink-0" strokeWidth={2} aria-hidden="true" />
+          <span className="text-[11px] font-semibold text-g-yellow">{label}</span>
         </span>
-        <span className="h-px flex-1 bg-gradient-to-l from-transparent to-g-yellow-vivid" aria-hidden="true" />
+        <span
+          className="h-px flex-1 bg-gradient-to-l from-transparent to-g-yellow/40"
+          aria-hidden="true"
+        />
       </div>
-      <p className="mt-1.5 text-center text-[10px] leading-relaxed text-g-fg-4">{content}</p>
+      <p className="mt-1.5 text-center text-xs leading-relaxed text-g-fg-3">{content}</p>
     </div>
   );
 }

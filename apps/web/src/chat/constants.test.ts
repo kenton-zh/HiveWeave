@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  CHAT_MOTION_CSS,
   composerSendLabel,
   ENQUEUE_HINT,
   INSERT_HINT,
@@ -32,5 +33,10 @@ describe("chat 输入区微文案（FE-13 §10.1.5 / FE-19 方案 §4.7）", () 
     expect(STOP_LABEL.stopping).toBe("停止中…");
     expect(STOP_LABEL.uncertain).toBe("停止未确认，重试");
     expect(STOP_LABEL.stopped).toBe("已停止");
+  });
+
+  it("CHAT_MOTION_CSS 遵守 reduced-motion 且不含 bounce 动效命名", () => {
+    expect(CHAT_MOTION_CSS).toContain("prefers-reduced-motion: reduce");
+    expect(CHAT_MOTION_CSS).not.toContain("bounce");
   });
 });

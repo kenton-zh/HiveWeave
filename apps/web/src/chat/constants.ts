@@ -6,35 +6,34 @@ import type { StopPhase } from "./stopRegistry";
  */
 export const CHAT_MOTION_CSS = `
 @keyframes hw-msg-in {
-  from { opacity: 0; transform: translateY(8px) scale(.985); }
-  to   { opacity: 1; transform: translateY(0) scale(1); }
+  from { opacity: 0; transform: translateY(6px); }
+  to   { opacity: 1; transform: translateY(0); }
 }
-@keyframes hw-dot-bounce {
-  0%, 80%, 100% { transform: translateY(0); opacity: .45; }
-  40%           { transform: translateY(-4px); opacity: 1; }
+@keyframes hw-dot-pulse {
+  0%, 80%, 100% { transform: translateY(0); opacity: .4; }
+  40%           { transform: translateY(-3px); opacity: 1; }
 }
 @keyframes hw-cursor-blink {
   0%, 100% { opacity: .9; }
   50%      { opacity: .15; }
 }
-@keyframes hw-glow-pulse {
-  0%   { box-shadow: 0 0 0 0 rgba(52, 168, 83, .5); }
-  70%  { box-shadow: 0 0 0 5px rgba(52, 168, 83, 0); }
-  100% { box-shadow: 0 0 0 0 rgba(52, 168, 83, 0); }
+@keyframes hw-status-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50%      { transform: scale(1.25); opacity: .65; }
 }
 @keyframes hw-shimmer {
   0%   { background-position: -200% 0; }
   100% { background-position: 200% 0; }
 }
 @keyframes hw-badge-pop {
-  0%   { transform: scale(.5); }
-  60%  { transform: scale(1.18); }
-  100% { transform: scale(1); }
+  0%   { transform: scale(.8); opacity: .6; }
+  65%  { transform: scale(1.1); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
 }
-.hw-msg-in { animation: hw-msg-in .28s cubic-bezier(.21, 1.02, .73, 1) both; }
-.hw-typing-dot { animation: hw-dot-bounce 1.15s ease-in-out infinite; }
+.hw-msg-in { animation: hw-msg-in 220ms cubic-bezier(.22, 1, .36, 1) backwards; }
+.hw-typing-dot { animation: hw-dot-pulse 1.15s ease-in-out infinite; }
 .hw-stream-cursor { animation: hw-cursor-blink 1s ease-in-out infinite; }
-.hw-status-live { animation: hw-glow-pulse 1.8s ease-out infinite; }
+.hw-status-live { animation: hw-status-pulse 1.8s ease-in-out infinite; }
 .hw-thinking-shimmer {
   background: linear-gradient(90deg, #575e6c 25%, #4f46e5 50%, #575e6c 75%);
   background-size: 200% 100%;
@@ -44,11 +43,16 @@ export const CHAT_MOTION_CSS = `
   color: transparent;
   animation: hw-shimmer 2.2s linear infinite;
 }
-.hw-badge-pop { animation: hw-badge-pop .32s ease-out both; }
+.hw-badge-pop { animation: hw-badge-pop 240ms cubic-bezier(.22, 1, .36, 1) backwards; }
 @media (prefers-reduced-motion: reduce) {
   .hw-msg-in, .hw-typing-dot, .hw-stream-cursor,
   .hw-status-live, .hw-thinking-shimmer, .hw-badge-pop {
     animation: none !important;
+  }
+  .hw-thinking-shimmer {
+    background: none;
+    -webkit-text-fill-color: #4f46e5;
+    color: #4f46e5;
   }
 }
 `;
@@ -99,23 +103,23 @@ export const toolCategories: Record<string, { color: string; bg: string; label: 
 };
 
 export const statusLabels: Record<string, { text: string; color: string }> = {
-  created: { text: "Created", color: "text-g-fg-3" },
-  active: { text: "Active", color: "text-g-green" },
-  promoted: { text: "Promoted", color: "text-g-blue" },
-  receiving: { text: "Receiving", color: "text-g-yellow" },
-  merging: { text: "Merging", color: "text-g-purple" },
-  dissolving: { text: "Dissolving", color: "text-g-red" },
-  archived: { text: "Archived", color: "text-g-fg-4" },
-  idle: { text: "Idle", color: "text-g-fg-3" },
+  created: { text: "已创建", color: "text-g-fg-3" },
+  active: { text: "运行中", color: "text-g-green" },
+  promoted: { text: "已晋升", color: "text-g-blue" },
+  receiving: { text: "接收中", color: "text-g-yellow" },
+  merging: { text: "合并中", color: "text-g-purple" },
+  dissolving: { text: "解散中", color: "text-g-red" },
+  archived: { text: "已归档", color: "text-g-fg-4" },
+  idle: { text: "空闲", color: "text-g-fg-3" },
   waiting_human: { text: "等待你验收", color: "text-g-yellow" },
   waiting_agent: { text: "等待同事", color: "text-g-yellow" },
   waiting_timer: { text: "等待定时唤醒", color: "text-g-blue" },
   blocked: { text: "阻塞", color: "text-g-red" },
   complete: { text: "已交付", color: "text-g-blue" },
-  runnable: { text: "Idle", color: "text-g-fg-3" },
-  working: { text: "Working", color: "text-g-green" },
-  error: { text: "Error", color: "text-g-red" },
-  waiting: { text: "Waiting", color: "text-g-yellow" },
+  runnable: { text: "空闲", color: "text-g-fg-3" },
+  working: { text: "运行中", color: "text-g-green" },
+  error: { text: "异常", color: "text-g-red" },
+  waiting: { text: "等待中", color: "text-g-yellow" },
 };
 
 // ── 输入区文案（FE-13 微文案 / §10.1.5 发送状态矩阵）────────────────
