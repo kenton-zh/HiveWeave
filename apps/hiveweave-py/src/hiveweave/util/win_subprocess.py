@@ -50,17 +50,6 @@ def _hidden_startupinfo() -> Any:
     return si
 
 
-def windows_no_window_kwargs() -> dict[str, Any]:
-    """Kwargs for subprocess.Popen / asyncio.create_subprocess_* on Windows.
-
-    Without a hidden console, every ``cmd /c``, ``git``, ``npm``, ``bun``,
-    ``browse.exe`` flashes a black console window when agents run tools.
-    """
-    if not sys.platform.startswith("win"):
-        return {}
-    return {"startupinfo": _hidden_startupinfo()}
-
-
 def merge_creationflags(*flags: int) -> int:
     """OR Windows creation flags (no-op on non-Windows).
 

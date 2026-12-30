@@ -15,7 +15,6 @@ from __future__ import annotations
 import re
 import time
 import uuid
-from typing import Any
 
 import structlog
 
@@ -184,14 +183,3 @@ async def check_same_role_rehire(
         "Do NOT dismiss+rehire to 'fix' a person — use transfer_agent or "
         "bind_skill instead."
     )
-
-
-def dismiss_quota_snapshot(rows: list[dict[str, Any]], game_day: int) -> dict:
-    """Test helper: summarise dismiss rows for a game day."""
-    today = [r for r in rows if int(r.get("game_day") or -1) == game_day]
-    return {
-        "game_day": game_day,
-        "count": len(today),
-        "quota": DISMISS_QUOTA_PER_GAME_DAY,
-        "remaining": max(0, DISMISS_QUOTA_PER_GAME_DAY - len(today)),
-    }

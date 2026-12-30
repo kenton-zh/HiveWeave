@@ -152,24 +152,6 @@ class TeamChatService:
                         error=str(e))
             return []
 
-    async def _is_duplicate(self, agent_id: str, dedupe_key: str,
-                            cutoff: int) -> bool:
-        """Check if a dedupe_key exists within the window.
-
-        契约 18: is_duplicate? — 异常返回 False（fail-open，宁可重复不丢消息）。
-        """
-        try:
-            row = await project_db.query_one(
-                agent_id,
-                "SELECT id FROM team_chat_dedupe "
-                "WHERE agent_id = ? AND dedupe_key = ? AND created_at > ? LIMIT 1",
-                [agent_id, dedupe_key, cutoff])
-            return row is not None
-        except Exception as e:
-            log.warning("team_chat_dedup_check_failed", agent_id=agent_id,
-                        error=str(e))
-            return False
-
     @staticmethod
     def _row_to_msg(row) -> dict:
         """Convert DB row to message dict with friendly key names."""

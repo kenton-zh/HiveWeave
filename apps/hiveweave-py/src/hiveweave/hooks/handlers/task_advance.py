@@ -51,28 +51,6 @@ _LEDGER_ADVANCE_TOOLS = frozenset({
     "git_worktree_merge",
 })
 
-# Assignee did real work this turn even without submit yet → not "idle talk".
-_ASSIGNEE_WORK_TOOLS = frozenset({
-    "write_file",
-    "edit_file",
-    "bash",
-    "bash_main",
-    "run_command",
-    "apply_patch",
-    "run_tests",
-    "browse",
-    "browse_main",
-    "assert_visual",
-    "game_run_case",
-    "game_run_case_main",
-    "git_worktree_checkpoint",
-    "git_worktree_merge",
-    "claim_task",
-    "submit_task",
-    "update_task_status",
-    "update_progress",
-})
-
 # Legal idle — do not nag. ``blocked`` intentionally omitted: use
 # defer_task_advance or a declared wait (wait_on in auto mode /
 # commit_turn(waiting)+waiting_on in legacy), not silent blocked.
@@ -162,13 +140,6 @@ def remaining_obligations(
             continue
         out.append(t)
     return out
-
-
-def had_assignee_work(tool_calls: list | None) -> bool:
-    for tc in tool_calls or []:
-        if _tool_name(tc) in _ASSIGNEE_WORK_TOOLS:
-            return True
-    return False
 
 
 def _task_merge_already_recorded(task: dict | None) -> bool:

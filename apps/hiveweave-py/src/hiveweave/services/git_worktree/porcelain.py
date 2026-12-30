@@ -4,7 +4,6 @@ from __future__ import annotations
 import re
 
 from .constants import TRACKED_WS_DIRS
-from .git_cmd import _git
 
 # porcelain -z record: two status chars, one separator space, then path.
 # Recognized codes are letters or blanks (e.g. " M" worktree-only modify).
@@ -91,27 +90,3 @@ def _porcelain_tracked_dirty_paths(st_out: str) -> list[str]:
         if norm not in paths:
             paths.append(norm)
     return paths
-
-
-def _porcelain_tracked_dirty(st_out: str) -> bool:
-    """True when porcelain has *tracked* changes outside private .hiveweave.
-
-    Untracked (``??``) is NOT treated as main_dirty — those are handled by
-    merge-quarantine when they would be overwritten. Rejecting all porcelain
-    broke untracked quarantine (TEST20 N4 vs existing quarantine contract).
-    """
-    return bool(_porcelain_tracked_dirty_paths(st_out))
-
-
-# Back-compat alias used by older call sites / tests
-def _porcelain_non_hiveweave_dirty(st_out: str) -> bool:
-    return _porcelain_tracked_dirty(st_out)
-
-
-async def _target_worktree_is_dirty(workspace_path: str) -> bool:
-    """True when target has uncommitted *tracked* changes (not mere untracked)."""
-    ok_st, st_out = await _git(
-        ["-c", "core.quotepath=false", "status", "--porcelain", "-z"],
-        workspace_path,
-    )
-    return bool(ok_st and _porcelain_tracked_dirty(st_out or ""))

@@ -73,11 +73,6 @@ def looks_like_responses_endpoint(base_url: str) -> bool:
     return inferred == PROTOCOL_RESPONSES
 
 
-def looks_like_messages_endpoint(base_url: str) -> bool:
-    _, inferred = split_wire_endpoint(base_url)
-    return inferred == PROTOCOL_ANTHROPIC
-
-
 def probe_base_url(base_url: str) -> str:
     """Prefix for GET /models. Also peels a leftover /completions."""
     prefix, _ = split_wire_endpoint(base_url)

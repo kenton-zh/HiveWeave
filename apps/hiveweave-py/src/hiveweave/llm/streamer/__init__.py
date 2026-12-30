@@ -76,7 +76,6 @@ from .doom_loop import (
     round_made_progress,
     round_was_readonly_only,
 )
-from .errors import CircuitBreakerOpenError
 from .poll import (
     _POLL_CACHE_TOOLS,
     _POLL_CACHE_TTL_S,
@@ -126,7 +125,6 @@ _PATCH_NAMES = frozenset({
     "round_made_progress",
     "round_was_readonly_only",
     "Streamer",
-    "CircuitBreakerOpenError",
     "DegenerateDetector",
     "DEGENERATE_KIND_LOOP",
     "DEGENERATE_KIND_TAG_LEAK",
@@ -155,7 +153,6 @@ __all__ = [
     "parse_sse",
     "sse_to_chunks",
     "merge_tool_calls",
-    "CircuitBreakerOpenError",
     "DegenerateDetector",
     "DEGENERATE_KIND_LOOP",
     "DEGENERATE_KIND_TAG_LEAK",

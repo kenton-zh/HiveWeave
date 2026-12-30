@@ -58,11 +58,6 @@ _VERIFIER_CORE_READ_TEST_TOOLS: frozenset[str] = frozenset({
     "game_run_case_main",
 })
 
-_VERIFIER_LOCAL_TOOL_NAMES: frozenset[str] = frozenset({
-    "verifier_bounce",
-    "verifier_finish",
-})
-
 
 def verifier_allowed_tool_names() -> frozenset[str]:
     """返回当前宿主下 MAIN Verifier 允许调用的外部工具白名单（含动态 shell 位）。"""

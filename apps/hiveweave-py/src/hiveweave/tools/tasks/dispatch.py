@@ -34,15 +34,6 @@ _SUBMIT_GATE_ENUM_FULL = (
 
 # ── dispatch_task ───────────────────────────────────────
 
-# 只读协调角色 — 硬拒绝派活（不再只是软提醒）
-_COORDINATOR_ASSIGNEE_BLOCK = (
-    "拒绝派活：对方是 coordinator（只读协调角色），不能承接改代码任务。"
-    "请改派 executor（工程师/QA 等可写角色），或让对方再 dispatch 给下属。"
-)
-
-# 保留常量名供旧测试/文档引用；语义已改为硬门文案前缀
-_READONLY_ASSIGNEE_REMINDER = _COORDINATOR_ASSIGNEE_BLOCK
-
 _SHARED_ARTIFACT_PREFIX = ".hiveweave/shared"
 
 
@@ -66,32 +57,6 @@ def _is_invisible_hiveweave_ref(ref_clean: str) -> bool:
     if _is_shared_artifact_ref(n):
         return False
     return True
-
-
-async def _get_assignee_permission_type(
-    agent_id: str, org_service: Any = None
-) -> str | None:
-    """只读查询 assignee 的 permission_type（per-project DB agents 表）。
-
-    返回小写 permission_type（如 "coordinator" / "executor"）；查无此人或
-    查询失败时返回 None。
-    """
-    try:
-        if org_service is None:
-            from hiveweave.services.org import OrgService
-            org_service = OrgService()
-        agent = await org_service.get_agent(agent_id)
-        if not agent:
-            return None
-        perm = (agent.get("permission_type") or "").strip().lower()
-        return perm or None
-    except Exception as exc:  # noqa: BLE001
-        log.warning(
-            "dispatch_assignee_permission_lookup_failed",
-            agent_id=agent_id,
-            error=str(exc),
-        )
-        return None
 
 
 class DispatchTaskParams(BaseModel):

@@ -33,14 +33,6 @@ INBOX_DEDUPED = "inbox.deduped"
 VERIFY_STALE_NUDGE = "verify.stale_nudge"
 AGENT_TURN_EXIT = "agent.turn_exit"
 
-ALL_EVENTS = frozenset({
-    LLM_STREAM_START, LLM_STREAM_CHUNK, LLM_STREAM_DONE, LLM_STREAM_FAIL,
-    AGENT_CHAT_START, AGENT_CHAT_DONE, AGENT_CRASH,
-    CIRCUIT_OPEN, CIRCUIT_CLOSE,
-    AGENT_WAKE, AGENT_NO_PROGRESS, INBOX_DEDUPED,
-    VERIFY_STALE_NUDGE, AGENT_TURN_EXIT,
-})
-
 
 class Telemetry:
     """In-process telemetry event dispatcher.

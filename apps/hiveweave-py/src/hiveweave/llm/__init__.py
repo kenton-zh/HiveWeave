@@ -30,7 +30,6 @@ from hiveweave.llm.provider import (
     OpenAIHandler,
     ProviderConfig,
     ProviderFactory,
-    ProviderType,
     provider_factory,
 )
 from hiveweave.llm.retry import (
@@ -73,7 +72,6 @@ __all__ = [
     # provider — config + factory
     "ProviderFactory",
     "ProviderConfig",
-    "ProviderType",
     "provider_factory",
     # retry
     "RetryHandler",

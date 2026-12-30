@@ -24,8 +24,6 @@ log = structlog.get_logger(__name__)
 
 # ── Constants ───────────────────────────────────────────────
 
-MAX_RESULTS = 500
-"""默认结果上限（R4）。大目录搜索结果封顶，防止海量匹配导致输出过大。"""
 MAX_CHARS_PER_LINE = 500
 MAX_FILE_SIZE = 1_048_576  # 1MB — skip larger files
 

@@ -39,9 +39,6 @@ log = structlog.get_logger(__name__)
 TRIGGER_DELAY_MS = 100
 """触发前延迟，等 DB 写入落盘（workaround，对齐 Elixir agent.ex:179）。"""
 
-CHAT_CALL_TIMEOUT_MS = 30_000
-"""trigger 调用 chat 的超时（对齐 Elixir agent.ex:264 GenServer.call 30_000）。"""
-
 # digest 来源分类标记：命中即视为平台看门狗/定时器唤醒（区别于普通系统
 # 触发），供前端 Chat 主栏徽章区分。新 watchdog 文案需同步此表。
 _WATCHDOG_CONTEXT_MARKERS = ("看门狗", "[SILENCE]", "[WAIT_TIMEOUT]")

@@ -144,9 +144,6 @@ class Settings(BaseSettings):
     # HIVEWEAVE_COMPACTION_WORKING_SET_WARM_PREFIX=0 关闭。
     compaction_working_set_warm_prefix: bool = True
 
-    # Round-robin across active models to spread rate limits (default on)
-    model_pool_enabled: bool = True
-
     # External skills directory (best-effort; 不存在则返回空)
     # 默认为空 — 需通过环境变量 HIVEWEAVE_EXTERNAL_SKILLS_DIR 指定
     external_skills_dir: str = ""
@@ -220,8 +217,6 @@ class Settings(BaseSettings):
     acl_sandbox_mode: str = "auto"
     # 专用排空线程池大小（§5.4）。
     acl_max_concurrent: int = 32
-    # JS 工具链降级开关：confined=受限 / native=白名单命令走 native（显式 fail-open）。
-    acl_js_toolchain: str = "confined"
     # 哨兵探针周期（秒，P1 §13 判据；沙箱 on 时后端周期注入 S-1-4 探针）。
     acl_sentinel_interval_s: int = 300
     # P0-1（TEST_DSH_96）：受限子进程 Win32 Job 整树内存上限（MB，0=不限）。

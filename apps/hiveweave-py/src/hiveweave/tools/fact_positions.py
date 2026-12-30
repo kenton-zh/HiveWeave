@@ -415,11 +415,6 @@ def _sealed_pairs(sealed) -> list[tuple[str, str]]:
     return out
 
 
-def _sealed_targets(sealed) -> list[str]:
-    """仅归一化形态（内部/测试用）。"""
-    return [norm for _raw, norm in _sealed_pairs(sealed)]
-
-
 def sealed_match(stderr: str, sealed) -> str | None:
     """被拒路径命中封条集合时返回**该封条目标路径**（已剥戳前缀），否则 `None`。
 

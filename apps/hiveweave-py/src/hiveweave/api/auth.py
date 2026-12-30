@@ -100,25 +100,6 @@ class ApiKeyMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
-async def verify_api_key(request: Request) -> None:
-    """FastAPI 依赖形式 — 用于需要显式声明认证的路由。
-
-    与 ``ApiKeyMiddleware`` 等价，但允许在 ``Depends`` 中使用。
-    中间件已全局校验，此依赖通常只在未挂载中间件时生效。
-    """
-    path = request.url.path
-    if not path.startswith("/api") or _is_public(path):
-        return
-    expected = settings.api_key
-    if not expected:
-        return
-    provided = _extract_provided_key(request)
-    if provided is None or not secrets.compare_digest(provided, expected):
-        from fastapi import HTTPException
-
-        raise HTTPException(status_code=401, detail=_UNAUTHORIZED_BODY["error"])
-
-
 # ── 路径参数校验 ────────────────────────────────────────────
 
 #: 安全 ID 格式 — 仅允许字母、数字、下划线、短横线（防 ``../`` 注入）

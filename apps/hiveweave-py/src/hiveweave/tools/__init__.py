@@ -2,7 +2,6 @@
 
 Exports:
     ToolExecutor — main dispatcher with permission gating + output truncation
-    ToolResult — result dict type
     Tool functions for direct invocation (used by ToolExecutor internally):
         execute_bash, execute_run_command
         read_file, write_file, list_files
@@ -20,7 +19,7 @@ from hiveweave.tools.bash import (
     execute_run_command,
     check_self_destructive,
 )
-from hiveweave.tools.executor import ToolExecutor, ToolResult
+from hiveweave.tools.executor import ToolExecutor
 from hiveweave.tools.file import read_file, write_file, list_files
 from hiveweave.tools.grep import execute_grep
 from hiveweave.tools.patch import apply_patch
@@ -64,13 +63,11 @@ import hiveweave.tools.meeting_tools  # noqa: F401 — registers start_team_meet
 import hiveweave.tools.expert  # noqa: F401 — registers consult_expert (P4 expert tier escalation)
 import hiveweave.tools.verifier_tools  # noqa: F401 — registers run_verifier / reply_verifier (MAIN ephemeral verifier)
 from hiveweave.tools.base import _TOOL_REGISTRY, list_tool_names  # noqa: F401
-from hiveweave.tools.result import ToolResult as ToolResultDataclass  # noqa: F401
 from hiveweave.tools.pipeline import ToolContext  # noqa: F401
 
 __all__ = [
     # Executor
     "ToolExecutor",
-    "ToolResult",
     # Bash
     "execute_bash",
     "execute_run_command",

@@ -41,9 +41,6 @@ log = structlog.get_logger(__name__)
 # 通过环境变量 HIVEWEAVE_EXTERNAL_SKILLS_DIR 配置；未设则无外部技能
 EXTERNAL_SKILLS_DIR = Path(settings.external_skills_dir) if settings.external_skills_dir else None
 
-CLAWHUB_BASE_URL = "https://clawhub.ai/api/v1/skills"  # legacy, unused
-CLAWHUB_TIMEOUT = 5.0  # 契约 10: 5s 超时，失败静默降级
-
 # skills.sh — Open Agent Skills Ecosystem (https://www.skills.sh)
 # 技能格式: owner/repo/skill-name (e.g. anthropics/skills/frontend-design)
 # SKILL.md 内容在详情页服务端渲染，可直接 httpx 抓取。

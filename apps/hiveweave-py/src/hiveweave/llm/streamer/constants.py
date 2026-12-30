@@ -571,6 +571,3 @@ Declared budgets live in ``hiveweave.tools.timeout_policy.DECLARED_TIMEOUT_S``.
 # question waits on human answer (QUESTION_TIMEOUT_S=180) — must outlive that.
 _QUESTION_TOOL_TIMEOUT_S = 200.0
 
-# spawn_subagent returns immediately (off-turn job).
-_SUBAGENT_TOOL_TIMEOUT_S = TOOL_EXECUTION_TIMEOUT_S
-

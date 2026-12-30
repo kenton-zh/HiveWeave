@@ -58,7 +58,6 @@ _TEST_EVIDENCE_PREFIX = "test_run:"
 #   evidence_kind = "not_applicable" 且已进本检查 ⇒ 本任务**无**有效 waiver
 #   ⇒ 判缺(fail-closed)。
 EVIDENCE_KIND_FIELD = "evidence_kind"
-EVIDENCE_KIND_TEST_RUN = "test_run"
 EVIDENCE_KIND_NOT_APPLICABLE = "not_applicable"
 NOT_APPLICABLE_REASON_FIELD = "not_applicable_reason"
 

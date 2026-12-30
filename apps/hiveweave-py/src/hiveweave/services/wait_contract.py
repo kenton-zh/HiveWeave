@@ -1483,11 +1483,6 @@ UPSTREAM_RECOVERY_WINDOW_MS = 120 * 60 * 1000
 验算留有余量；窗外归零的「新事故新预算」语义保持不变。
 """
 
-UPSTREAM_RECOVERY_NOTE_TAG = "[wakeup_reason=upstream_recovery"
-"""note 标记前缀 —— game_time._process_wait_contracts 解析出
-wakeup_reason=upstream_recovery 放进 [WAIT_TIMEOUT] 的 details；
-trigger.wake_source_for_pending 靠正文里的同一标记识别重醒唤醒。"""
-
 _UPSTREAM_RECOVERY_WAKE_TEXT = "上游抖动后自动恢复,任务与上下文不变"
 """唤醒 reason 文案（钦定）。放进 ref —— [WAIT_TIMEOUT] 正文含
 `Your wait (timer:<ref>) expired`，文案因此随唤醒信可达 agent。"""

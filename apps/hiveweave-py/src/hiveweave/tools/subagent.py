@@ -36,7 +36,6 @@ from hiveweave.tools.result import ToolResult
 
 log = structlog.get_logger(__name__)
 
-SUBAGENT_TIMEOUT_S = 240  # per-subagent explicit deadline; turn budget always on
 SUBAGENT_MAX_TIMEOUT_S = 480
 SUBAGENT_MAX_TOOL_ROUNDS = 100  # 与 run_ledger 默认 budget_tool_calls 一致
 

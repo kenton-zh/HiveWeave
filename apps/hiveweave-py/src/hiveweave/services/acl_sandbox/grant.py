@@ -57,8 +57,6 @@ GIT_MAIN_CREATE_MASK = FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY  # 0x6
 # config.worktree 已 PROTECTED（不接受继承），容器（hooks/ 等）被 NP 断绝。
 GIT_MAIN_FILE_INHERIT_MASK = GRANT_MASK
 
-# OWNER_RIGHTS-only 目录检测（§4.12）—— 该 SID 出现即"无真实主体 ACE"信号
-_OWNER_RIGHTS_SID = "S-1-3-4"
 # LUA_TOKEN 下 Administrators 是 deny-only —— 只授 Admins 写位的目录对受限
 # 令牌不可用，探测时必须排除（§4.12 探测防误通过）
 _ADMINISTRATORS_SID = "S-1-5-32-544"

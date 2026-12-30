@@ -74,9 +74,6 @@ TOOL_OUTPUT_MAX_LINES = 2000
 TOOL_OUTPUT_MAX_BYTES = 50_000
 TOOL_OUTPUT_RETENTION_DAYS = 7
 TOOL_OUTPUT_FILE_MAX_BYTES = 10 * 1024 * 1024  # 10MB
-PREVIEW_HEAD_LINES = 20  # kept for callers/tests; preview built via token_utils
-PREVIEW_TAIL_LINES = 5
-PREVIEW_TAIL_THRESHOLD = 25  # only include tail if total > 25 lines
 
 APPROVAL_TIMEOUT_S = 120
 
@@ -2851,12 +2848,6 @@ def get_tool_description(tool_name: str) -> str:
     return f"Execute the {tool_name} tool."
 
 
-# ── Result type ────────────────────────────────────────────
-
-class ToolResult(dict):
-    """Dict with success/output/error keys (returned by all tools)."""
-
-
 async def _emit_tool_execute_after(
     agent_id: str,
     tool_name: str,
@@ -4339,35 +4330,3 @@ class ToolExecutor:
     def _error(message: str) -> dict[str, Any]:
         """Build an error result dict."""
         return {"success": False, "output": "", "error": message}
-
-    # ── High-level orchestration tool implementations ────
-
-    async def _get_project_id(self, agent_id: str) -> str | None:
-        """Resolve agent_id → project_id via Meta DB."""
-        return await meta_db.get_agent_project_id(agent_id)
-
-    async def _resolve_agent_id(self, project_id: str, name_or_id: str) -> str | None:
-        """Resolve agent name/short_id/UUID to a real agent_id within a project.
-
-        Priority: UUID exact → short_id → UUID prefix → name → role.
-        Returns the agent_id (UUID) or None if not found.
-        """
-        if not name_or_id:
-            return None
-        inp = name_or_id.strip()
-
-        # 1. Try resolve_agent (handles UUID, short_id, UUID prefix)
-        agent = await self._org.resolve_agent(inp)
-        if agent and agent.get("project_id") == project_id:
-            return agent["id"]
-
-        # 2. Try name / role match within the project
-        all_agents = await self._org.list_agents(project_id)
-        for a in all_agents:
-            if a.get("name", "").lower() == inp.lower():
-                return a["id"]
-        for a in all_agents:
-            if a.get("role", "").lower() == inp.lower():
-                return a["id"]
-
-        return None

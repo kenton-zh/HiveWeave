@@ -23,7 +23,6 @@ log = structlog.get_logger(__name__)
 
 #: 进行中状态（占唯一锁；无唤醒路径必须 abort 释放）
 ACTIVE_STATUSES = frozenset({"assembling", "collecting", "facilitating"})
-TERMINAL_STATUSES = frozenset({"concluded", "aborted"})
 
 MAX_ROUNDS = 3
 DELIVERY_NONE = "none"

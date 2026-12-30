@@ -5,7 +5,6 @@
 - POST   /api/alarms                         创建闹钟
 - DELETE /api/alarms/{id}?projectId=         取消闹钟
 - GET    /api/game-time/{projectId}          查游戏时间
-- PUT    /api/game-time/{projectId}/speed    设置时间速度（此实现为固定 24x，仅返回）
 """
 
 from __future__ import annotations
@@ -15,7 +14,7 @@ from pydantic import BaseModel
 
 import structlog
 
-from hiveweave.services.game_time import GameTimeService, REAL_SECONDS_PER_GAME_DAY
+from hiveweave.services.game_time import GameTimeService
 
 log = structlog.get_logger(__name__)
 
@@ -102,23 +101,6 @@ async def get_game_time(project_id: str) -> dict:
         "formatted": result.get("formatted", ""),
         "realStartedAt": result.get("real_started_at"),
         "realSecondsPerGameDay": result.get("real_seconds_per_game_day", 3600),
-    }
-
-
-@router.put("/api/game-time/{project_id}/speed")
-async def set_game_time_speed(project_id: str, speed: int = Query(...)) -> dict:
-    """设置时间速度。
-
-    此实现使用固定比例（1 真实小时 = 1 游戏日，即 24x），
-    speed 参数记录但不生效，仅返回当前实际比例。
-    """
-    log.info("set_game_time_speed_called", project_id=project_id, requested=speed)
-    return {
-        "projectId": project_id,
-        "requestedSpeed": speed,
-        "actualSpeed": 24,
-        "realSecondsPerGameDay": REAL_SECONDS_PER_GAME_DAY,
-        "note": "speed is fixed at 24x (1 real hour = 1 game day) in this build",
     }
 
 

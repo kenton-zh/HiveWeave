@@ -866,9 +866,6 @@ MERGE_FAILED_HINT = (
     "reports CONFLICT."
 )
 
-# Back-compat alias for older imports / messages
-COORDINATOR_MERGE_OWNERSHIP = MERGE_CONFLICT_HINT
-
 
 def format_merge_conflict_message(
     *,

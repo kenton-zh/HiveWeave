@@ -14,8 +14,6 @@ from hiveweave.services import task as _task_svc
 from hiveweave.services.param_shapes import coerce_list_param
 from hiveweave.tools.base import tool
 from hiveweave.tools import helpers as _helpers
-
-_coerce_to_list = _helpers.coerce_to_list
 from hiveweave.tools.result import ToolResult
 
 log = structlog.get_logger(__name__)

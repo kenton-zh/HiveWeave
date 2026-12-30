@@ -6,10 +6,9 @@
 公共导出:
 - :func:`register_routes` — 把所有路由挂到 FastAPI app
 - :class:`ApiKeyMiddleware` — API Key 认证中间件
-- :func:`verify_api_key` — FastAPI 依赖形式的认证
 """
 
-from hiveweave.api.auth import ApiKeyMiddleware, verify_api_key
+from hiveweave.api.auth import ApiKeyMiddleware
 from hiveweave.api.router import register_routes
 
-__all__ = ["ApiKeyMiddleware", "verify_api_key", "register_routes"]
+__all__ = ["ApiKeyMiddleware", "register_routes"]

@@ -16,7 +16,6 @@ from hiveweave.tools.tasks.verify import (  # noqa: F401
     resolve_agent_id_by_short_id,
     retry_qa_blocked_verify_tasks,
     rework_tasks_after_merge_conflict,
-    spawn_verify_for_approved_assignee,
 )
 from hiveweave.tools.tasks.verify_spawn import (  # noqa: F401
     VERIFY_STALE_MS,
@@ -77,7 +76,6 @@ __all__ = [
     "parse_short_id_from_branch",
     "resolve_agent_id_by_short_id",
     "rework_tasks_after_merge_conflict",
-    "spawn_verify_for_approved_assignee",
     "VERIFY_STALE_MS",
     "_find_independent_qa",
     "_nudge_one_verify_task",

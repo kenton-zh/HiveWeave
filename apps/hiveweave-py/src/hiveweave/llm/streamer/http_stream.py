@@ -6,7 +6,7 @@ import codecs
 import json
 import time
 import uuid
-from typing import TYPE_CHECKING, Any, AsyncIterator
+from typing import TYPE_CHECKING, Any
 
 import httpx
 import structlog
@@ -1641,72 +1641,4 @@ class HttpStreamMixin:
         return {"status": "ok", "text": text_acc, "thinking": thinking_acc,
                 "tool_calls": tool_calls, "finish_reason": finish_reason,
                 "usage": usage}
-
-    # ── SSE 迭代器（带首 chunk + idle 超时）──────────────────
-
-    async def _iter_sse_with_timeout(
-        self,
-        response: httpx.Response,
-    ) -> AsyncIterator[dict]:
-        """带超时的 SSE 事件迭代器。
-
-        双超时机制：
-        1. httpx 原生 read timeout（stream idle + 30s）— socket 级
-        2. time.monotonic() 跟踪 — 应用级 first-chunk / idle
-
-        不再依赖 asyncio.wait_for 取消 __anext__() —— Windows 上 CancelledError
-        可能无法中断 httpx 的底层 socket read。
-
-        BUG-009/012/013 修复：用增量 UTF-8 解码器（codecs.getincrementaldecoder）
-        替代逐 chunk `raw.decode("utf-8", errors="replace")`。后者会在多字节字符
-        被网络分片切断时产生 U+FFFD，导致中文花名/消息/工具参数损坏（mojibake）。
-        增量解码器跨 chunk 缓冲未完成字节，正确重组字符。
-        """
-        buffer = ""
-        first_received = False
-        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-        start_time = time.monotonic()
-        last_event_time = start_time
-
-        async for raw in response.aiter_bytes():
-            now = time.monotonic()
-
-            # Per-chunk deadline check (belt, httpx read timeout is suspenders)
-            if not first_received:
-                if now - start_time > FIRST_CHUNK_TIMEOUT_S:
-                    raise asyncio.TimeoutError(
-                        f"First chunk timeout ({FIRST_CHUNK_TIMEOUT_S}s)"
-                    )
-            else:
-                if now - last_event_time > IDLE_TIMEOUT_S:
-                    raise asyncio.TimeoutError(
-                        f"Stream idle timeout ({IDLE_TIMEOUT_S}s)"
-                    )
-
-            last_event_time = now
-
-            if not raw:
-                continue
-
-            if not first_received:
-                first_received = True
-
-            text = decoder.decode(raw)
-            if not text:
-                continue
-            buffer += text
-
-            # 解析完整的 SSE 事件
-            events, buffer = parse_sse(buffer)
-            for event in events:
-                yield event
-
-        # flush 增量解码器残余字节 + 处理流结束后剩余的 buffer
-        tail = decoder.decode(b"", final=True)
-        if tail:
-            buffer += tail
-        if buffer:
-            events, _ = parse_sse(buffer)
-            for event in events:
-                yield event
 

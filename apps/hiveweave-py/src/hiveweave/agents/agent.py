@@ -3287,21 +3287,6 @@ class Agent:
             self._safety_timer.cancel()
             self._safety_timer = None
 
-    def _on_safety_timeout_sync(self) -> None:
-        """安全超时同步回调（由事件循环 call_later 调用）。
-
-        只做最小操作：设置取消原因 + 取消 LLM task。
-        异步清理在 _run_llm 的 CancelledError handler 中执行。
-        """
-        log.warning(
-            "safety_timeout",
-            agent_id=self.id,
-            msg="safety timeout callback cancelling LLM task",
-        )
-        self._cancel_reason = "safety_timeout"
-        if self._llm_task and not self._llm_task.done():
-            self._llm_task.cancel()
-
     async def _handle_safety_timeout(self) -> None:
         """安全超时异步清理。
 
@@ -3479,58 +3464,6 @@ class Agent:
             unreplied.append(m)
 
         return unreplied
-
-    async def _build_reply_hint(self, unreplied_msgs: list[dict]) -> str:
-        """构建精准回复提示：列出已回复和未回复的人。
-
-        场景: A 收到 B/C/D/E 消息，B/C/D 要求回复，A 只回复了 B。
-        提示应明确告诉 A："你已回复 B，但 C/D 仍未回复"。
-        """
-        # unreplied_msgs 已带有 from_name（由 _check_unreplied_expect_report 解析）
-        unreplied_details: list[str] = []
-        unreplied_names: list[str] = []
-        for m in unreplied_msgs:
-            name = m.get("from_name") or m.get("from_agent_id", "?")[:8]
-            unreplied_names.append(name)
-            preview = (m.get("message") or "")[:60]
-            unreplied_details.append(f"  ❌ {name}：{preview}")
-
-        # 查找本轮已回复的人
-        replied_names: list[str] = []
-        if self.pending_inbox_msg_ids:
-            pending = await self._inbox.get_pending_messages(self.id)
-            unreplied_ids = {m["id"] for m in unreplied_msgs}
-            # 需要解析名字的 from_id 集合
-            replied_from_ids = [
-                m.get("from_agent_id", "") for m in pending
-                if m["id"] in self.pending_inbox_msg_ids
-                and m["id"] not in unreplied_ids
-                and (
-                    m.get("expect_report")
-                )
-            ]
-            # 批量解析
-            for fid in replied_from_ids:
-                agent = await meta_db.get_agent_by_id(fid)
-                name = agent.get("name", fid[:8]) if agent else fid[:8]
-                replied_names.append(name)
-
-        round_num = self._reply_reminder_count + 1
-        parts = [f"[REPLY REQUIRED] (第 {round_num} 次提醒)"]
-
-        if replied_names:
-            parts.append(f"你已回复：{', '.join(replied_names)} ✅")
-            parts.append(f"但以下 {len(unreplied_names)} 人仍在等待你的回复：")
-        else:
-            parts.append(f"以下 {len(unreplied_names)} 人标记了需要回复，但你上一轮没有调用 send_message：")
-
-        parts.extend(unreplied_details)
-        parts.append(
-            "你的文字输出其他 agent 看不到。"
-            "请立即调用 send_message(recipients=['花名'], message='...') "
-            "回复上述每一个人。注意：回复给其他人不算回复给这些人。"
-        )
-        return "\n".join(parts)
 
     async def _escalate_unreplied(self, unreplied_msgs: list[dict]) -> None:
         """达到提醒上限后，升级到上级。

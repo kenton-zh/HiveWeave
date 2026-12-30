@@ -30,9 +30,6 @@ from hiveweave.services.inbox import InboxService
 
 log = structlog.get_logger(__name__)
 
-# Relay tick interval (game_time ticks). Runs every ~30s (6 ticks * 5s).
-RELAY_TICK_INTERVAL = 6
-
 # 工具层有 wake=True 直推的事件 → 直推消息的协议前缀（平台常量）。
 # relay 对这三类只做兜底：直推已送达则跳过。
 _DIRECT_COVERED_PREFIX = {

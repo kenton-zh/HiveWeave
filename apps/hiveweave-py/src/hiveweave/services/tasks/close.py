@@ -551,12 +551,6 @@ class CloseMixin:
                 error=str(e),
             )
 
-    # Back-compat alias (tests / callers may still import the old name)
-    async def _stamp_merge_status_on_close(
-        self, project_id: str, task: dict
-    ) -> None:
-        await self._enforce_merge_on_close(project_id, task)
-
     # ── 清等待三件套（P2-5：并入触发方那次提交）──────────────
     #
     # 病：清等待（`UPDATE agent_waits SET cleared_at`）与触发侧的

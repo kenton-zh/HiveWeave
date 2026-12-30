@@ -426,43 +426,6 @@ async def _abort_landed_merge(workspace_path: str) -> bool:
     return ok_abort
 
 
-async def _auto_checkpoint_dirty_target(
-    workspace_path: str, target_branch: str
-) -> bool:
-    """If target (usually main) has local changes, commit a pre-merge checkpoint.
-
-    TEST11 evening P3-1: dirty main caused "not a content conflict" merge
-    failures. Previously we only advised; now we checkpoint automatically.
-    Returns True if a checkpoint commit was created.
-    """
-    ok_st, st_out = await _git(["status", "--porcelain"], workspace_path)
-    if not ok_st or not (st_out or "").strip():
-        return False
-    await _git(["add", "-A"], workspace_path)
-    ok_c, out_c = await _git(
-        [
-            "commit",
-            "-m",
-            f"pre-merge-checkpoint: auto-save dirty {target_branch}",
-            "--allow-empty",
-        ],
-        workspace_path,
-    )
-    if ok_c:
-        log.info(
-            "git_worktree.pre_merge_main_checkpoint",
-            target=target_branch,
-            dirty_preview=(st_out or "")[:200],
-        )
-        return True
-    log.warning(
-        "git_worktree.pre_merge_checkpoint_failed",
-        target=target_branch,
-        output=(out_c or "")[:200],
-    )
-    return False
-
-
 async def _current_branch(worktree_path: str) -> str | None:
     """worktree 实际检出的分支 (``git -C <path> rev-parse --abbrev-ref HEAD``)。
 

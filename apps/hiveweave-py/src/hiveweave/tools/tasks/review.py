@@ -48,12 +48,6 @@ def _get_project_auto_merge_lock(project_id: str) -> asyncio.Lock:
         per_loop[project_id] = lock
     return lock
 
-# ── 门禁智能化包任务3：review/submit race 事实位 ─────────────────────
-# 与下方 running 态重读前的 asyncio.sleep(2.5) 同源：等待 2.5s 后重读，
-# 外加落库余量 → 预计可审窗口取 5s。只增事实位，处方文案保持不变。
-_RACE_RECHECK_SLEEP_SECONDS = 2.5
-_RACE_RETRY_WINDOW_SECONDS = 5
-
 
 def _race_fact_bit(task: dict | None) -> str:
     """race 拒绝附事实位：只陈述实测年龄，不做时长承诺（46 轮 #9——

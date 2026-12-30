@@ -469,7 +469,7 @@ class ModelService:
         """Round-robin among active models to spread provider rate limits.
 
         DEPRECATED for tier-aware routing — use resolve_model() instead.
-        Kept for backward compat if model_pool_enabled and no tier configured.
+        Kept for backward compat when no tier is configured.
         """
         active = await self.list_active_full()
         if not active:

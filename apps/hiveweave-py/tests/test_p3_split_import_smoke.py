@@ -37,12 +37,9 @@ async def test_task_event_get_undelivered_error_binds_log():
 
 
 def test_http_stream_module_exports_time():
-    """http_stream._iter_sse_with_timeout uses time.monotonic()."""
+    """http_stream uses time.monotonic()."""
     from hiveweave.llm.streamer import http_stream
 
     assert hasattr(http_stream, "time")
     assert callable(http_stream.time.monotonic)
-    # co_names still references time — ensure global resolves
-    names = http_stream.HttpStreamMixin._iter_sse_with_timeout.__code__.co_names
-    assert "time" in names
     assert "time" in http_stream.__dict__ or hasattr(http_stream, "time")

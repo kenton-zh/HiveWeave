@@ -47,13 +47,6 @@ def mark_strict_tools_rejected(session_id: str | None) -> None:
         _latched_sessions.popitem(last=False)
 
 
-def clear_strict_tools_rejected(session_id: str | None) -> None:
-    """Remove a single session from the strict-tool latch."""
-    if not session_id:
-        return
-    _latched_sessions.pop(str(session_id).strip(), None)
-
-
 def reset_strict_tool_latch() -> None:
     """Clear all latched sessions (for test isolation)."""
     _latched_sessions.clear()

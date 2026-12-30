@@ -1,7 +1,6 @@
 """Worktree path helpers."""
 from __future__ import annotations
 
-import re
 import shutil
 import time
 from pathlib import Path
@@ -11,13 +10,6 @@ import structlog
 from .constants import WORKTREE_DIR, _RELOCATION_SUFFIXES
 
 log = structlog.get_logger(__name__)
-
-# F13（平台修复计划 2026-08-30）：嵌套假路径清扫 ——
-# ``…\worktrees\A298\.hiveweave\worktrees\A299\…`` 这类「已在 worktree
-# 内却再次相对拼接 .hiveweave/worktrees/*」的路径（r4：A298→A299 双拼）。
-_WORKTREE_SEG_RE = re.compile(
-    re.escape(WORKTREE_DIR.replace("/", "\\/")) + r"[\\/]+", re.IGNORECASE
-)
 
 
 def normalize_worktree_root(path: str) -> str:

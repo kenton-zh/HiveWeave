@@ -362,11 +362,6 @@ def get_tool_schema_for_llm(tool_name: str) -> dict[str, Any] | None:
     return td.to_llm_schema()
 
 
-def get_all_tool_schemas_for_llm() -> dict[str, dict[str, Any]]:
-    """Get schemas for all registered tools."""
-    return {name: td.to_llm_schema() for name, td in _TOOL_REGISTRY.items()}
-
-
 def list_tool_names() -> list[str]:
     """Return sorted list of all registered tool names."""
     return sorted(_TOOL_REGISTRY.keys())

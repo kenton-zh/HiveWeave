@@ -130,29 +130,3 @@ ALIAS_FLAG_HINTS: dict[str, str] = {
     "tee": "Tee-Object -FilePath f（-a 用 -Append）",
     "diff": "Compare-Object (Get-Content a) (Get-Content b)",
 }
-
-
-def all_rejected_commands() -> list[str]:
-    """两个词表覆盖的全部命令名（去重、保序：类 1 在前、类 2 在后）。
-
-    ``find`` 同时出现在两张表里（类 1 是「pwsh 无此命令」，类 2 是
-    「有同名 exe 但语义不同」）—— 去重后只保留首次出现。
-    """
-    out: list[str] = []
-    seen: set[str] = set()
-    for table in (UNIX_ONLY_HINTS, ALIAS_FLAG_HINTS):
-        for name in table:
-            if name not in seen:
-                seen.add(name)
-                out.append(name)
-    return out
-
-
-def rejected_commands_inline() -> str:
-    """提示词用的一行式命令清单（反引号包裹，``/`` 分隔，自动折行）。
-
-    由 :func:`all_rejected_commands` 生成，**不是手抄** —— 这是本模块存在的
-    全部理由。新增词条后提示词自动跟上，不会再漂移。
-    """
-    names = all_rejected_commands()
-    return " / ".join(f"`{n}`" for n in names)

@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 import structlog
 
@@ -28,16 +28,6 @@ class SettingUpsert(BaseModel):
 
     key: str
     value: str | int | bool | None = None
-
-
-class SettingOut(BaseModel):
-    """单条设置响应。"""
-
-    key: str
-    value: str | None = None
-    updated_at: int | None = None
-    # camelCase 别名
-    updatedAt: int | None = Field(default=None, alias="updated_at")
 
 
 def _to_setting_out(key: str, value: str | None, updated_at: int | None) -> dict:

@@ -922,18 +922,6 @@ def _resolve_shared_across_trees(
     return None
 
 
-def _resolve_reports_across_trees(
-    file_path: str,
-    root: str,
-    workspace_path: str,
-    primary_full: str,
-) -> tuple[str, str | None] | None:
-    """reports 的跨树解析 —— 见 :func:`_resolve_shared_across_trees`（同一实现）。"""
-    return _resolve_shared_across_trees(
-        "reports", file_path, root, workspace_path, primary_full
-    )
-
-
 def _resolve_shared_dir_across_trees(
     subdir: str,
     missing_dir: Path,

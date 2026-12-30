@@ -15,10 +15,6 @@ TURN_RESULT_SCHEMA_VERSION = 1
 
 TurnPhase = Literal["in_progress", "waiting", "blocked", "done_slice"]
 
-VALID_PHASES: frozenset[str] = frozenset(
-    {"in_progress", "waiting", "blocked", "done_slice"}
-)
-
 WaitingKind = Literal["agent", "task", "user", "timer", "external", "fact"]
 
 

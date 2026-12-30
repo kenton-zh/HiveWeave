@@ -325,17 +325,6 @@ async def deliver_resume_briefings(project_id: str) -> dict:
     return result
 
 
-async def project_is_started(project_id: str | None) -> bool:
-    if not project_id:
-        return False
-    row = await meta_db.query_one(
-        "SELECT is_started FROM projects WHERE id = ?", [project_id]
-    )
-    if not row:
-        return False
-    return bool(dict(row).get("is_started"))
-
-
 async def project_known_off_duty(project_id: str | None) -> bool:
     """True only when we positively know is_started=0.
 

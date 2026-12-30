@@ -94,22 +94,6 @@ def retry_max_delay_ms() -> int:
     return int(_env_float("HIVEWEAVE_LLM_RETRY_MAX_DELAY_S", MAX_DELAY_MS / 1000.0) * 1000)
 
 
-def bounded_retry_budget() -> int:
-    """有界路径的重试预算：env ``HIVEWEAVE_LLM_RETRY_MAX_RETRIES``。
-
-    unset / 非法 / ≤0 ⇒ 默认 MAX_RETRIES（8）。vision 等辅助 RetryHandler
-    走本值；主链路用 :func:`main_ride_budget`（默认无界）。
-    """
-    raw = _os.environ.get("HIVEWEAVE_LLM_RETRY_MAX_RETRIES")
-    if raw is None or not str(raw).strip():
-        return MAX_RETRIES
-    try:
-        v = int(str(raw).strip())
-    except (TypeError, ValueError):
-        return MAX_RETRIES
-    return v if v > 0 else MAX_RETRIES
-
-
 def main_ride_budget() -> int | None:
     """主链路（streamer）重试预算：**默认 None = 波次级无界骑乘**。
 

@@ -23,11 +23,9 @@ from typing import Any
 import structlog
 
 from hiveweave.db import project as project_db
-from hiveweave.services.inbox import InboxService, _ensure_schema
+from hiveweave.services.inbox import _ensure_schema
 
 log = structlog.get_logger(__name__)
-
-inbox_service = InboxService()
 
 # agent_id -> hold record
 _HOLDS: dict[str, dict[str, Any]] = {}
@@ -43,10 +41,6 @@ def _now_ms() -> int:
 def is_held(agent_id: str) -> bool:
     """三处卡口的唯一判定：Agent.chat / _drain_message_queue / _do_trigger。"""
     return str(agent_id or "") in _HOLDS
-
-
-def hold_record(agent_id: str) -> dict[str, Any] | None:
-    return _HOLDS.get(str(agent_id or ""))
 
 
 def held_agent_ids(project_id: str | None = None) -> set[str]:

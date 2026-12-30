@@ -14,7 +14,6 @@ Key design:
 """
 
 import asyncio
-import hashlib
 import json
 import os
 import sqlite3
@@ -96,10 +95,6 @@ def _derive_run_ended_at(
         return now, "sweep_now"
     value, source = max(usable, key=lambda pair: pair[0])
     return min(value, now), source
-
-
-def _short_hash(data: str) -> str:
-    return hashlib.sha256(data.encode("utf-8")).hexdigest()[:16]
 
 
 # ── agent_runs 事实位列的懒迁移（2026-09-11 批次 1）────────────────

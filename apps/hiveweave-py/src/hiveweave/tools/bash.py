@@ -2163,17 +2163,6 @@ def _map_unix_to_cmd(cmd: str) -> str:
     return re.sub(pattern, _replacer, cmd)
 
 
-def _map_unix_to_pwsh(cmd: str) -> str:
-    """[退役 P1-3 B 结构解] bash 惯用法 → pwsh 的词典翻译层。
-
-    P1-3（B 结构解，对齐 deepseek-harness"不翻译、原生双工具"）后不再被
-    调用：受限 bash 命令 verbatim 交给 pwsh，unix-only 由
-    :func:`detect_untranslated_unix` 前置拒绝并给等价。保留 stub 仅为兼容
-    引用方测试与回滚审计 —— 生产路径不经过本函数。
-    """
-    return cmd
-
-
 # ── unix-only 命令 fast-fail（DSH_33 P0：126 次方言失败 41.9%）─────
 # 翻译表只覆盖能 1:1 对上的形态。剩下的**必须**在这里拦住并给等价写法 ——
 # 直接丢给 pwsh 只会得到「不是内部或外部命令」，模型无法从中反推方言，
@@ -2240,7 +2229,6 @@ _ALIAS_BARE_ARG_HINTS: dict[str, tuple[frozenset[str], str]] = {
 #   - `&>` / `&>>`   ：bash 的 stdout+stderr 重定向，`&` 后紧跟 `>`；
 #   - `&&`           ：已在上方单独处理（逻辑与）。
 #   判据：`&` 前一个非空字符是 `>`/`<`，或 `&` 后紧跟 `>`；以及 `&&`。
-_AMPERSAND_RE = re.compile(r"[><]&|&[<>]|&&")
 
 # 复合语句关键字：`for … ; do CMD; done` / `if … ; then CMD; fi` 这类切段后，
 # 段首 token 是 `do`/`then`/`fi` 等**关键字**而非命令名 ⇒ head-token 判定
@@ -2514,19 +2502,6 @@ def _brace_stack_after(text: str, stack: list[str] | None = None) -> list[str]:
             st.pop()
         i += 1
     return st
-
-
-def _brace_depth_after(text: str, depth: int = 0) -> int:
-    """引号感知地扫过 ``text``，返回累计后的花括号 ``{}`` 深度。
-
-    批27-2 配套：`_split_command_segments_with_seps` 引号感知但**不感知花括号
-    深度** ⇒ PS 计算属性 `@{n='F';e={…}}` 内部的 `;` 被切成假段，碎片
-    `e={Split-Path … $_ …` 撞上环境前缀正则被误报（第六轮 s24 Lena 三连拒
-    实锤）。`detect_untranslated_unix` 用本函数**跨段累计**深度：段首深度
-    >0 的命中处于 `@{…}` / `{…}` 字面量内部 ⇒ 跳过。引号内的 `{`/`}` 不计；
-    多余的 `}` 截在 0（防孤立右括号把深度打成负值污染后续段）。
-    """
-    return len(_brace_stack_after(text, ["block"] * max(0, depth)))
 
 
 def _has_unquoted_heredoc(command: str) -> bool:

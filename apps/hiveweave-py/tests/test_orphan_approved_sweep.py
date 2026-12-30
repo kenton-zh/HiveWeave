@@ -57,7 +57,6 @@ def patched_tick_methods(monkeypatch: pytest.MonkeyPatch, svc):
         "_process_wait_contracts",
         "_sweep_orphan_streaming",
         "_reconcile_worktrees",
-        "_check_stalled",
         "_nudge_stale_verify",
         "_sweep_orphan_approved",
         # STALL_CHECK_TICKS 同为 24：同档触发的看门狗族一并隔离
@@ -154,7 +153,6 @@ async def test_tick_survives_sweep_failure(
         "_process_wait_contracts",
         "_sweep_orphan_streaming",
         "_reconcile_worktrees",
-        "_check_stalled",
         "_nudge_stale_verify",
         "_nudge_stale_ledger",
         "_reconcile_blocked_tasks",

@@ -196,8 +196,6 @@ COORDINATOR_ONLY_TOOLS = frozenset({
     "git_worktree_merge", "git_worktree_remove",
 })
 
-EXECUTOR_ONLY_TOOLS: frozenset[str] = frozenset()
-
 
 class PermissionService:
     """Evaluates tool permissions with hard capability gates first."""

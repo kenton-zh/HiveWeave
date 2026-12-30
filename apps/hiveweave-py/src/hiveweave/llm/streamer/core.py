@@ -5,7 +5,6 @@ import asyncio
 import time
 from typing import Any, Awaitable, Callable
 
-import httpx
 import structlog
 
 from hiveweave.llm.circuit_breaker import CircuitBreaker, circuit_breaker
@@ -402,15 +401,6 @@ class Streamer(
                 "new_model": model_key,
             },
         })
-
-    @staticmethod
-    async def _read_error_body(response: httpx.Response) -> str:
-        """读取错误响应体（限制 500 字符）。"""
-        try:
-            body = await response.aread()
-            return body.decode("utf-8", errors="replace")[:500]
-        except Exception:
-            return "(streaming body)"
 
     @staticmethod
     def _strip_placeholder(text: str) -> str:

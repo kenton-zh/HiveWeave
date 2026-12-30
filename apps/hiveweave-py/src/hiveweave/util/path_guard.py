@@ -29,7 +29,6 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 # ── 幽灵嵌套 worktree（自嵌套树）─────────────────────────────────────
@@ -160,31 +159,3 @@ def is_foreign_worktree_ref(path: str, workspace_path: str) -> bool:
         # 指向任意 worktree 都是**读侧审查**的合法形态，不算越界。
         return False
     return own_id.casefold() != target_id.casefold()
-
-
-def resolve_within(boundary_root: str, candidate: str) -> str | None:
-    """把 ``candidate`` 解析为 ``boundary_root`` 内的绝对路径；越界返回 None。
-
-    与 ``tools/file.py`` 的写侧沙箱同语义，本函数是其**共享版**，
-    供 shell 侧做「效果落点」判定时复用（避免两处各写一套漂移）。
-    """
-    if not boundary_root:
-        return None
-    try:
-        base = os.path.realpath(boundary_root)
-    except (OSError, ValueError):
-        return None
-    if not candidate:
-        return None
-    try:
-        cand = os.path.realpath(candidate)
-    except (OSError, ValueError):
-        return None
-    if cand == base:
-        return cand
-    try:
-        if os.path.commonpath([cand, base]) == base:
-            return cand
-    except ValueError:
-        return None
-    return None

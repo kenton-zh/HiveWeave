@@ -59,15 +59,6 @@ class ApiFormat(str, Enum):
     OPENAI_RESPONSES = "openai-responses"
 
 
-# ── Provider type (legacy, mapped to ApiFormat) ────────────────
-ProviderType = str  # "openai" | "anthropic" | "google" | "openai-compatible" | "openai-responses"
-
-
-def _api_format_to_provider_type(fmt: ApiFormat) -> ProviderType:
-    """Map ApiFormat to legacy ProviderType string."""
-    return fmt.value
-
-
 # ── Timeout constants (contract 01) ────────────────────────────
 CONNECT_TIMEOUT_S = 10.0
 READ_TIMEOUT_S = 95.0   # <= FIRST_CHUNK_TIMEOUT_S (90s) + buffer; lets httpx native timeout fire first

@@ -53,14 +53,8 @@ from .paths import (
     _worktree_path,
 )
 from .git_cmd import _current_branch, _git, _resolve_base_branch, _target_tip_short
-from .porcelain import (
-    _porcelain_non_hiveweave_dirty,
-    _porcelain_tracked_dirty,
-    _target_worktree_is_dirty,
-)
 from .merge_support import (
     _abort_landed_merge,
-    _auto_checkpoint_dirty_target,
     _merge_failure_result,
     parse_untracked_overwrite,
     quarantine_untracked_on_target,
@@ -137,8 +131,6 @@ _PATCH_NAMES = frozenset({
     "_worktree_binding_under_project",
     "_merge_failure_result",
     "_reject_if_markers_landed",
-    "_target_worktree_is_dirty",
-    "_porcelain_tracked_dirty",
     "_abort_landed_merge",
     "_assignee_has_open_tasks",
     "_assignee_is_verify_only",
@@ -210,10 +202,6 @@ __all__ = [
     "_reject_if_markers_landed",
     "_merge_failure_result",
     "_abort_landed_merge",
-    "_auto_checkpoint_dirty_target",
-    "_target_worktree_is_dirty",
-    "_porcelain_tracked_dirty",
-    "_porcelain_non_hiveweave_dirty",
     "_create_locks",
     "_create_locks_guard",
 ]

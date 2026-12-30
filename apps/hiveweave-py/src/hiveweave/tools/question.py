@@ -143,10 +143,6 @@ def is_fact_check_question(question: str, options: Any = None) -> bool:
     return all(label in _FACT_CHECK_BINARY_OPTIONS for label in labels)
 
 
-class QuestionTimeout(Exception):
-    """Raised when a question times out waiting for an answer."""
-
-
 def _default_option_text(options: Any) -> str | None:
     """options[0]（推荐项）的人类可读文本；无可用项返回 None。"""
     if not options:
@@ -209,7 +205,6 @@ async def _clear_sibling_wait(project_id: str, agent_id: str, question_id: str) 
 # 痕迹。注意：批8 的 agent_waits(kind='user') 门铃是**活的**（等待机制），
 # 本台账是**人类侧可见性**，两者不重复。
 #: ping 台账状态值（user_pings.status 列）。
-PING_STATUS_PENDING = "pending"
 PING_STATUS_ANSWERED = "answered"
 PING_STATUS_TIMED_OUT = "timed_out"
 PING_STATUS_READJUDICATED = "readjudicated"
@@ -1188,17 +1183,6 @@ def resolve_question(question_id: str, answer: str) -> bool:
     log.info("question.resolved", question_id=question_id,
              answer_preview=answer[:120])
     return True
-
-
-def drain_expired_questions() -> list[str]:
-    """Cancel and remove expired questions (cleanup, best-effort)."""
-    expired: list[str] = []
-    for qid, future in list(_pending.items()):
-        if future.done():
-            expired.append(qid)
-    for qid in expired:
-        _pending.pop(qid, None)
-    return expired
 
 
 # ── Pydantic models + @tool registration (Phase 2 migration) ──────

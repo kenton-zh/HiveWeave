@@ -24,7 +24,6 @@ from .verify import (  # noqa: F401
     resolve_agent_id_by_short_id,
     retry_qa_blocked_verify_tasks,
     rework_tasks_after_merge_conflict,
-    spawn_verify_for_approved_assignee,
 )
 
 __all__ = [
@@ -35,5 +34,4 @@ __all__ = [
     "resolve_agent_id_by_short_id",
     "retry_qa_blocked_verify_tasks",
     "rework_tasks_after_merge_conflict",
-    "spawn_verify_for_approved_assignee",
 ]

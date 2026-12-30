@@ -1255,11 +1255,6 @@ SOLUTION_STATUS_VERIFIED = "verified"
 # （环境变了 ≠ 有人验证过这个参数序列能解这个问题）。``retried_ok`` 条目
 # 在 hint 里只给中性提示（同参重试曾成功），不进「已验证解法」广播。
 SOLUTION_STATUS_RETRIED_OK = "retried_ok"
-_SOLUTION_STATUSES = frozenset({
-    SOLUTION_STATUS_NONE,
-    SOLUTION_STATUS_VERIFIED,
-    SOLUTION_STATUS_RETRIED_OK,
-})
 
 # ── P1-10（批22，2026-10-03）：void 事实位 —— 签名作废通道 ─────────────
 # 病灶（三轮在册，R7 s21=53 条签名）：签名条目一旦写入只能单调累积，被证实

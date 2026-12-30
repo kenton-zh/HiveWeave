@@ -66,8 +66,6 @@ TRIAGE_LLM_THRESHOLD = 8
 RUNNING_TTL_MS = 60_000
 # Progress / background preview truncation in detail block
 PREVIEW_CHARS = 160
-# Max detail lines for progress category in trigger context
-MAX_PROGRESS_DETAIL = 5
 
 _BATCH_TABLE = """
 CREATE TABLE IF NOT EXISTS inbox_triage_batches (

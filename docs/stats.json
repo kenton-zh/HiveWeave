@@ -1,14 +1,14 @@
 {
-  "api_routes": 161,
+  "api_routes": 160,
   "api_modules": 23,
-  "tools": 92,
+  "tools": 94,
   "real_seconds_per_game_day": 3600,
   "game_day_description": "1 real hour = 1 game day",
   "source_loc": {
-    "backend_python": 173163,
-    "frontend_ts": 31183,
-    "tests": 170940,
-    "frontend_tests": 7899
+    "backend_python": 176887,
+    "frontend_ts": 34101,
+    "tests": 175792,
+    "frontend_tests": 9677
   },
-  "test_to_source_ratio": 0.875
+  "test_to_source_ratio": 0.879
 }

@@ -76,7 +76,6 @@ ORPHAN_APPROVED_SWEEP_TICKS = 24  # 24 * 5s = 120s
 # P0-3: 运行时 run 租约 sweep —— 进程内死亡 run 的 running 行（lease 已过期
 # 且不在进程内活跃注册表）收口为 interrupted，不再等重启才被 startup sweep。
 RUN_LEASE_SWEEP_TICKS = 6    # 6 * 5s = 30s
-STALL_IDLE_MS = 10 * 60 * 1000        # 10 min idle threshold
 # 2026-08-22 env 化：看门狗节奏可调（TEST_DSH_24 复盘）。默认不变。
 # 注意耦合：SILENCE 阈值若下调，应 ≥ STREAMING_ZOMBIE_TIMEOUT_MS 的 1/2
 # 且冷却 ≥3× 阈值（防健康长回合被误扰 + 紧缠）。
@@ -84,8 +83,6 @@ STALL_COOLDOWN_MS = int(
     os.environ.get("HIVEWEAVE_STALL_COOLDOWN_MS", "900000") or "900000"
 )  # 15 min cooldown (避免重复触发)
 STALL_ESCALATION_THRESHOLD = 3        # 同一对未回复触发 3 次后升级到上级
-# Sender asked for a reply but got silence — wake waiter sooner than recipient stall
-AWAITING_REPLY_MS = 3 * 60 * 1000     # 3 min
 
 # 潮汐事故: agent 沉默观测 — 无任何产出的失联检测（消息轴/任务轴看门狗的盲区）
 SILENCE_THRESHOLD_MS = int(
@@ -102,7 +99,6 @@ SILENCE_NOTIFY_MS = int(
 SILENCE_NOTHING_TODO_MS = int(
     os.environ.get("HIVEWEAVE_SILENCE_NOTHING_TODO_MS", "1800000") or "1800000"
 )        # 30 min — 全员无待办档（与有人待办档区分）
-SILENCE_NOTIFY_COOLDOWN_MS = 30 * 60 * 1000  # legacy floor; M7 uses backoff below
 # TEST21 M7: exponential notify cooldown 10min → 30min → 2h
 SILENCE_NOTIFY_BACKOFF_MS = (
     10 * 60 * 1000,
@@ -159,7 +155,6 @@ TASK_STALL_THRESHOLDS = {
     "claimed":    5 * 60 * 1000,
 }
 TASK_STALL_COOLDOWN_MS = 15 * 60 * 1000  # heal / reassign cadence, not inbox
-BLOCKED_STALE_MS = 30 * 60 * 1000        # reconcile only; no stale inbox
 WAIT_CYCLE_ESCALATION_MS = 30 * 60 * 1000  # 同成员集合 30min 内第 2 次成环升级
 DEAD_AGENT_WAKE_COOLDOWN_MS = 15 * 60 * 1000  # same agent dead-check at most every 15 min
 
@@ -169,7 +164,6 @@ LEDGER_REVIEW_STALE_MS = 10 * 60 * 1000   # retained for tests / metrics
 MERGE_PENDING_STALE_MS = 5 * 60 * 1000    # one-shot on approve still exists
 LEDGER_NUDGE_COOLDOWN_MS = 15 * 60 * 1000
 PEER_REVIEW_DEADLOCK_MS = 10 * 60 * 1000
-PEER_REVIEW_DEADLOCK_COOLDOWN_MS = 30 * 60 * 1000
 MERGE_PROXY_STALE_MS = 15 * 60 * 1000     # escalate to parent with MERGE
 MERGE_PROXY_COOLDOWN_MS = 30 * 60 * 1000
 
@@ -722,7 +716,6 @@ class GameTimeService:
                 )
         # Watchdog: 每 2 分钟检查停滞 agent，直接触发（不经过上级）
         if state["tick_count"] % STALL_CHECK_TICKS == 0:
-            await self._check_stalled(project_id)
             await self._nudge_stale_verify(project_id)
             try:
                 await self._nudge_stale_ledger(project_id)
@@ -1384,18 +1377,6 @@ class GameTimeService:
         state["wait_recovery_timers"] = []
         state["armed_wait_ids"] = set()
         return n
-
-    async def _break_peer_review_deadlocks(
-        self,
-        project_id: str,
-        agents: list[dict],
-        inbox,
-    ) -> None:
-        """Peer-review mutual-wait breaker — now via ledger scan only.
-
-        Kept for call-site compatibility; logic lives in ``_nudge_stale_ledger``.
-        """
-        await self._nudge_peer_review_deadlocks(project_id, agents=agents)
 
     async def _nudge_stale_ledger(self, project_id: str) -> None:
         """Platform-owned ledger heals. No progress-nudge inbox.
@@ -2065,25 +2046,6 @@ class GameTimeService:
                 "WHERE id = ?", [now_ms, alarm["id"]])
             log.info("alarm_fired", alarm_id=alarm["id"], purpose=alarm.get("purpose"))
             return None
-
-    async def _check_stalled(self, project_id: str) -> None:
-        """Stall / unreplied inbox watchdog — disabled.
-
-        Reply obligations are enforced at turn exit via structured
-        ``expect_report`` / ``ask`` + recipient ID check. Task advance uses
-        the ``agent.turn.after`` hook. Periodic stall nudges were removed.
-        Peer-review deadlock break and silent-agent watch remain elsewhere.
-        """
-        return
-
-    async def _nudge_awaiting_replies(
-        self,
-        project_id: str,
-        now_ms: int,
-        name_map: dict[str, str],
-    ) -> None:
-        """Awaiting-reply sender nudge — disabled (see ``_check_stalled``)."""
-        return
 
     async def _check_dead_agents(self, project_id: str) -> None:
         """未激活 agent reconciliation（审计 C1 收紧后）。

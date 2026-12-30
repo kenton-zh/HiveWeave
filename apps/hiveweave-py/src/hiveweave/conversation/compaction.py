@@ -1062,11 +1062,3 @@ def _compaction_looks_truncated(data: dict) -> bool:
         return True
     stop = data.get("stop_reason")
     return stop == "max_tokens"
-
-
-def provider_type_from_model(model: dict) -> str | None:
-    """从模型行推断 provider_type（best-effort，token metering 用）。"""
-    try:
-        return str(model.get("provider_type") or "") or None
-    except Exception:
-        return None

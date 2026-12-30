@@ -21,7 +21,6 @@ import pytest
 
 from hiveweave.db import project as project_db
 from hiveweave.llm.streamer import (
-    CircuitBreakerOpenError,
     doom_loop_limit,
     parse_sse,
     round_made_progress,
@@ -88,10 +87,6 @@ class TestStreamerPublicEntrypoints:
         recovered = [{"id": "3", "name": "write_file"}]
         assert round_made_progress(recovered) is True
         assert round_was_readonly_only(recovered) is False
-
-    def test_circuit_breaker_open_is_public_exception(self) -> None:
-        with pytest.raises(CircuitBreakerOpenError):
-            raise CircuitBreakerOpenError("open")
 
 
 # ── git_worktree package ─────────────────────────────────────

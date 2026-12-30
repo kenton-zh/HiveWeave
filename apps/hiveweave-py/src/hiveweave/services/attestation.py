@@ -1244,9 +1244,6 @@ ATTESTATION_IMPOSSIBLE_EVIDENCE_KEY = "attestation_impossible"
 # 盖进 ``tasks.evidence``（UI/兼容用），但 evidence **不再是门禁判据**。
 # 结构化字段写进 ``command_or_url``：``[reason=<X>] [need=code_audit]``。
 CODE_AUDIT_SOFT_FAIL_KIND = "code_audit_soft_fail"
-# 软失败 reason 枚举（与 code_audit._SOFT_FAIL_ATTEMPT_REASONS 对齐）——
-# 仅记录进事实行供审计，不作为门禁判据（判据是「有没有平台落库行」）。
-CODE_AUDIT_SOFT_FAIL_REASONS = frozenset({"llm_failed", "no_model", "no_callback"})
 
 # 返修（rework）时必须退役的「平台门禁放宽事实位」kind 清单（F2）：这些事实
 # 只对一个 submit/review 轮次有效——返修后若补了真代码，陈旧事实不得继续让

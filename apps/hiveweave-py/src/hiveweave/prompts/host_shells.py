@@ -17,21 +17,6 @@ def _bash_hidden() -> bool:
         return False
 
 
-def worktree_shell_tool() -> str:
-    """自己工作区（worktree）的 shell 工具名。"""
-    return "pwsh" if _bash_hidden() else "bash"
-
-
-def main_shell_tool() -> str:
-    """MAIN / 项目根（里程碑 VERIFY、QA 取证）的 shell 工具名。"""
-    return "pwsh_main" if _bash_hidden() else "bash_main"
-
-
-def shell_tool_pair() -> str:
-    """「worktree shell / MAIN shell」成对文案（如 ``bash / bash_main``）。"""
-    return f"{worktree_shell_tool()} / {main_shell_tool()}"
-
-
 def apply_host_shell_names(text: str) -> str:
     """把提示词文本里的 bash 系工具名整体替换为本宿主实际暴露的名字。
 

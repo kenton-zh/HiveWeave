@@ -6,7 +6,6 @@
 - 工具输出超限截断并保存到临时文件（OpenCode ToolOutputStore 模式）
 """
 
-import hashlib
 import math
 import os
 import re
@@ -313,13 +312,6 @@ def cleanup_tool_outputs() -> None:
                 f.unlink()
         except OSError:
             pass
-
-
-def compute_prefix_hash(content: str) -> str:
-    """计算前缀内容的 SHA-256 哈希（前缀缓存漂移检测）。"""
-    if not isinstance(content, str):
-        content = str(content)
-    return hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
 
 
 # ── prune 选址：单一实现（两处调用点共用）─────────────────────

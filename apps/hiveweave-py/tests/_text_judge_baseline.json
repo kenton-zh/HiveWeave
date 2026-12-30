@@ -1,10 +1,10 @@
 {
  "_comment": "文本判据棘轮冻结清单（2026-09-14）。见 tests/test_text_judge_ratchet.py。只允许缩减；新增需人判档位后显式登记。table 档 = 名单型文本表（精确率高，零容忍）；regex 档 = 模块级 re.compile 常量（含解析用正则，口径偏宽）。⚠ 白名单里的 B/C 档是允许的；A 档（自由自然语言）是待清理债务。⚠ 本棘轮只覆盖模块级顶层赋值，不覆盖局部变量/行内字面量/复合语句内赋值/海象 —— 见 test_text_judge_ratchet.py docstring「不覆盖什么」。",
  "_regenerate": "cd apps/hiveweave-py && uv run python -m tests.test_text_judge_ratchet --write",
- "_total": 165,
+ "_total": 162,
  "_by_tier": {
   "table": 30,
-  "regex": 135
+  "regex": 132
  },
  "_suffixes": [
   "_NEEDLES",
@@ -45,12 +45,10 @@
   "services/git_worktree/dispatch_pin.py",
   "services/git_worktree/integrity.py",
   "services/git_worktree/naming.py",
-  "services/git_worktree/paths.py",
   "services/git_worktree/porcelain.py",
   "services/git_worktree/reconcile.py",
   "services/git_worktree/service_merge.py",
   "services/mcp_supervisor.py",
-  "services/names.py",
   "services/org.py",
   "services/policy.py",
   "services/process_registry.py",
@@ -82,11 +80,11 @@
   },
   "agents/trigger.py::_WATCHDOG_CONTEXT_MARKERS": {
    "tier": "table",
-   "line": 47
+   "line": 44
   },
   "api/auth.py::_ID_PATTERN": {
    "tier": "regex",
-   "line": 125
+   "line": 106
   },
   "api/chat.py::_EXPERT_CMD_RE": {
    "tier": "regex",
@@ -94,23 +92,23 @@
   },
   "api/debug.py::_TABLE_NAME_RE": {
    "tier": "regex",
-   "line": 428
+   "line": 427
   },
   "api/projects.py::_MULTI_SURFACE_KEYWORDS": {
    "tier": "table",
-   "line": 142
+   "line": 144
   },
   "api/projects.py::_SOLO_SIGNAL_KEYWORDS": {
    "tier": "table",
-   "line": 133
+   "line": 135
   },
   "conversation/store.py::FAILED_TURN_CONTENT_MARKERS": {
    "tier": "table",
-   "line": 68
+   "line": 70
   },
   "conversation/token_utils.py::_CJK_RE": {
    "tier": "regex",
-   "line": 66
+   "line": 65
   },
   "llm/error_codes.py::_CONTEXT_RE": {
    "tier": "regex",
@@ -118,39 +116,39 @@
   },
   "llm/provider.py::_IMAGE_CAPABILITY_DENIAL_PHRASES": {
    "tier": "table",
-   "line": 284
+   "line": 278
   },
   "llm/retry.py::UPSTREAM_STREAM_ERROR_KEYWORDS": {
    "tier": "table",
-   "line": 336
+   "line": 320
   },
   "llm/retry.py::_CAPACITY_NEEDLES": {
    "tier": "table",
-   "line": 244
+   "line": 228
   },
   "llm/retry.py::_COMPILED_REGION_PATTERNS": {
    "tier": "table",
-   "line": 357
+   "line": 341
   },
   "llm/retry.py::_COMPILED_RETRYABLE_PATTERNS": {
    "tier": "table",
-   "line": 226
+   "line": 210
   },
   "llm/retry.py::_REGION_FASTFAIL_PATTERNS": {
    "tier": "table",
-   "line": 349
+   "line": 333
   },
   "llm/retry.py::_RETRYABLE_MESSAGE_PATTERNS": {
    "tier": "table",
-   "line": 199
+   "line": 183
   },
   "llm/retry.py::_STREAM_IDLE_EXHAUSTED_TEXT_NEEDLES": {
    "tier": "table",
-   "line": 462
+   "line": 446
   },
   "llm/retry.py::_WINDOW_NEEDLES": {
    "tier": "table",
-   "line": 296
+   "line": 280
   },
   "prompts/identity.py::_CHINESE_TRAINED_MARKERS": {
    "tier": "table",
@@ -158,11 +156,11 @@
   },
   "services/attestation.py::_AUDIT_VERDICT_RE": {
    "tier": "regex",
-   "line": 2808
+   "line": 2812
   },
   "services/attestation.py::_FACT_NEED_RE": {
    "tier": "regex",
-   "line": 1899
+   "line": 1896
   },
   "services/attestation.py::_HEX_REF_RE": {
    "tier": "regex",
@@ -178,19 +176,19 @@
   },
   "services/code_audit.py::_AUDIT_COT_OPENING_RE": {
    "tier": "regex",
-   "line": 881
+   "line": 865
   },
   "services/code_audit.py::_SEVERITY_ANY_MARKER_RE": {
    "tier": "regex",
-   "line": 768
+   "line": 752
   },
   "services/code_audit.py::_SEVERITY_BRACKET_RE": {
    "tier": "regex",
-   "line": 731
+   "line": 715
   },
   "services/code_audit.py::_SEVERITY_PREFIX_RE": {
    "tier": "regex",
-   "line": 721
+   "line": 705
   },
   "services/command_guard.py::_REGEX_META": {
    "tier": "regex",
@@ -198,23 +196,23 @@
   },
   "services/command_guard.py::_STOPPROC_PID_RE": {
    "tier": "regex",
-   "line": 879
+   "line": 953
   },
   "services/command_guard.py::_TASKKILL_PID_RE": {
    "tier": "regex",
-   "line": 878
+   "line": 952
   },
   "services/command_guard.py::_WIN_VAR_RE": {
    "tier": "regex",
-   "line": 903
+   "line": 977
   },
   "services/command_guard.py::_WMIC_PID_RE": {
    "tier": "regex",
-   "line": 880
+   "line": 954
   },
   "services/eval_seal.py::_LOOPBACK_HOST": {
    "tier": "regex",
-   "line": 51
+   "line": 75
   },
   "services/failure_signature.py::_AGENT_SHORT_ID_RE": {
    "tier": "regex",
@@ -286,39 +284,39 @@
   },
   "services/git_worktree/constants.py::REGENERABLE_PATTERNS": {
    "tier": "table",
-   "line": 52
+   "line": 40
   },
   "services/git_worktree/constants.py::_CONFLICT_MARKER_RE": {
    "tier": "regex",
-   "line": 224
+   "line": 218
   },
   "services/git_worktree/constants.py::_SLUG_INVALID": {
    "tier": "regex",
-   "line": 184
+   "line": 178
   },
   "services/git_worktree/constants.py::_SLUG_SPACE": {
    "tier": "regex",
-   "line": 183
+   "line": 177
   },
   "services/git_worktree/constants.py::_SLUG_TRIM": {
    "tier": "regex",
-   "line": 185
+   "line": 179
   },
   "services/git_worktree/constants.py::_TASK_BRANCH_RE": {
    "tier": "regex",
-   "line": 238
+   "line": 232
   },
   "services/git_worktree/constants.py::_UNTRACKED_FILE_LINE_RE": {
    "tier": "regex",
-   "line": 197
+   "line": 191
   },
   "services/git_worktree/constants.py::_UNTRACKED_OVERWRITE_RE": {
    "tier": "regex",
-   "line": 191
+   "line": 185
   },
   "services/git_worktree/constants.py::_WT_LIST_RE": {
    "tier": "regex",
-   "line": 188
+   "line": 182
   },
   "services/git_worktree/dispatch_pin.py::_WT_REF": {
    "tier": "regex",
@@ -348,29 +346,21 @@
    "tier": "regex",
    "line": 29
   },
-  "services/git_worktree/paths.py::_WORKTREE_SEG_RE": {
-   "tier": "regex",
-   "line": 19
-  },
   "services/git_worktree/porcelain.py::_Z_RECORD_RE": {
    "tier": "regex",
-   "line": 13
+   "line": 12
   },
   "services/git_worktree/reconcile.py::_HW_SID_BRANCH_RE": {
    "tier": "regex",
-   "line": 33
+   "line": 32
   },
   "services/git_worktree/service_merge.py::_TASK_BRANCH_RE": {
    "tier": "regex",
-   "line": 1410
+   "line": 1426
   },
   "services/mcp_supervisor.py::_SAFE_RE": {
    "tier": "regex",
-   "line": 40
-  },
-  "services/names.py::_FLOWER_NAME_RE": {
-   "tier": "regex",
-   "line": 27
+   "line": 39
   },
   "services/org.py::_SHORT_ID_NUM_RE": {
    "tier": "regex",
@@ -382,7 +372,7 @@
   },
   "services/policy.py::_HW_WRITE_MARKERS": {
    "tier": "table",
-   "line": 270
+   "line": 286
   },
   "services/process_registry.py::_APP_SERVER_FAMILY_RE": {
    "tier": "regex",
@@ -458,19 +448,19 @@
   },
   "services/run_ledger.py::_UPSTREAM_DEATH_TEXT_NEEDLES": {
    "tier": "table",
-   "line": 113
+   "line": 182
   },
   "services/skill_registry.py::_API_KEY_ENV_RE": {
    "tier": "regex",
-   "line": 838
+   "line": 834
   },
   "services/skill_registry.py::_API_KEY_OPTIONAL_CONTEXT_RE": {
    "tier": "regex",
-   "line": 841
+   "line": 837
   },
   "services/skill_registry.py::_API_KEY_PHRASE_RE": {
    "tier": "regex",
-   "line": 845
+   "line": 841
   },
   "services/tasks/acceptance.py::_WS_RE": {
    "tier": "regex",
@@ -514,7 +504,7 @@
   },
   "services/worktree_review.py::_PATH_TOKEN_RE": {
    "tier": "regex",
-   "line": 953
+   "line": 1010
   },
   "services/worktree_review.py::_PORCELAIN_LINE_RE": {
    "tier": "regex",
@@ -526,151 +516,147 @@
   },
   "tools/bash.py::SELF_DESTRUCTIVE_PATTERNS": {
    "tier": "table",
-   "line": 1318
+   "line": 1348
   },
   "tools/bash.py::_ACCESS_DENIED_RE": {
    "tier": "regex",
-   "line": 221
+   "line": 244
   },
   "tools/bash.py::_ALLOWED_HW_SUBDIRS": {
    "tier": "regex",
-   "line": 1387
-  },
-  "tools/bash.py::_AMPERSAND_RE": {
-   "tier": "regex",
-   "line": 2058
+   "line": 1417
   },
   "tools/bash.py::_ANSI_ESCAPE_RE": {
    "tier": "regex",
-   "line": 233
+   "line": 256
   },
   "tools/bash.py::_APP_SERVER_TOKEN_RE": {
    "tier": "regex",
-   "line": 292
+   "line": 315
   },
   "tools/bash.py::_ATTEST_FOOTER_RE": {
    "tier": "regex",
-   "line": 3967
+   "line": 4238
   },
   "tools/bash.py::_BLOCKING_VERB_RE": {
    "tier": "regex",
-   "line": 281
+   "line": 304
   },
   "tools/bash.py::_CLOSED_PIPE_TAIL_RE": {
    "tier": "regex",
-   "line": 2405
+   "line": 2654
   },
   "tools/bash.py::_COMMAND_TASK_ID_RE": {
    "tier": "regex",
-   "line": 3643
+   "line": 3914
   },
   "tools/bash.py::_DEV_SERVER_TRIGGER_RE": {
    "tier": "regex",
-   "line": 240
+   "line": 263
   },
   "tools/bash.py::_FLASK_TOKEN_RE": {
    "tier": "regex",
-   "line": 296
+   "line": 319
   },
   "tools/bash.py::_GUNICORN_TOKEN_RE": {
    "tier": "regex",
-   "line": 297
+   "line": 320
   },
   "tools/bash.py::_HIVEWEAVE_FILE_OPS": {
    "tier": "regex",
-   "line": 1345
+   "line": 1375
   },
   "tools/bash.py::_HIVEWEAVE_REF": {
    "tier": "regex",
-   "line": 1357
+   "line": 1387
   },
   "tools/bash.py::_HIVEWEAVE_TEST_EXCLUDE_RE": {
    "tier": "regex",
-   "line": 1363
+   "line": 1393
   },
   "tools/bash.py::_HW_LOGS_REF": {
    "tier": "regex",
-   "line": 1396
+   "line": 1426
   },
   "tools/bash.py::_HW_MERGE_QUARANTINE_REF": {
    "tier": "regex",
-   "line": 1425
+   "line": 1455
   },
   "tools/bash.py::_HW_WRITE_MARKERS": {
    "tier": "table",
-   "line": 1407
+   "line": 1437
   },
   "tools/bash.py::_INLINE_EVAL_ESCAPE_ERR_RE": {
    "tier": "regex",
-   "line": 916
+   "line": 945
   },
   "tools/bash.py::_INLINE_NODE_EVAL_RE": {
    "tier": "regex",
-   "line": 911
+   "line": 940
   },
   "tools/bash.py::_NODE_TEST_CMD_RE": {
    "tier": "regex",
-   "line": 813
+   "line": 836
   },
   "tools/bash.py::_PIP3_CMD_RE": {
    "tier": "regex",
-   "line": 1908
+   "line": 2093
   },
   "tools/bash.py::_PY3_CMD_RE": {
    "tier": "regex",
-   "line": 1907
+   "line": 2092
   },
   "tools/bash.py::_READONLY_LIMIT_RE": {
    "tier": "regex",
-   "line": 2541
+   "line": 2790
   },
   "tools/bash.py::_READONLY_WC_RE": {
    "tier": "regex",
-   "line": 2545
+   "line": 2794
   },
   "tools/bash.py::_SHELL_KEYWORDS": {
    "tier": "table",
-   "line": 2064
+   "line": 2237
   },
   "tools/bash.py::_SHELL_META_RE": {
    "tier": "regex",
-   "line": 2548
+   "line": 2797
   },
   "tools/bash.py::_SPAWN_EPERM_RE": {
    "tier": "regex",
-   "line": 826
+   "line": 849
   },
   "tools/bash.py::_STATIC_SERVER_TOKEN_RE": {
    "tier": "regex",
-   "line": 298
+   "line": 321
   },
   "tools/bash.py::_TEST_CMD_RE": {
    "tier": "regex",
-   "line": 215
+   "line": 238
   },
   "tools/bash.py::_TRAILING_AMP_RE": {
    "tier": "regex",
-   "line": 286
+   "line": 309
   },
   "tools/bash.py::_UNIX_SHORT_FLAG_RE": {
    "tier": "regex",
-   "line": 2012
+   "line": 2186
   },
   "tools/bash.py::_UVICORN_HELP_RE": {
    "tier": "regex",
-   "line": 287
+   "line": 310
   },
   "tools/bash.py::_UVICORN_TOKEN_RE": {
    "tier": "regex",
-   "line": 291
+   "line": 314
   },
   "tools/executor.py::_SAFE_NAME_RE": {
    "tier": "regex",
-   "line": 84
+   "line": 81
   },
   "tools/executor.py::_SENSITIVE_KEY_RE": {
    "tier": "regex",
-   "line": 2786
+   "line": 2900
   },
   "tools/fact_positions.py::BAD_ARGS_SIGNATURES": {
    "tier": "table",
@@ -678,7 +664,7 @@
   },
   "tools/fact_positions.py::DENIED_BY_SIGNATURES": {
    "tier": "table",
-   "line": 479
+   "line": 534
   },
   "tools/fact_positions.py::RUNNER_FAILURE_SIGNATURES": {
    "tier": "table",
@@ -698,19 +684,19 @@
   },
   "tools/file.py::SENSITIVE_PATTERNS": {
    "tier": "table",
-   "line": 214
+   "line": 260
   },
   "tools/file.py::_CANONICAL_WT_READ": {
    "tier": "regex",
-   "line": 258
+   "line": 304
   },
   "tools/file.py::_MSYS_DRIVE": {
    "tier": "regex",
-   "line": 248
+   "line": 294
   },
   "tools/grep.py::_RG_LINE_RE": {
    "tier": "regex",
-   "line": 47
+   "line": 45
   },
   "tools/image_gen_tools.py::_SLUG_RE": {
    "tier": "regex",
@@ -726,7 +712,7 @@
   },
   "tools/tasks/waive.py::_BULK_TASK_TOKENS": {
    "tier": "table",
-   "line": 24
+   "line": 22
   },
   "util/redact.py::_SECRET_RE": {
    "tier": "regex",

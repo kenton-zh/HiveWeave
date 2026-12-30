@@ -160,14 +160,6 @@ def _tokenize_tagged(text: str) -> list[tuple[str, bool]]:
     return tokens
 
 
-def _tokenize(text: str) -> list[str]:
-    """空白分词，单/双引号内容视为一个 token（引号字符剥离）。
-
-    附带收益：`"python.ex"+"e"` 这类拼接混淆在 token 化后部分去混淆。
-    """
-    return [tok for tok, _quoted in _tokenize_tagged(text)]
-
-
 # P0-3b（mattermost-clone_03，对齐 opencode `shell/scan.ts:2584` & `parse.ts:177`）：
 # 在归一化层结构化剥离纯 fd 复制与 null-sink 重定向，使全部谓词/规则统一受益，
 # 而指向真实文件的重定向（`> out.txt`）、`/IM`、间接 PID、受保护 PID 照旧严拦。

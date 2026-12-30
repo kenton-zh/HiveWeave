@@ -1685,31 +1685,3 @@ async def _nudge_one_verify_task(
     await trigger_subordinate(assignee)
     return True
 
-
-async def spawn_verify_for_approved_assignee(
-    project_id: str,
-    coordinator_id: str,
-    *,
-    assignee_id: str,
-    merged_files: list[str] | None = None,
-) -> list[str]:
-    """Create VERIFY children for tasks covered by this merge (post-merge)."""
-    from hiveweave.services.worktree_review import select_tasks_for_merged_work
-
-    ts = _task_svc.TaskService()
-    tasks = await ts.list_tasks(project_id)
-    selected = select_tasks_for_merged_work(
-        tasks,
-        assignee_id=assignee_id,
-        merged_files=merged_files,
-        statuses=("approved", "verifying"),
-    )
-    spawned: list[str] = []
-    for t in selected:
-        vid = await _spawn_post_approve_verify_task(
-            ts, project_id, coordinator_id, t
-        )
-        if vid:
-            spawned.append(vid)
-    return spawned
-

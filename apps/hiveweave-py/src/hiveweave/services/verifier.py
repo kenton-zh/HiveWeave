@@ -30,11 +30,6 @@ log = structlog.get_logger(__name__)
 
 VERIFIER_AGENT_PREFIX = "verifier-"
 
-ACTIVE_VERIFIER_STATUSES: frozenset[str] = frozenset({
-    "verifying",
-    "waiting_author",
-    "merging",
-})
 TERMINAL_VERIFIER_STATUSES: frozenset[str] = frozenset({
     "passed",
     "failed",
@@ -249,17 +244,6 @@ async def get_latest_session(project_id: str) -> dict[str, Any] | None:
         [project_id],
     )
     return _hydrate_row(rows[0]) if rows else None
-
-
-async def has_passed_session(project_id: str) -> bool:
-    await ensure_verifier_table(project_id)
-    rows = await project_db.query_by_project(
-        project_id,
-        "SELECT 1 AS ok FROM verifier_sessions "
-        "WHERE project_id = ? AND status = 'passed' LIMIT 1",
-        [project_id],
-    )
-    return bool(rows)
 
 
 async def create_session(

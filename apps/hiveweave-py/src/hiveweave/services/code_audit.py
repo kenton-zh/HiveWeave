@@ -314,24 +314,6 @@ def code_audit_soft_fail_covers(agent_id: str, task_id: str | None) -> bool:
 CODE_AUDIT_SOFT_FAIL_EVIDENCE_KEY = "code_audit_soft_fail"
 
 
-def evidence_has_code_audit_soft_fail(evidence: dict | None) -> bool:
-    """True when submit stamped a structured code-audit soft-fail on evidence.
-
-    ⚠️ 安全警示（F1 修复）：``evidence`` 在 HTTP 路径是**客户端原文**
-    （``api/tasks.py`` 的 ``TaskSubmit.evidence``），任何能调 submit/approve 的
-    调用方都能伪造 ``{"code_audit_soft_fail": {"reason": "llm_failed"}}`` 骗过
-    门禁。因此本函数**不得**再作为任何门禁的放行判据使用——门禁侧一律走
-    服务端复核 ``resolve_soft_fail_kind``（读 ``tool_attestations`` 平台落库
-    行）。此处保留为纯判读工具（UI/兼容 + 回归测试的可观测面），不参与放行。
-    """
-    if not isinstance(evidence, dict):
-        return False
-    stamp = evidence.get(CODE_AUDIT_SOFT_FAIL_EVIDENCE_KEY)
-    if not isinstance(stamp, dict):
-        return False
-    return str(stamp.get("reason") or "") in _SOFT_FAIL_ATTEMPT_REASONS
-
-
 def strip_code_audit_kind_for_gate(
     needed: frozenset[str] | None,
 ) -> frozenset[str] | None:

@@ -82,10 +82,6 @@ _ID_KEYS = ("id", "key", "ref")
 _WS_RE = re.compile(r"\s+")
 
 
-def _norm(text: Any) -> str:
-    return _WS_RE.sub(" ", str(text or "")).strip().lower()
-
-
 @dataclass(frozen=True)
 class AcceptanceItem:
     """一条验收条目：**平台侧稳定 id** + 原文。"""
