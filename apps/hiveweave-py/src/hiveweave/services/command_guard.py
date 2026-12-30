@@ -348,7 +348,7 @@ _KNOWN_DELETE_SWITCHES = frozenset({
     "recursive", "force", "interactive", "dir", "verbose", "no-preserve-root",
     "preserve-root", "one-file-system", "dry-run",
     # PowerShell Remove-Item（长名 + 常见简写）
-    "recurse", "force", "whatif", "confirm", "verbose", "debug", "erroraction",
+    "recurse", "whatif", "confirm", "debug", "erroraction",
     "warningaction", "errorvariable", "warningvariable", "outvariable",
     "outbuffer", "pipelinevariable", "ea", "wa", "ev", "wv", "ov", "ob", "pv",
     # cmd del / erase / rd / rmdir
@@ -562,7 +562,7 @@ def resolve_delete_landing(
     - 全部目标落在 boundary_root ∪ temp_dir ∪ extra_dirs → allow
     - 有目标越界 → deny + 中文处方
     """
-    if not (boundary_root or "").strip():
+    if not boundary_root or not boundary_root.strip():
         return None
     subs = split_compound(command)
     roots: list[str] = [boundary_root]
@@ -681,6 +681,7 @@ async def resolve_delete_landing_for_agent(
         project_id = (row or {}).get("project_id")
         worktree = await agent_worktree_path(aid)
         explicit = (boundary_root or "").strip()
+        boundary: str | None
         if explicit:
             # P1-4：显式来源优先，且**与 acl_sandbox.policy 同源同算法**（realpath）
             boundary = os.path.realpath(explicit)
@@ -765,6 +766,11 @@ def _pred_taskkill_exact_pid(tokens: list[str]) -> bool:
                 continue
             return False  # /pid 后缺字面 PID（变量/引用/缺失）→ 不豁免
         if sw in ("f", "t"):
+            i += 1
+            continue
+        # 放行纯 fd 重定向 / nul 丢弃（如 `taskkill /PID 1234 /F 2>&1`），
+        # 不放行任何可能藏 /IM 或文件参数的普通 token。
+        if re.fullmatch(r"[0-9]*>&[0-9]+|[0-9]*>(?:nul|/dev/null)", tokens[i].lower()):
             i += 1
             continue
         return False  # im / fi / 其他开关或非开关参数 → 不豁免

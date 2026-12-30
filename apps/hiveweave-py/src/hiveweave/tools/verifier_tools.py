@@ -35,6 +35,8 @@ log = structlog.get_logger(__name__)
 
 VERIFIER_MAX_TOOL_ROUNDS = 80
 VERIFIER_STREAM_RETRIES = 2
+VERIFIER_MAX_RECOVERY_NUDGES = 3
+VERIFIER_MAX_EXIT_GATE_NUDGES = 2
 
 # Verifier 内部白名单（只查不改业务源码，不含 write/edit/patch/merge/hire/waive/send_message）
 _VERIFIER_CORE_READ_TEST_TOOLS: frozenset[str] = frozenset({
@@ -774,6 +776,24 @@ async def _resolve_verifier_model_config() -> dict[str, Any] | None:
     return active[-1] if active else None
 
 
+def _append_stream_history(
+    messages: list[dict[str, Any]],
+    stream_res: dict[str, Any],
+) -> None:
+    """将单次 stream 产出的完整 tool/assistant 轮次安全并入 messages（剥除侧信道 round 字段）。"""
+    turn_msgs = stream_res.get("tool_turn_messages")
+    if isinstance(turn_msgs, list) and turn_msgs:
+        for msg in turn_msgs:
+            if not isinstance(msg, dict):
+                continue
+            cleaned = {k: v for k, v in msg.items() if k != "round"}
+            messages.append(cleaned)
+        return
+    content = str(stream_res.get("content") or "").strip()
+    if content:
+        messages.append({"role": "assistant", "content": content})
+
+
 async def _run_verifier_loop(
     *,
     project_id: str,
@@ -841,10 +861,12 @@ async def _run_verifier_loop(
 
         allowed_tools = verifier_allowed_tool_names()
         tools = _build_verifier_tools()
+        recovery_nudges = 0
 
         while True:
             decision_box: dict[str, Any] = {}
             usage_rounds: list[dict[str, Any]] = []
+            exit_gate_nudges = 0
             on_tool_call = _make_verifier_tool_callback(
                 project_id=project_id,
                 session_id=session_id,
@@ -859,6 +881,25 @@ async def _run_verifier_loop(
                 decision_box=decision_box,
             )
 
+            async def _verifier_exit_gate(
+                _tool_history: list[dict],
+                _box: dict[str, Any] = decision_box,
+            ) -> str | None:
+                nonlocal exit_gate_nudges
+                if _box.get("action") is not None:
+                    return None
+                if exit_gate_nudges >= VERIFIER_MAX_EXIT_GATE_NUDGES:
+                    return None
+                exit_gate_nudges += 1
+                return (
+                    "You ended with plain text without calling `verifier_finish` or "
+                    "`verifier_bounce`. A MAIN Verifier MUST conclude by invoking either "
+                    "`verifier_finish(verdict='PASS', summary=..., attestationIds=[...])` "
+                    "/ `verifier_finish(verdict='FAIL', summary=...)` or "
+                    "`verifier_bounce(...)`. Continue verification or call one of those "
+                    "tools right now."
+                )
+
             streamer = Streamer(max_tool_rounds=VERIFIER_MAX_TOOL_ROUNDS)
             stream_res: dict[str, Any] = {}
             for attempt in range(VERIFIER_STREAM_RETRIES + 1):
@@ -871,6 +912,7 @@ async def _run_verifier_loop(
                         on_tool_call=on_tool_call,
                         max_tool_rounds=VERIFIER_MAX_TOOL_ROUNDS,
                         usage_sink=usage_rounds.append,
+                        exit_gate_check=_verifier_exit_gate,
                     )
                 except Exception as exc:
                     stream_res = {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
@@ -1054,6 +1096,7 @@ async def _run_verifier_loop(
                     return False, report, OFFTURN_STATE.VERIFIER_ESCALATED
 
                 if r_act == "reverify":
+                    recovery_nudges = 0
                     new_head = await verifier_svc.get_main_head_sha(main_ws)
                     messages.append({
                         "role": "user",
@@ -1078,15 +1121,61 @@ async def _run_verifier_loop(
                     OFFTURN_STATE.VERIFIER_ESCALATED,
                 )
 
-            # Verifier 未调用 verifier_bounce 或 verifier_finish 即退出（流错误/预算耗尽）
-            err_detail = str(
-                stream_res.get("error")
-                or (
-                    "Verifier hit turn budget before concluding."
-                    if stream_res.get("budget_exhausted")
-                    else "Verifier ended without calling verifier_finish or verifier_bounce."
+            # Verifier 在 stall_break 或纯文本退出时未调用协议收口工具：
+            # 保留本批验证历史（保暖前缀）并给予有限次续跑/收口机会，避免
+            # 2 轮工具探针失败或护栏拒绝就把整个 Verifier 成果直接作废。
+            if (
+                stream_res.get("status") == "ok"
+                and not stream_res.get("budget_exhausted")
+                and recovery_nudges < VERIFIER_MAX_RECOVERY_NUDGES
+            ):
+                recovery_nudges += 1
+                _append_stream_history(messages, stream_res)
+                is_stall = bool(stream_res.get("stall_break"))
+                stall_reason = str(stream_res.get("stall_reason") or "unknown")
+                if is_stall:
+                    nudge_text = (
+                        f"[VERIFIER RECOVERY {recovery_nudges}/{VERIFIER_MAX_RECOVERY_NUDGES}] "
+                        f"Your previous tool batch paused due to stall_break (reason={stall_reason}). "
+                        "Your earlier verification progress is preserved. Do NOT repeat the failing "
+                        "or blocked command — switch to a different verification approach (for server "
+                        "lifecycle prefer `start_dev_server`/`stop_dev_server` or a self-contained "
+                        "pytest/python runner), OR conclude immediately via `verifier_bounce(...)` "
+                        "(if you found a reproducible author defect) or `verifier_finish(verdict='PASS'|'FAIL')`."
+                    )
+                else:
+                    nudge_text = (
+                        f"[VERIFIER RECOVERY {recovery_nudges}/{VERIFIER_MAX_RECOVERY_NUDGES}] "
+                        "You stopped without calling `verifier_finish` or `verifier_bounce`. "
+                        "Continue verification if needed, or conclude now by calling "
+                        "`verifier_finish(verdict='PASS'|'FAIL', ...)` or `verifier_bounce(...)`."
+                    )
+                messages.append({"role": "user", "content": nudge_text})
+                log.info(
+                    "verifier_loop_recovery_nudge",
+                    project_id=project_id,
+                    session_id=session_id,
+                    recovery_nudge=recovery_nudges,
+                    stall_break=is_stall,
+                    stall_reason=stall_reason if is_stall else None,
                 )
-            )
+                continue
+
+            # Verifier 未调用 verifier_bounce 或 verifier_finish 即退出（流错误/预算耗尽/续跑耗尽）
+            if stream_res.get("error"):
+                err_detail = str(stream_res["error"])
+            elif stream_res.get("budget_exhausted"):
+                err_detail = "Verifier hit turn budget before concluding."
+            elif stream_res.get("stall_break"):
+                err_detail = (
+                    f"Verifier stopped after stall_break "
+                    f"(reason={stream_res.get('stall_reason') or 'unknown'}) "
+                    "without calling verifier_finish or verifier_bounce."
+                )
+            else:
+                err_detail = (
+                    "Verifier ended without calling verifier_finish or verifier_bounce."
+                )
             cur_head = await verifier_svc.get_main_head_sha(main_ws)
             failed = await verifier_svc.finalize_session(
                 project_id,
@@ -1394,7 +1483,7 @@ async def reply_verifier_tool(
         project_id,
         [test_aid],
         expected_agent_id=agent_id,
-        expected_kinds={"test_run"},
+        expected_kinds=frozenset({"test_run"}),
     )
     if not ok_att:
         return ToolResult.err(

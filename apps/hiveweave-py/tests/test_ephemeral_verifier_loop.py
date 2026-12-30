@@ -664,3 +664,125 @@ async def test_run_verifier_tool_returns_offturn_waiting_on(v_env):
     assert res.extra.get("session_id")
     session = await verifier_svc.get_session(PROJECT_ID, res.extra["session_id"])
     assert session is not None and session["job_id"] == "bg-ver-123456789abc"
+
+
+# ── 7. stall_break 恢复续跑 & 真实原因透传回归 ─────────────────
+
+@pytest.mark.asyncio
+async def test_verifier_recovers_from_stall_break_and_passes(v_env):
+    """stall_break 不再直接把 Verifier 判死：保留历史、剥离 round 字段并续跑至 PASS。"""
+    session, err = await verifier_svc.create_session(
+        project_id=PROJECT_ID,
+        caller_id=CEO_ID,
+        scope="Milestone recovery",
+        gate_kind="unit",
+        baseline_commit_sha="aaa111222333",
+        max_fix_rounds=2,
+    )
+    assert err is None and session is not None
+    sid = session["id"]
+    vid = verifier_svc.make_verifier_agent_id(sid)
+
+    good_att = await attestation_service.create(
+        PROJECT_ID,
+        agent_id=vid,
+        kind="test_run",
+        command_or_url="pytest tests/",
+        exit_code=0,
+        workspace=v_env["main_ws"],
+        commit_hash="aaa111222333",
+        stdout="10 passed",
+    )
+
+    seen_calls: list[list[dict]] = []
+
+    async def fake_stream(self, *, agent_id, messages, model_config, tools, on_tool_call, **kw):
+        seen_calls.append(list(messages))
+        if len(seen_calls) == 1:
+            return {
+                "status": "ok",
+                "content": "[STALL BREAK] 连续 1 轮工具调用失败",
+                "stall_break": True,
+                "stall_reason": "tool_failed",
+                "tool_turn_messages": [
+                    {"role": "assistant", "content": "checking", "round": 0},
+                    {"role": "tool", "tool_call_id": "t1", "content": "exit 1", "round": 0},
+                    {"role": "assistant", "content": "[STALL BREAK]", "round": 1},
+                ],
+            }
+        # 第二轮续跑应看到保留的历史（无侧信道 round 字段）与 recovery 提示
+        assert all("round" not in m for m in messages)
+        assert "VERIFIER RECOVERY 1/3" in messages[-1]["content"]
+        assert "stall_break (reason=tool_failed)" in messages[-1]["content"]
+        r = await on_tool_call(
+            "verifier_finish",
+            json.dumps({"verdict": "PASS", "summary": "Recovered and green", "attestationIds": [good_att]}),
+            "tc-pass",
+        )
+        assert r["success"] and r["end_turn"]
+        return {"status": "ok", "content": "done"}
+
+    qa_model = {"id": "m-qa", "model_id": "qa-model", "provider_type": "openai"}
+    with (
+        patch("hiveweave.services.verifier.get_main_head_sha", AsyncMock(return_value="aaa111222333")),
+        patch("hiveweave.tools.verifier_tools._resolve_verifier_model_config", AsyncMock(return_value=qa_model)),
+        patch("hiveweave.llm.streamer.Streamer.stream", fake_stream),
+    ):
+        ok, payload, state = await _run_verifier_loop(
+            project_id=PROJECT_ID,
+            session_id=sid,
+            caller_id=CEO_ID,
+            main_ws=v_env["main_ws"],
+            tool_executor=MagicMock(),
+        )
+
+    assert ok is True
+    assert state == OFFTURN_STATE.VERIFIER_PASS
+    assert len(seen_calls) == 2
+    assert "Recovered and green" in payload
+
+
+@pytest.mark.asyncio
+async def test_verifier_stall_break_exhaustion_reports_reason(v_env):
+    """连续 stall_break 耗尽续跑次数后，verdict_summary 须保留 stall_break 真实原因。"""
+    session, err = await verifier_svc.create_session(
+        project_id=PROJECT_ID,
+        caller_id=CEO_ID,
+        scope="Milestone stall exhaust",
+        gate_kind="unit",
+        baseline_commit_sha="aaa111222333",
+        max_fix_rounds=1,
+    )
+    assert err is None and session is not None
+    sid = session["id"]
+    calls = 0
+
+    async def fake_stream(self, *, agent_id, messages, model_config, tools, on_tool_call, **kw):
+        nonlocal calls
+        calls += 1
+        return {
+            "status": "ok",
+            "content": "[STALL BREAK]",
+            "stall_break": True,
+            "stall_reason": "blocked",
+            "tool_turn_messages": [{"role": "assistant", "content": "[STALL BREAK]", "round": 0}],
+        }
+
+    qa_model = {"id": "m-qa", "model_id": "qa-model", "provider_type": "openai"}
+    with (
+        patch("hiveweave.services.verifier.get_main_head_sha", AsyncMock(return_value="aaa111222333")),
+        patch("hiveweave.tools.verifier_tools._resolve_verifier_model_config", AsyncMock(return_value=qa_model)),
+        patch("hiveweave.llm.streamer.Streamer.stream", fake_stream),
+    ):
+        ok, payload, state = await _run_verifier_loop(
+            project_id=PROJECT_ID,
+            session_id=sid,
+            caller_id=CEO_ID,
+            main_ws=v_env["main_ws"],
+            tool_executor=MagicMock(),
+        )
+
+    assert ok is False
+    assert state == OFFTURN_STATE.VERIFIER_FAIL
+    assert calls == 4  # 1 initial + 3 recovery nudges
+    assert "stall_break (reason=blocked)" in payload

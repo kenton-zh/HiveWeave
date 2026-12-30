@@ -156,6 +156,16 @@ class TestEvaluateCommandRules:
         v = evaluate_command("taskkill //PID 1234 //T //F", protected=set())
         assert v.blocked is False
 
+    def test_taskkill_exact_pid_with_stderr_redirect_allowed(self):
+        """精确 PID 附加标准 fd 重定向（2>&1 / 2>nul）不误判为按镜像杀灭."""
+        v1 = evaluate_command("taskkill /PID 1234 /F 2>&1 | Out-String", protected=set())
+        assert v1.blocked is False
+        v2 = evaluate_command("taskkill /F /T /PID 1234 2>nul", protected=set())
+        assert v2.blocked is False
+        # 按镜像杀灭附重定向仍硬拦
+        v3 = evaluate_command("taskkill /F /IM python.exe 2>&1", protected=set())
+        assert v3.blocked is True
+
     def test_pkill_denied(self):
         v = evaluate_command("pkill python")
         assert v.blocked is True

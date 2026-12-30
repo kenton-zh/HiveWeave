@@ -22,7 +22,6 @@ from typing import Any
 
 import structlog
 
-from hiveweave.db import meta as meta_db
 from hiveweave.db import project as project_db
 
 log = structlog.get_logger(__name__)
