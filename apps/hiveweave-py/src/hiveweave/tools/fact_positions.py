@@ -350,13 +350,37 @@ def is_acl_rejection(stderr: str, exit_code: object) -> bool:
 
 
 def extract_denied_paths(stderr: str) -> list[str]:
-    """抽出被拒路径（单/双引号、中英两种形态）；抽不到返回 `[]`（不猜）。"""
+    """抽出被拒路径（单/双引号、中英形态 + git/Python Permission denied 同行路径）；
+    抽不到返回 `[]`（不猜）。
+
+    严格**逐行**匹配且跳过 `warning:` 噪声行，绝不跨行借用无关路径。
+    """
     out: list[str] = []
-    for m in _DENIED_PATH_RE.finditer(stderr or ""):
-        for key in ("q1", "q2"):
-            v = m.groupdict().get(key)
-            if v and v.strip() and v not in out:
-                out.append(v.strip())
+
+    def _add(raw: str | None) -> None:
+        if raw and raw.strip() and raw.strip() not in out:
+            out.append(raw.strip())
+
+    for line in (stderr or "").splitlines():
+        if _NOISE_LINE_RE.match(line):
+            continue
+        for m in _DENIED_PATH_RE.finditer(line):
+            for key in ("q1", "q2"):
+                _add(m.groupdict().get(key))
+        # P1-4（mattermost-clone_03）：git/POSIX/Python 的 Permission denied
+        # 同行形态（如 `error: could not lock config file D:/proj/.git/config: Permission denied`、
+        # `fatal: ... of '<path>': Permission denied`、`Permission denied: '<path>'`）。
+        low = line.lower()
+        if "permission denied" in low or "access is denied" in low:
+            for m in re.finditer(
+                r"['\"“](?P<p>[^'\"”\n]+)['\"”]\s*:\s*(?:Permission denied|Access is denied)"
+                r"|(?:Permission denied|Access is denied)\s*:\s*['\"“](?P<p2>[^'\"”\n]+)['\"”]"
+                r"|(?:could not lock config file|cannot lock ref|unable to (?:open|create|unlink|write)(?: old)?)\s+(?P<p3>(?:[A-Za-z]:)?[^\s'\"”\n][^'\"”\n]*?)\s*:\s*Permission denied",
+                line,
+                re.IGNORECASE,
+            ):
+                for key in ("p", "p2", "p3"):
+                    _add(m.groupdict().get(key))
     return out
 
 
@@ -457,8 +481,9 @@ def classify_denied_by(
     返回 ``None`` = **不是**沙箱/ACL 拒绝（调用方不要追加沙箱提示）。
     返回 ``"unknown_acl"`` = 是拒绝，但证据不足以细分（**不许猜**）。
 
-    ⚠ Stage 边界（2026-09-21）：`sealed_git` 目前**只在显式传入 `sealed`** 时判定；
-    「封条返回值 → 执行阶段」的携带（`sealed_by` 位）是下一阶段，尚未接线。
+    `sealed_git` 在显式传入 `sealed` 时由本函数判定；执行期与漏斗收口的
+    `sealed_by` 接线由 `services/acl_sandbox/service.py::_sealed_for_boundary`
+    与 :func:`_stamp_sealed_by` 完成。
     """
     if not is_acl_rejection(stderr, exit_code):
         combined = "\n".join(x for x in (stderr or "", stdout or "") if x)
@@ -630,6 +655,7 @@ def note_unclassified_sample(
     error: str = "",
     status: object = None,
     bits: dict | object | None = None,
+    log_level: Literal["error", "debug"] = "error",
 ) -> dict:
     """记一条「布尔位缺失 + 文本未命中」的样本，返回可落库 payload。
 
@@ -658,15 +684,18 @@ def note_unclassified_sample(
                 if mapping.get(k) is not None
             },
         }
-        log.error(
-            UNCLASSIFIED_SAMPLE_EVENT,
-            action=(
-                "事实位归因判不出来（位缺失 + 文本未命中）⇒ 落 outcome_unknown。"
-                "**别急着往签名表补词**：先看这条文案属于哪类，优先把判据改成"
-                "状态判据（让构造点声明布尔位 / fact）"
-            ),
-            **payload,
-        )
+        if log_level == "debug":
+            log.debug(UNCLASSIFIED_SAMPLE_EVENT, **payload)
+        else:
+            log.error(
+                UNCLASSIFIED_SAMPLE_EVENT,
+                action=(
+                    "事实位归因判不出来（位缺失 + 文本未命中）⇒ 落 outcome_unknown。"
+                    "**别急着往签名表补词**：先看这条文案属于哪类，优先把判据改成"
+                    "状态判据（让构造点声明布尔位 / fact）"
+                ),
+                **payload,
+            )
         return payload
     except Exception as e:  # noqa: BLE001 — 见 docstring：绝不抛
         log.debug("unclassified_sample_note_failed", error=str(e)[:200])
@@ -772,8 +801,9 @@ def assert_fact_complete(tool_name: str, result: dict) -> None:
 #: 「命令没跑起来」与「命令跑了没过」是**可区分的**，且下游 stall 归因
 #: 消费该区分（`llm/streamer/doom_loop.py` / `advisory.py`）。
 SHELL_SECURITY_LEVEL_TOOLS: frozenset[str] = frozenset({
-    "bash", "pwsh", "run_command", "execute_bash",
-    "start_dev_server", "lookup_dev_server",
+    "bash", "bash_main", "pwsh", "pwsh_main",
+    "run_command", "execute_bash",
+    "start_dev_server", "lookup_dev_server", "python_script",
 })
 
 
@@ -899,6 +929,9 @@ def finalize_tool_result(
                     error=r.error or "",
                     status=(r.extra or {}).get("status"),
                     bits=r,
+                    log_level=(
+                        "error" if tool_name in SHELL_SECURITY_LEVEL_TOOLS else "debug"
+                    ),
                 )
                 kind = "outcome_unknown"
             r.fact = kind
@@ -988,20 +1021,36 @@ def finalize_tool_result(
     # 已执行，标它会诱发**副作用双发**（审计 P0-3 第 1 条）。
     # **严格性仍由 commit gate 保留**：`test_fact_positions_coverage.py`
     # 对签名表本身的失配依旧以断言封死。
+    out = _stamp_denied_by(tool_name, r, out)
+    out = _stamp_sealed_by(tool_name, r, out)
     try:
         assert_fact_complete(tool_name, out)
     except AssertionError as exc:
-        log.error(
-            "fact_position_missing_at_finalize",
-            tool=tool_name,
-            error_preview=(str(out.get("error") or ""))[:200],
-            fallback="outcome_unknown",
-            action=(
-                "构造点未声明 fact —— 见 fixplan 批次 2 §1.4a；"
-                "不得让断言逃逸到运行时"
-            ),
-            detail=str(exc)[:300],
-        )
+        is_shell_tool = tool_name in SHELL_SECURITY_LEVEL_TOOLS
+        if is_shell_tool:
+            log.error(
+                "fact_position_missing_at_finalize",
+                tool=tool_name,
+                error_preview=(str(out.get("error") or ""))[:200],
+                fallback="outcome_unknown",
+                action=(
+                    "构造点未声明 fact —— 见 fixplan 批次 2 §1.4a；"
+                    "不得让断言逃逸到运行时"
+                ),
+                detail=str(exc)[:300],
+            )
+        else:
+            # P1-4（mattermost-clone_03）：非 shell 工具的业务/门禁拒绝不要求
+            # 每个业务出口手写四格 fact —— 仍保守落 `outcome_unknown` 并保留
+            # 观测样本，但不再刷 ERROR 级 `fact_position_missing_at_finalize`。
+            log.debug(
+                "fact_position_non_shell_fallback",
+                tool=tool_name,
+                denied_by=out.get("denied_by"),
+                sealed_by=out.get("sealed_by"),
+                error_preview=(str(out.get("error") or ""))[:200],
+                fallback="outcome_unknown",
+            )
         # 兜底格是 `outcome_unknown`（=「结果未知」），**不是** runner_failed：
         # 后者语义为「命令从未执行」⇒ 下游读成「无副作用、可直接重试」。而
         # 本函数的触发点在**执行之后**（normalize 尾）⇒ 命令可能已执行，标
@@ -1032,10 +1081,104 @@ def finalize_tool_result(
                 # `bits_present={}`，把「显式声明 False」与「啥也没说」混为一谈，
                 # 正是 `bits_present` 带值要解决的那个歧义）。
                 bits=r,
+                log_level="error" if is_shell_tool else "debug",
             )
     # 裸字典路径可能带进陈旧的 runner_failed/command_failed —— 由 fact 统一
-    out = _stamp_denied_by(tool_name, r, out)
     return finalize_fact_dict(out)
+
+
+def _lookup_sealed_for_boundary(boundary: str | None) -> tuple[str, ...]:
+    """惰性读取该边界的在内存封条记录（无记录返回空元组）。"""
+    if not boundary:
+        return ()
+    try:
+        from hiveweave.services.acl_sandbox.service import _sealed_for_boundary
+
+        return tuple(_sealed_for_boundary(boundary))
+    except Exception as exc:  # noqa: BLE001 — 惰性导入失败不阻断收口
+        log.debug("fact_positions.sealed_lookup_failed", error=str(exc)[:160])
+        return ()
+
+
+def _is_git_bootstrap_seal_path(raw_path: str) -> bool:
+    """路径是否指向 ACL git lockdown 封条保护的引导载体。
+
+    对应 `services/acl_sandbox/service.py::_seal_git_bootstrap_files` 的保护面：
+    `.git/config`、`.git/config.worktree`、`.git/hooks/**`、`.git/info/**`、
+    `<gitdir>/config.worktree` 以及 `<worktree>/.git` 指针文件。
+    """
+    parts = [p.lower() for p in re.split(r"[\\/]+", raw_path.strip()) if p]
+    if not parts:
+        return False
+    if parts[-1] == ".git":
+        return True
+    if parts[-1] == "config.worktree":
+        return True
+    for i, part in enumerate(parts):
+        if part == ".git":
+            tail = parts[i + 1 :]
+            if not tail:
+                return True
+            if tail[0] in ("config", "config.worktree", "hooks", "info"):
+                return True
+    return False
+
+
+def _stamp_sealed_by(tool_name: str, r: object, out: dict) -> dict:
+    """P1-4：`sealed_by` 的**统一收口接线**（覆盖 acl_lockdown 与 eval_seal）。
+
+    保证 `run_steps.sealed_by` 在三类封条拦截下都能可靠落库：
+    1. 上游构造点（如 `acl_sandbox/service.py`）已写 `sealed_by` ⇒ 原样保留；
+    2. `eval_seal` 拒绝（唯一平台前缀 `Eval sealed:`）⇒ `sealed_by="eval_seal"`；
+    3. 受限 ACL 拒绝命中边界封条记录或 git 引导封条载体（含后端重启后内存
+       `_sealed_by_boundary` 为空的恢复态）⇒ `denied_by="sealed_git"` 且
+       `sealed_by="acl_lockdown:<path>"`。
+    """
+    from hiveweave.tools.result import SEALED_BY_PREFIX
+
+    if out.get("sealed_by"):
+        return out
+    if getattr(r, "success", True):
+        return out
+
+    err_str = str(out.get("error") or getattr(r, "error", None) or "")
+    stderr_str = str(out.get("stderr") or "")
+    diag_text = "\n".join(x for x in (stderr_str, err_str) if x)
+
+    norm_err = _normalize(err_str)
+    if "eval sealed:" in norm_err or "eval sealed (" in norm_err:
+        out["sealed_by"] = "eval_seal"
+        return out
+
+    boundary = out.get("enforcement_boundary")
+    boundary_str = str(boundary) if boundary else None
+    recorded = _lookup_sealed_for_boundary(boundary_str)
+    if recorded and diag_text:
+        matched = sealed_match(diag_text, recorded)
+        if matched:
+            out["denied_by"] = "sealed_git"
+            out["sealed_by"] = f"{SEALED_BY_PREFIX}{matched}"
+            return out
+
+    if out.get("denied_by") == "sealed_git":
+        paths = extract_denied_paths(diag_text)
+        target = paths[0] if paths else (boundary_str or "git")
+        out["sealed_by"] = f"{SEALED_BY_PREFIX}{target}"
+        return out
+
+    if out.get("enforcement") == "confined" and diag_text:
+        exit_code = out.get("exit_code")
+        acl_hit = (
+            out.get("denied_by") in ("no_write_sid", "unknown_acl", "outside_boundary")
+            or is_acl_rejection(diag_text, exit_code if exit_code is not None else 1)
+        )
+        if acl_hit:
+            for p in extract_denied_paths(diag_text):
+                if _is_git_bootstrap_seal_path(p):
+                    out["denied_by"] = "sealed_git"
+                    out["sealed_by"] = f"{SEALED_BY_PREFIX}{p}"
+                    return out
+    return out
 
 
 def _stamp_denied_by(tool_name: str, r: object, out: dict) -> dict:

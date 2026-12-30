@@ -28,7 +28,7 @@ from hiveweave.tools.bash import (
     _fact_stamp,
     _truncate_output,
 )
-from hiveweave.tools.result import ToolResult, finalize_fact_dict
+from hiveweave.tools.result import FactKind, ToolResult, finalize_fact_dict
 
 
 class PythonScriptParams(BaseModel):
@@ -74,15 +74,39 @@ async def _resolve_interpreter(workspace: str) -> str:
     return "python"
 
 
+def _prepend_pythonpath(workspace: str, existing: str | None) -> str:
+    """Prepend resolved workspace root to PYTHONPATH without duplicating it.
+
+    P0-5（mattermost-clone_03）：临时脚本落盘在 `.hiveweave/tool_outputs/`，
+    Python 会把 `sys.path[0]` 指向该子目录而非工作区根，导致 `import <pkg>`
+    直接抛 `ModuleNotFoundError`。执行前前置工作区根到 `PYTHONPATH`（保留既有项）。
+    """
+    ws = str(Path(workspace).resolve())
+    if not existing or not existing.strip():
+        return ws
+    parts = [p for p in existing.split(os.pathsep) if p]
+    ws_norm = os.path.normcase(os.path.normpath(ws))
+    if any(os.path.normcase(os.path.normpath(p)) == ws_norm for p in parts):
+        return existing
+    return f"{ws}{os.pathsep}{existing}"
+
+
 async def _run_native_argv(argv: list[str], cwd: str, timeout_s: int | None) -> dict[str, Any]:
     """native 执行：create_subprocess_exec 直传 argv（不经过壳层）。"""
     try:
         from hiveweave.util.win_subprocess import hidden_exec
 
+        child_env = os.environ.copy()
+        existing_pp = os.environ.get("PYTHONPATH")
+        if os.name == "nt":
+            for k in [k for k in child_env if k.upper() == "PYTHONPATH" and k != "PYTHONPATH"]:
+                existing_pp = existing_pp or child_env.pop(k)
+        child_env["PYTHONPATH"] = _prepend_pythonpath(cwd, existing_pp)
+
         proc = await hidden_exec(
             *argv,
             cwd=cwd,
-            env=os.environ.copy(),
+            env=child_env,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             stdin=asyncio.subprocess.DEVNULL,
@@ -151,14 +175,15 @@ async def python_script_execute(
     from hiveweave.tools.helpers import get_project_id
 
     if not workspace:
-        return ToolResult.err("python_script requires a workspace")
+        return ToolResult.err("python_script requires a workspace", fact="bad_args")
 
     script = (params.script or "").strip()
     script_path: str | None = params.scriptPath or None
     if not script and not script_path:
         return ToolResult.err(
             "python_script requires 'script' (source code) or 'scriptPath' "
-            "(path to a .py file)"
+            "(path to a .py file)",
+            fact="bad_args",
         )
 
     # 解析超时（数值 1-600 视为秒）
@@ -182,17 +207,21 @@ async def python_script_execute(
         fname = f"py_{agent_id.split('-')[-1][:8]}_{uuid.uuid4().hex[:8]}.py"
     else:
         if not script_path:
-            return ToolResult.err("python_script: scriptPath required")
+            return ToolResult.err(
+                "python_script: scriptPath required", fact="bad_args"
+            )
         try:
             resolved = (root / script_path).resolve()
             if not str(resolved).startswith(str(root.resolve())):
                 return ToolResult.err(
-                    f"python_script: scriptPath must stay inside workspace: {script_path}"
+                    f"python_script: scriptPath must stay inside workspace: {script_path}",
+                    fact="bad_args",
                 )
             src = resolved.read_text(encoding="utf-8", errors="replace")
         except Exception as e:
             return ToolResult.err(
-                f"python_script: cannot read scriptPath {script_path!r}: {e}"
+                f"python_script: cannot read scriptPath {script_path!r}: {e}",
+                fact="bad_args",
             )
         fname = Path(script_path).name
 
@@ -260,7 +289,14 @@ async def python_script_execute(
                     "fact": "runner_failed",
                 })
             return await spawn_confined(
-                argv=cargv, timeout_s=timeout_s, **ctx.confined_kwargs()
+                argv=cargv,
+                timeout_s=timeout_s,
+                env_extra={
+                    "PYTHONPATH": _prepend_pythonpath(
+                        workspace, os.environ.get("PYTHONPATH")
+                    )
+                },
+                **ctx.confined_kwargs(),
             )
 
         routed = await spawn_agent_command(
@@ -336,6 +372,8 @@ async def python_script_execute(
     # `policy.SPAWN_STAMP_KEYS` 为唯一登记点 —— 原先的本地前缀过滤会把
     # `git_hardened` 静默排除（本工具此前与该键**永不同源**）。
     _stamp = _fact_stamp(result)
+    for _fk in ("fact", "runner_failed", "command_failed"):
+        _stamp.pop(_fk, None)
 
     if result.get("error"):
         # 位要跟着走（M2/T2）：`finalize_tool_result` 的归因阶梯**位优先于文本**，
@@ -350,6 +388,7 @@ async def python_script_execute(
         return ToolResult.err(
             f"python_script: timed out after {int(timeout_s)}s; "
             f"trim loops / raise timeout",
+            fact="command_failed",
             # F7：超时统一分类 —— python_script 自身的执行超时属 command
             # 超时（脚本跑起来了但没按时完成）。与 bash/run_command 同形状，
             # 供 run_steps.timeout_kind/timeout_ms 统一分组统计。
@@ -387,8 +426,28 @@ async def python_script_execute(
     except Exception:
         err_tail = stderr[-2000:] if stderr else ""
     detail = f"\n[stderr tail]\n{err_tail}" if err_tail.strip() else ""
+    declared_fact = result.get("fact")
+    if result.get("blocked"):
+        block_fact: FactKind = (
+            "outcome_unknown"
+            if declared_fact == "outcome_unknown"
+            else "runner_failed"
+        )
+        return ToolResult.blocked_err(
+            f"python_script exited with code {exit_code}{detail}{stderr_hint}",
+            fact=block_fact,
+            **_stamp,
+        )
+    exit_fact: FactKind
+    if declared_fact == "runner_failed":
+        exit_fact = "runner_failed"
+    elif exit_code is not None:
+        exit_fact = "command_failed"
+    else:
+        exit_fact = "outcome_unknown"
     return ToolResult.err(
         f"python_script exited with code {exit_code}{detail}{stderr_hint}",
+        fact=exit_fact,
         **_stamp,
     )
 

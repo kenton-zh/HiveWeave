@@ -140,6 +140,61 @@ def build_confined_command(command: str) -> str:
     return quote_windows_argv(build_confined_argv(command))
 
 
+NODE_TEST_ACL_REMEDY = (
+    "Windows ACL sandbox blocks piped child-process spawns in `node --test`. "
+    "Re-run in single-process mode: "
+    "`node --test --experimental-test-isolation=none <files>` "
+    "(or `--test-isolation=none` on Node 23+ if you get `bad option`)."
+)
+
+
+def acl_node_test_remedy(
+    command: str,
+    *,
+    denied_by: str | None = None,
+    error_text: str = "",
+) -> str | None:
+    """P0-6（mattermost-clone_03）：`node --test` 撞 Windows ACL 沙箱边界时的结构化处方。
+
+    7/7 控制台代理曾在 `node --test` 撞 `unknown_acl`/`spawn EPERM` 后各自摸索
+    `--experimental-test-isolation=none`。本助手在命中 `node --test`（或
+    `npm/pnpm/yarn test`）且出现 `denied_by == "unknown_acl"` 或 `spawn EPERM`
+    证据时返回可执行处方；文件锁型 `unlink` EPERM（无 spawn 证据）不命中。
+    """
+    import re as _re
+
+    if not command:
+        return None
+    is_node_test = (
+        _re.search(
+            r"\bnode(?:\.exe)?\b[^\n|;&]*\s--?test(?![\w-])"
+            r"|\b(?:npm|pnpm|yarn)\s+(?:run\s+)?test\b",
+            command,
+            _re.IGNORECASE,
+        )
+        is not None
+    )
+    if not is_node_test:
+        return None
+    text = error_text or ""
+    low = text.lower()
+    has_spawn_eperm = (
+        _re.search(
+            r"spawn\w*[\s\S]{0,80}?eperm"
+            r"|eperm[\s\S]{0,80}?(?:spawn|child_process)"
+            r"|operation\s+not\s+permitted[\s\S]{0,80}?spawn",
+            text,
+            _re.IGNORECASE,
+        )
+        is not None
+    )
+    if has_spawn_eperm:
+        return NODE_TEST_ACL_REMEDY
+    if denied_by == "unknown_acl" and "unlink" not in low:
+        return NODE_TEST_ACL_REMEDY
+    return None
+
+
 async def resolve_project_root(project_id: str | None) -> str | None:
     """项目根 workspace（git/cache SID 派生源，§4.8/§8）。
 

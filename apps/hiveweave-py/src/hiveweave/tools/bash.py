@@ -117,7 +117,10 @@ SANDBOX_TEMP_GUIDE = (
     "writes under your own TEMP ever fail with Access denied, point the "
     "runner at a FRESH subdir of $env:TEMP (e.g. pytest "
     "\"--basetemp=$env:TEMP/pt-<run>\") and report the failure — never retry "
-    "the same reused temp directory."
+    "the same reused temp directory. For Node's built-in test runner "
+    "(`node --test`), pass `--experimental-test-isolation=none` (or "
+    "`--test-isolation=none` on Node 23+) to run in-process and avoid "
+    "Windows restricted-token `spawn EPERM`."
 )
 
 # ── 工具描述常量（B6 契约单源化：缺口 19）───────────────────────
@@ -877,6 +880,8 @@ def _maybe_append_node_isolation_hint(command: str, error_msg: str) -> str:
     """
     if not command or not error_msg:
         return error_msg
+    if "[Sandbox pipe boundary]" in error_msg:
+        return error_msg
     if not _NODE_TEST_CMD_RE.search(command):
         return error_msg
     if not _SPAWN_EPERM_RE.search(error_msg):
@@ -1021,7 +1026,7 @@ _SHELL_FACT_FLAG_KEYS: tuple[str, ...] = (
     # P0-3：拒绝成因三键（由 acl_sandbox 的拒绝提示点盖戳）。
     # ⚠ 登记点不止此处：`_native_shaped` 会**重建** dict，那边也要带过来
     #   （审计 B：只补白名单会白做）。
-    "denied_by", "blocked_by_environment", "sealed_by",
+    "denied_by", "blocked_by_environment", "sealed_by", "remedy",
     # 批 D 第 2 步（P2-20）：命令三正交位。⚠ 不登记此处 = 字段在这一层被
     # 过滤掉（2026-09-01 两次实战教训：单测全绿、生产字段恒 None）。
     "exit_code", "output_empty", "truncated",
@@ -1482,68 +1487,223 @@ def _check_hiveweave_command(command: str) -> bool:
     return True
 
 
-def _extract_file_paths_from_command(command: str) -> list[str]:
-    """从 bash 命令中提取可能的文件路径参数。
+def _tokenize_quote_aware(text: str) -> list[tuple[str, bool]]:
+    """按空白分词，尊重单/双引号并保留是否加引号标记 ``(value, was_quoted)``。"""
+    tokens: list[tuple[str, bool]] = []
+    buf: list[str] = []
+    quote: str | None = None
+    has_buf = False
+    was_quoted = False
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if quote is not None:
+            if ch == "`" and quote == '"' and i + 1 < n:
+                buf.append(text[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            else:
+                buf.append(ch)
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            has_buf = True
+            was_quoted = True
+            i += 1
+            continue
+        if ch.isspace():
+            if buf or has_buf:
+                tokens.append(("".join(buf), was_quoted))
+                buf = []
+                has_buf = False
+                was_quoted = False
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    if buf or has_buf:
+        tokens.append(("".join(buf), was_quoted))
+    return tokens
 
-    Bug C-2 fix: 只提取重定向目标 (>, >>) 和行首命令的路径参数。
-    不再匹配 heredoc 内容中的代码（如 setPassword(...)），
-    避免 is_sensitive_path 误判。
+
+def _is_json_payload_literal(tok: str) -> bool:
+    """明显的 JSON 对象/数组字面量（如测试登录 body）绝不是敏感文件路径。"""
+    s = tok.strip()
+    return len(s) >= 2 and (
+        (s[0] == "{" and s[-1] == "}") or (s[0] == "[" and s[-1] == "]")
+    )
+
+
+def _extract_file_paths_from_command(command: str) -> list[str]:
+    """从 bash/pwsh 命令中提取可能的文件路径参数。
+
+    Bug C-2 fix: 只提取重定向目标 (>, >>) 和文件操作命令的真实路径参数。
+    P0-6（mattermost-clone_03）：
+    - 按引号感知方式提取重定向目标与命令参数（不再用裸 `line.split()` 把 `;`
+      后段或 PowerShell `-Value '{"login_id":"ada","password":"..."}'` 误当文件路径）；
+    - 跳过 PowerShell 非路径值开关（`-Value`/`-Encoding`/`-InputObject` 等）的取值
+      以及明显 JSON 字面量，仅对真实文件路径参数跑 `is_sensitive_path`。
     """
     paths: list[str] = []
-    # 1. 重定向目标 (>, >>) — 只匹配 shell 重定向，不匹配代码中的 > =>
-    # 按行处理，避免跨行匹配
-    for line in command.split('\n'):
+    null_sinks = {"nul", "nul:", "/dev/null", "$null"}
+
+    # 1. 重定向目标 (>, >>) — 引号感知扫描，忽略引号内的 > 以及 <=>, =>, >=, ->, <<
+    for line in command.split("\n"):
         line = line.strip()
         if not line:
             continue
-        # 匹配 > 或 >> 后面的文件名
-        # 排除: <=>, =>, >=, -> 以及 heredoc 标记 <<
-        redirect_re = re.compile(r'(?<![<=>-])>(?:>)?\s+(\S+)')
-        for m in redirect_re.finditer(line):
-            token = m.group(1)
-            # 跳过管道符、控制字符和代码 token
-            if token in ('&', '|', '&&', '||', ';'):
-                continue
-            # 跳过含括号的 token（是代码不是文件路径）
-            if '(' in token or ')' in token:
-                continue
-            paths.append(token)
-    # 2. 按行分割，只检查每行开头的命令
-    for line in command.split('\n'):
-        line = line.strip()
-        if not line:
-            continue
-        # 跳过 heredoc 内容行（不以命令开头的行）
-        parts = line.split()
-        if not parts:
-            continue
-        # 检查行首是否是文件操作命令
-        # #15 补齐：`remove-item` 此前**不在** file_cmds ⇒ PowerShell 删除
-        # 命令的目标路径完全不被提取，敏感路径/.hiveweave 护栏对它**静默
-        # no-op**（fixplan §6 #15 的「实现坑」）。一并补 PowerShell 别名族。
-        file_cmds = {'cat', 'cp', 'mv', 'rm', 'touch', 'mkdir', 'chmod',
-                     'chown', 'source', 'head', 'tail', 'less', 'more',
-                     # D-5（审计）：`wc` 与 head/tail 同族（都从文件读），漏了它
-                     # ⇒ `wc -l .env` 的路径不进敏感路径检查（`head -5 .env` 会进）
-                     'wc',
-                     'tee', 'dd', 'ln',
-                     'remove-item', 'remove_item', 'del', 'erase', 'rd',
-                     'rmdir', 'move-item', 'move_item', 'copy-item',
-                     'copy_item', 'get-item', 'get_item', 'set-content',
-                     'set_content', 'out-file', 'out_file'}
-        cmd = parts[0].lower()
-        # 处理 sudo 前缀
-        if cmd == 'sudo' and len(parts) > 1:
-            parts = parts[1:]
-            cmd = parts[0].lower()
-        if cmd in file_cmds:
-            for part in parts[1:]:
-                if part.startswith('-') or part in ('&&', '||', ';', '|', '&'):
+        quote: str | None = None
+        i = 0
+        n = len(line)
+        while i < n:
+            ch = line[i]
+            if quote is not None:
+                if ch == "`" and quote == '"' and i + 1 < n:
+                    i += 2
                     continue
-                # 跳过明显是代码的 token（含 = 或括号）
-                if '=' in part or '(' in part or ')' in part:
+                if ch == quote:
+                    quote = None
+                i += 1
+                continue
+            if ch in ("'", '"'):
+                quote = ch
+                i += 1
+                continue
+            if ch == ">" and (i == 0 or line[i - 1] not in ("<", "=", ">", "-")):
+                j = i + 1
+                if j < n and line[j] == ">":
+                    j += 1
+                if j < n and line[j] == "&":
+                    i = j + 1
                     continue
-                paths.append(part)
+                while j < n and line[j].isspace():
+                    j += 1
+                if j < n:
+                    if line[j] in ("'", '"'):
+                        q = line[j]
+                        k = j + 1
+                        while k < n and line[k] != q:
+                            if line[k] == "`" and q == '"' and k + 1 < n:
+                                k += 2
+                                continue
+                            k += 1
+                        token = line[j + 1 : k]
+                        i = k + 1 if k < n else n
+                    else:
+                        k = j
+                        while k < n and not line[k].isspace() and line[k] not in (";", "|", "&"):
+                            k += 1
+                        token = line[j:k]
+                        i = k
+                    if (
+                        token
+                        and token not in ("&", "|", "&&", "||", ";")
+                        and "(" not in token
+                        and ")" not in token
+                        and token.lower() not in null_sinks
+                        and not _is_json_payload_literal(token)
+                    ):
+                        paths.append(token)
+                    continue
+            i += 1
+
+    # 2. 按命令段切分（引号内 ;/|/&&/|| 不切），提取文件操作命令的路径参数
+    file_cmds = {
+        "cat", "cp", "mv", "rm", "touch", "mkdir", "chmod",
+        "chown", "source", "head", "tail", "less", "more",
+        # D-5（审计）：`wc` 与 head/tail 同族（都从文件读），漏了它
+        # ⇒ `wc -l .env` 的路径不进敏感路径检查（`head -5 .env` 会进）
+        "wc",
+        "tee", "dd", "ln",
+        "remove-item", "remove_item", "del", "erase", "rd",
+        "rmdir", "move-item", "move_item", "copy-item",
+        "copy_item", "get-item", "get_item", "set-content",
+        "set_content", "add-content", "add_content",
+        "get-content", "get_content", "out-file", "out_file",
+    }
+    ps_non_path_value_switches = {
+        "-value", "-encoding", "-delimiter", "-inputobject", "-width",
+        "-filter", "-include", "-exclude", "-stream", "-totalcount",
+        "-tail", "-head", "-readcount", "-erroraction", "-ea",
+        "-warningaction", "-wa",
+    }
+    ps_path_value_switches = {
+        "-path", "-literalpath", "-filepath", "-destination",
+    }
+    ps_content_cmds = {
+        "set-content", "set_content", "add-content", "add_content",
+    }
+
+    for seg in _split_command_segments(command):
+        seg = seg.strip()
+        if not seg:
+            continue
+        tagged = _tokenize_quote_aware(seg)
+        if not tagged:
+            continue
+        idx = 0
+        # 跳过前导 & 调用符或 sudo
+        while idx < len(tagged) and tagged[idx][0].lower() in ("&", "sudo"):
+            idx += 1
+        if idx >= len(tagged):
+            continue
+        raw_cmd = tagged[idx][0].replace("\\", "/").rsplit("/", 1)[-1].lower()
+        if raw_cmd.endswith(".exe"):
+            raw_cmd = raw_cmd[:-4]
+        if raw_cmd not in file_cmds:
+            continue
+        arg_tokens = tagged[idx + 1 :]
+        saw_path_target = False
+        j = 0
+        m_len = len(arg_tokens)
+        while j < m_len:
+            part, was_quoted = arg_tokens[j]
+            pl = part.lower()
+            if not was_quoted and part in ("&&", "||", ";", "|", "&"):
+                j += 1
+                continue
+            if not was_quoted and part.startswith("-"):
+                # `-Path:foo` 冒号内联形态
+                if ":" in part:
+                    sw_name, _, sw_val = part.partition(":")
+                    if sw_name.lower() in ps_path_value_switches and sw_val:
+                        cleaned = sw_val.strip("'\"")
+                        if cleaned and not _is_json_payload_literal(cleaned):
+                            paths.append(cleaned)
+                            saw_path_target = True
+                    j += 1
+                    continue
+                if pl in ps_non_path_value_switches:
+                    j += 2  # 跳过开关及其取值（例如 -Value '{"password":...}'）
+                    continue
+                if pl in ps_path_value_switches:
+                    if j + 1 < m_len:
+                        val_tok = arg_tokens[j + 1][0]
+                        if val_tok and not _is_json_payload_literal(val_tok):
+                            paths.append(val_tok)
+                            saw_path_target = True
+                        j += 2
+                        continue
+                j += 1
+                continue
+            # Set-Content / Add-Content 位置参数：第 1 个是 -Path，后续位置参数是 -Value 内容
+            if raw_cmd in ps_content_cmds and saw_path_target:
+                j += 1
+                continue
+            # 跳过 JSON payload 字面量及明显代码 token（含 = 或括号）
+            if _is_json_payload_literal(part):
+                j += 1
+                continue
+            if "=" in part or "(" in part or ")" in part:
+                j += 1
+                continue
+            paths.append(part)
+            saw_path_target = True
+            j += 1
     return paths
 
 
@@ -2186,10 +2346,25 @@ def _cmd_substitution_bodies(segment: str) -> list[str]:
     bodies: list[str] = []
     i = 0
     n = len(segment)
+    in_double = False
     while i < n:
         ch = segment[i]
-        if ch == "\\":
+        if ch == "\\" and not in_double:
             i += 2
+            continue
+        if ch == "`" and in_double and i + 1 < n and segment[i + 1] in ('"', "`", "$"):
+            i += 2
+            continue
+        if ch == "'" and not in_double:
+            # 单引号字符串在 bash 与 PowerShell 中均不展开 $(...) / 反引号
+            j = segment.find("'", i + 1)
+            if j == -1:
+                break
+            i = j + 1
+            continue
+        if ch == '"':
+            in_double = not in_double
+            i += 1
             continue
         if segment.startswith("$(", i):
             depth = 1
@@ -2233,6 +2408,12 @@ def _segment_head_token(segment: str) -> str:
     ``for …; do CMD; done`` 切段后 ``do`` 自成一段，首 token 是关键字而非命令名
     ⇒ 必须跳过 ``do``/``then``/``fi`` 等继续看下一个 token，否则整串 unix-only
     命令永远漏网（`for i in 1 2; do head -1 f; done` 是实测漏网形态）。
+
+    P0-6（mattermost-clone_03）：
+    - 裸赋值段（如哈希表键值对 `id=$p.id`、无后续命令）不是命令调用 ⇒ 返回 `""`；
+    - 以单/双引号开头的 PowerShell 字符串字面量/表达式（如 `"HEAD=$(git ...)"`、
+      `"HEAD in main: $LASTEXITCODE"`、`"FILES=" + ...`）不是命令调用 ⇒ 返回 `""`
+      （`"/usr/bin/sed" -i s/a/b/ f` 这类带参数的引号可执行路径仍提取 `sed`）。
     """
     seg = segment.strip().lstrip("(").strip()
     while True:
@@ -2248,15 +2429,91 @@ def _segment_head_token(segment: str) -> str:
         seg = seg[m.end():]
         if not seg:
             return ""
-    m = re.match(r"^[\"']?([\w./\\:-]+)", seg)
-    if not m:
+    # 裸赋值（无后续命令），例如 `id=$p.id` / `head=1` —— 不是命令调用
+    if re.match(r"^[A-Za-z_][\w]*=", seg):
         return ""
-    head = m.group(1)
+    # 引号开头段：区分 PowerShell 字符串字面量输出 vs 引号包裹的可执行路径调用
+    if seg and seg[0] in ("'", '"'):
+        q = seg[0]
+        j = 1
+        n = len(seg)
+        while j < n:
+            if q == '"' and seg[j] == "`" and j + 1 < n:
+                j += 2
+                continue
+            if seg[j] == q:
+                break
+            j += 1
+        if j >= n:
+            return ""
+        inner = seg[1:j]
+        rest = seg[j + 1 :].strip()
+        # 整段就是字符串字面量，或紧接 PS 表达式运算符（+ / -join / -f / ) / }）
+        if not rest:
+            return ""
+        if rest[0] in ("+", ")", "}", "]", ",", ".") or re.match(
+            r"^-(?:join|split|replace|match|notmatch|like|notlike|eq|ne|f)\b",
+            rest,
+            re.IGNORECASE,
+        ):
+            return ""
+        # 引号内含 `=` / `$(` 或无路径分隔符的空格（如 `"HEAD in main"`）= 字符串
+        if (
+            "=" in inner
+            or "$(" in inner
+            or (any(c.isspace() for c in inner) and "/" not in inner and "\\" not in inner)
+        ):
+            return ""
+        head = inner
+    else:
+        m = re.match(r"^([\w./\\:-]+)", seg)
+        if not m:
+            return ""
+        head = m.group(1)
     # 去掉路径前缀与 .exe 后缀：/usr/bin/sed → sed
     head = head.replace("\\", "/").rsplit("/", 1)[-1]
     if head.lower().endswith(".exe"):
         head = head[:-4]
     return head
+
+
+def _brace_stack_after(text: str, stack: list[str] | None = None) -> list[str]:
+    """引号感知地扫过 ``text``，维护 ``@{``（'hash'）与 ``{``（'block'）花括号栈。
+
+    P0-6（mattermost-clone_03）：区分 PowerShell 哈希表字面量 `@{k=v; id=$p.id}`
+    与普通脚本块 `{ ... }`，使哈希表键名不触发 `_UNIX_ONLY_HINTS` 误报，
+    同时脚本块内的真 unix-only 命令仍被拦住。
+    """
+    st = list(stack) if stack else []
+    quote: str | None = None
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if quote is not None:
+            if quote == '"' and ch == "`" and i + 1 < n:
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            continue
+        if ch == "@" and i + 1 < n and text[i + 1] == "{":
+            st.append("hash")
+            i += 2
+            continue
+        if ch == "{":
+            st.append("block")
+            i += 1
+            continue
+        if ch == "}" and st:
+            st.pop()
+        i += 1
+    return st
 
 
 def _brace_depth_after(text: str, depth: int = 0) -> int:
@@ -2269,26 +2526,7 @@ def _brace_depth_after(text: str, depth: int = 0) -> int:
     >0 的命中处于 `@{…}` / `{…}` 字面量内部 ⇒ 跳过。引号内的 `{`/`}` 不计；
     多余的 `}` 截在 0（防孤立右括号把深度打成负值污染后续段）。
     """
-    quote: str | None = None
-    i = 0
-    n = len(text)
-    while i < n:
-        ch = text[i]
-        if quote is not None:
-            if ch == quote:
-                quote = None
-            i += 1
-            continue
-        if ch in ("'", '"'):
-            quote = ch
-            i += 1
-            continue
-        if ch == "{":
-            depth += 1
-        elif ch == "}" and depth > 0:
-            depth -= 1
-        i += 1
-    return depth
+    return len(_brace_stack_after(text, ["block"] * max(0, depth)))
 
 
 def _has_unquoted_heredoc(command: str) -> bool:
@@ -2361,12 +2599,13 @@ def detect_untranslated_unix(command: str) -> str | None:
     # 的花括号深度（`_brace_depth_after`），命中位置深度 >0（处于 `@{…}` /
     # `{…}` 字面量内部）⇒ 跳过该次命中继续查后续段；深度 0 的真
     # `VAR=val cmd` 照旧拒绝（既有基线不回归）。
-    brace_depth = 0
-    for segment in _split_command_segments(command):
+    outer_segments = _split_command_segments(command)
+    brace_stack: list[str] = []
+    for segment in outer_segments:
         m = re.match(r"^\s*[A-Za-z_][A-Za-z0-9_]*=\S*\s+\S", segment)
         if (
             m is not None
-            and brace_depth == 0
+            and not brace_stack
             and not _cmd_substitution_bodies(segment)
         ):
             return (
@@ -2376,16 +2615,26 @@ def detect_untranslated_unix(command: str) -> str | None:
                 "换行后再跑命令）\n"
                 "Rewrite with $env: assignments, then rerun."
             )
-        brace_depth = _brace_depth_after(segment, brace_depth)
+        brace_stack = _brace_stack_after(segment, brace_stack)
 
     hits: list[str] = []
     seen: set[str] = set()
     # 先扫命令替换的**内层**：`x=$(head -3 f)` 的病根在内层，而外层的
     # 首 token 是 `-3`（被 `x=$(head` 吃掉），不展开就整条漏网。
-    inner_segments: list[str] = []
-    for segment in _split_command_segments(command):
-        inner_segments.extend(_cmd_substitution_bodies(segment))
-    for segment in [*inner_segments, *_split_command_segments(command)]:
+    # P0-6（mattermost-clone_03）：外层循环同样追踪花括号栈，位于 PowerShell
+    # 哈希表 `@{ ... }` 内部的键值对段（如 `id=$p.id`）跳过 unix-only 检查；
+    # 命令替换内层与脚本块 `{ ... }` 照常检查。
+    check_segments: list[str] = []
+    for segment in outer_segments:
+        check_segments.extend(_cmd_substitution_bodies(segment))
+    brace_stack = []
+    for segment in outer_segments:
+        in_hashtable = bool(brace_stack) and brace_stack[-1] == "hash"
+        if not in_hashtable:
+            check_segments.append(segment)
+        brace_stack = _brace_stack_after(segment, brace_stack)
+
+    for segment in check_segments:
         head = _segment_head_token(segment)
         if not head or head in seen:
             continue
@@ -3105,7 +3354,7 @@ async def execute_bash(
         log.warning("bash.eval_sealed", command_preview=command[:120])
         return finalize_fact_dict({"success": False, "output": "",
                 "error": f"Error: {seal_reason}", "blocked": True,
-                "fact": "runner_failed"})
+                "fact": "runner_failed", "sealed_by": "eval_seal"})
 
     # 1.5. Auto-source .hiveweave/env.sh if the project has one.
     # The project declares its own environment setup.
@@ -3241,15 +3490,17 @@ async def execute_bash(
         })
 
     if result["timed_out"]:
-        # F7：超时统一分类 —— command 超时（命令跑起来但没按时完成）。
-        return {
+        # F7 + P1-4：超时统一分类 —— command 超时（命令跑起来但没按时完成），
+        # 显式声明 fact="command_failed" 经漏斗收口，避免落入 fact_position_missing_at_finalize。
+        return finalize_fact_dict({
+            **_fact_stamp(result),
             "success": False, "output": "",
             "error": "Error: Command timed out after "
                      f"{int(timeout_s or 0)} seconds\n{cwd_hint}",
             "timeout_kind": "command",
             "timeout_ms": int((timeout_s or 0) * 1000),
-            **_fact_stamp(result),
-        }
+            "fact": "command_failed",
+        })
 
     output = _truncate_output(result["output"])
     exit_code = result["exit_code"]
@@ -3290,6 +3541,13 @@ async def execute_bash(
         error_msg = f"{error_msg}\n{detail}"
     error_msg = _maybe_append_venv_hint(ws, error_msg)
     error_msg = _maybe_append_test_hints(command, error_msg)
+    from hiveweave.services.acl_sandbox.integration import acl_node_test_remedy
+
+    _node_remedy = acl_node_test_remedy(
+        command, denied_by=result.get("denied_by"), error_text=error_msg
+    )
+    if _node_remedy and "[Sandbox pipe boundary]" not in error_msg:
+        error_msg = error_msg + NODE_TEST_ISOLATION_NOTE
     # ⚠️ 必须经漏斗：`command_failed` 已是**派生键**，裸写它会被
     # `finalize_fact_dict` 当作陈旧值 pop 掉（权威是 `fact`）。这是全平台
     # **流量最大**的失败出口 —— 漏了它等于「普通非零退出」永远拿不到事实位。
@@ -3302,6 +3560,7 @@ async def execute_bash(
         "truncated": _truncated,
         # F4：命令执行了但失败（非零退出 = command_failed，不是 runner 失败）
         "fact": "command_failed",
+        **({"remedy": _node_remedy} if _node_remedy else {}),
         **_fact_stamp(result),
     })
 
@@ -3360,7 +3619,8 @@ async def execute_run_command(
     if seal_reason:
         log.warning("run_command.eval_sealed", command_preview=command[:120])
         return finalize_fact_dict({"success": False, "output": "",
-                "error": f"Error: {seal_reason}", "blocked": True, "fact": "runner_failed"})
+                "error": f"Error: {seal_reason}", "blocked": True,
+                "fact": "runner_failed", "sealed_by": "eval_seal"})
 
     # R3 P0-2：run_command 同样是被方言混血走的后门（attestation 测试步）。
     # 与 bash/pwsh 工具同一 unix-only gate；native 环境（无 pwsh）gate 闭口。
@@ -3433,12 +3693,15 @@ async def execute_run_command(
                 **_fact_stamp(result)})
 
     if result["timed_out"]:
-        # F7：command 超时（命令跑起来但未按时完成）。
-        return {"success": False, "output": "",
-                "error": f"Error: Command timed out after {timeout_s} seconds",
-                "timeout_kind": "command",
-                "timeout_ms": int((timeout_s or 0) * 1000),
-                **_fact_stamp(result)}
+        # F7 + P1-4：command 超时（命令跑起来但未按时完成），显式声明 fact。
+        return finalize_fact_dict({
+            **_fact_stamp(result),
+            "success": False, "output": "",
+            "error": f"Error: Command timed out after {timeout_s} seconds",
+            "timeout_kind": "command",
+            "timeout_ms": int((timeout_s or 0) * 1000),
+            "fact": "command_failed",
+        })
 
     output = _truncate_output(result["output"])
     exit_code = result["exit_code"]
@@ -3470,6 +3733,13 @@ async def execute_run_command(
         error_msg = f"{error_msg}\n{detail}"
     error_msg = _maybe_append_venv_hint(ws, error_msg)
     error_msg = _maybe_append_test_hints(command, error_msg)
+    from hiveweave.services.acl_sandbox.integration import acl_node_test_remedy
+
+    _node_remedy_rc = acl_node_test_remedy(
+        command, denied_by=result.get("denied_by"), error_text=error_msg
+    )
+    if _node_remedy_rc and "[Sandbox pipe boundary]" not in error_msg:
+        error_msg = error_msg + NODE_TEST_ISOLATION_NOTE
     # 同上：`run_command` 的普通非零退出，同样必须经漏斗。
     return finalize_fact_dict({
         "success": False,
@@ -3480,6 +3750,7 @@ async def execute_run_command(
         "truncated": _truncated,
         # F4：命令执行了但失败（非零退出 = command_failed）
         "fact": "command_failed",
+        **({"remedy": _node_remedy_rc} if _node_remedy_rc else {}),
         **_fact_stamp(result),
     })
 
@@ -4308,7 +4579,9 @@ async def _bash_background(
     seal_reason = sealed_bash_deny_for_workspace(exec_ws, cmd)
     if seal_reason:
         log.warning("bash.eval_sealed", command_preview=cmd[:120])
-        return ToolResult.blocked_err(f"Error: {seal_reason}")
+        return ToolResult.blocked_err(
+            f"Error: {seal_reason}", sealed_by="eval_seal"
+        )
 
     port_hint = _detect_dev_server_command(cmd)
     if port_hint is not None:

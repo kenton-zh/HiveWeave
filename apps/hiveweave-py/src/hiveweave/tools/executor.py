@@ -2148,9 +2148,10 @@ TOOL_PARAM_SCHEMAS: dict[str, dict] = {
             "QA hits merged code. A custom `command` may contain `{port}`, "
             "replaced with the allocated project port. "
             "Stop with stop_dev_server. Extra env goes in the `env` param "
-            "(object) — an inline `VAR=x cmd` prefix FAILS here (spawn shell "
-            "is cmd.exe on Windows), and `.hiveweave/env.sh` is NOT sourced "
-            "on sandboxed Windows hosts."
+            "(object) — inline `VAR=x cmd` (bash) and `set VAR=x &&` (cmd.exe) "
+            "FAIL here (sandboxed Windows spawn shell is pwsh; pass `env={...}` "
+            "or use pwsh `$env:VAR='val'; ...`), and `.hiveweave/env.sh` is NOT "
+            "sourced on sandboxed Windows hosts."
         ),
         "properties": {
             "command": {

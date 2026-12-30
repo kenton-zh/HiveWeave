@@ -126,15 +126,17 @@ def split_compound(command: str) -> list[str]:
     return [p.strip() for p in parts if p.strip()]
 
 
-def _tokenize(text: str) -> list[str]:
-    """空白分词，单/双引号内容视为一个 token（引号字符剥离）。
+def _tokenize_tagged(text: str) -> list[tuple[str, bool]]:
+    """空白分词并保留引号标记 ``(token, was_quoted)``。
 
-    附带收益：`"python.ex"+"e"` 这类拼接混淆在 token 化后部分去混淆。
+    单/双引号内容视为一个 token（引号字符剥离）；``was_quoted=True`` 告知
+    重定向剥离器该 token 含引号（字面量，不是壳层重定向符）。
     """
-    tokens: list[str] = []
+    tokens: list[tuple[str, bool]] = []
     cur: list[str] = []
     quote: str | None = None
     has_cur = False
+    was_quoted = False
     for ch in text:
         if quote:
             if ch == quote:
@@ -144,16 +146,95 @@ def _tokenize(text: str) -> list[str]:
         elif ch in ("'", '"'):
             quote = ch
             has_cur = True
+            was_quoted = True
         elif ch.isspace():
             if cur or has_cur:
-                tokens.append("".join(cur))
+                tokens.append(("".join(cur), was_quoted))
                 cur = []
                 has_cur = False
+                was_quoted = False
         else:
             cur.append(ch)
     if cur or has_cur:
-        tokens.append("".join(cur))
+        tokens.append(("".join(cur), was_quoted))
     return tokens
+
+
+def _tokenize(text: str) -> list[str]:
+    """空白分词，单/双引号内容视为一个 token（引号字符剥离）。
+
+    附带收益：`"python.ex"+"e"` 这类拼接混淆在 token 化后部分去混淆。
+    """
+    return [tok for tok, _quoted in _tokenize_tagged(text)]
+
+
+# P0-3b（mattermost-clone_03，对齐 opencode `shell/scan.ts:2584` & `parse.ts:177`）：
+# 在归一化层结构化剥离纯 fd 复制与 null-sink 重定向，使全部谓词/规则统一受益，
+# 而指向真实文件的重定向（`> out.txt`）、`/IM`、间接 PID、受保护 PID 照旧严拦。
+_NULL_REDIRECT_SINKS = frozenset({"nul", "nul:", "/dev/null", "$null"})
+
+
+def _is_fd_dup_redirect(tok: str) -> bool:
+    """纯 fd 复制重定向（`2>&1` / `1>&2` / `>&1` / `>&2` / `*>&1`）。"""
+    idx = tok.find(">&")
+    if idx == -1:
+        return False
+    lhs, rhs = tok[:idx], tok[idx + 2:]
+    if not rhs or not rhs.isdigit():
+        return False
+    return lhs == "" or lhs == "*" or lhs.isdigit()
+
+
+def _split_redirect_op(tok: str) -> tuple[str, str] | None:
+    """若 token 以壳层输出重定向符（`[fd|*|&]>[>]`）开头，返回 ``(op, rest)``。"""
+    i = 0
+    n = len(tok)
+    if i < n and tok[i] in ("*", "&"):
+        i += 1
+    else:
+        while i < n and tok[i].isdigit():
+            i += 1
+    if i >= n or tok[i] != ">":
+        return None
+    i += 1
+    if i < n and tok[i] == ">":
+        i += 1
+    return tok[:i], tok[i:]
+
+
+def _strip_pure_redirections(tagged: list[tuple[str, bool]]) -> list[str]:
+    """剥离未加引号的纯 fd 复制与 null-sink 重定向（单/双 token 形态）。
+
+    - 单 token：`2>&1`, `1>&2`, `>&1`, `>&2`, `*>&1`, `2>nul`, `>nul`,
+      `2>/dev/null`, `>/dev/null`, `2>$null`, `>$null`, `*>$null`, `&>/dev/null`
+    - 双 token：`2>` + `nul` / `/dev/null` / `$null`（均须未加引号）
+    - **保留**：加引号字面量、重定向到真实文件（`> out.txt` / `2>err.log`）、
+      以及所有非重定向参数（如 `/PID $null` 中的 `$null`）。
+    """
+    out: list[str] = []
+    i = 0
+    n = len(tagged)
+    while i < n:
+        tok, quoted = tagged[i]
+        if not quoted:
+            if _is_fd_dup_redirect(tok):
+                i += 1
+                continue
+            split = _split_redirect_op(tok)
+            if split is not None:
+                _op, rest = split
+                if rest:
+                    if rest.lower() in _NULL_REDIRECT_SINKS:
+                        i += 1
+                        continue
+                elif i + 1 < n:
+                    nxt_tok, nxt_quoted = tagged[i + 1]
+                    if not nxt_quoted and nxt_tok.lower() in _NULL_REDIRECT_SINKS:
+                        i += 2
+                        continue
+        out.append(tok)
+        i += 1
+    return out
 
 
 _TOKEN_EXTS = (".exe", ".bat", ".cmd", ".ps1", ".com")
@@ -170,7 +251,7 @@ def _basename_token(tok: str) -> str:
 
 
 def _normalize_sub(sub: str) -> tuple[str, list[str]]:
-    """归一化子命令：剥 `sudo`/PS 调用符 `&` 前缀 + 首 token basename 化。
+    """归一化子命令：剥 `sudo`/PS 调用符 `&` 前缀 + 剥纯重定向 + 首 token basename 化。
 
     返回 (匹配用归一文本, tokens)。归一文本把多余空白压平、首 token
     换成 basename，使 `taskkill *` 能匹配全路径/带扩展名形式。
@@ -178,7 +259,7 @@ def _normalize_sub(sub: str) -> tuple[str, list[str]]:
     s = sub.strip()
     while s.startswith("&"):
         s = s[1:].strip()
-    tokens = _tokenize(s)
+    tokens = _strip_pure_redirections(_tokenize_tagged(s))
     while tokens and tokens[0].lower() == "sudo":
         tokens = tokens[1:]
     if not tokens:
@@ -768,12 +849,7 @@ def _pred_taskkill_exact_pid(tokens: list[str]) -> bool:
         if sw in ("f", "t"):
             i += 1
             continue
-        # 放行纯 fd 重定向 / nul 丢弃（如 `taskkill /PID 1234 /F 2>&1`），
-        # 不放行任何可能藏 /IM 或文件参数的普通 token。
-        if re.fullmatch(r"[0-9]*>&[0-9]+|[0-9]*>(?:nul|/dev/null)", tokens[i].lower()):
-            i += 1
-            continue
-        return False  # im / fi / 其他开关或非开关参数 → 不豁免
+        return False  # im / fi / 其他开关、重定向到真实文件或非开关参数 → 不豁免
     return saw_pid
 
 

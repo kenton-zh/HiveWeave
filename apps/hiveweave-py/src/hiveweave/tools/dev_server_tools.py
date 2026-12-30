@@ -196,9 +196,10 @@ class StartDevServerParams(BaseModel):
             "Extra environment variables for the dev-server process, e.g. "
             '{\"HALYARD_DATA_DIR\": \"D:/proj/.hiveweave/worktrees/A318/data\"}. '
             "This is the ONLY supported way to set project env — do NOT use a "
-            "`VAR=x cmd` prefix (bash syntax; fails under the Windows spawn "
-            "shell) and do NOT rely on .hiveweave/env.sh (not sourced on "
-            "sandboxed Windows hosts)."
+            "`VAR=x cmd` prefix (bash syntax) or `set VAR=x &&` (cmd.exe syntax; "
+            "sandboxed Windows spawn runs pwsh where `set` is Set-Variable), and "
+            "do NOT rely on .hiveweave/env.sh (not sourced on sandboxed Windows "
+            "hosts)."
         ),
     )
 
@@ -268,9 +269,10 @@ async def _agent_active_verify_task(
     "The spawned child process inherits only a whitelisted environment — pass "
     "project-specific variables via the `env` param (object), e.g. "
     "env={\"HALYARD_DATA_DIR\": \"D:/.../data\"}. Do NOT use a `VAR=x cmd` "
-    "prefix (bash syntax; the spawn shell is cmd.exe on Windows — such "
-    "commands fail 100%) and do NOT rely on `.hiveweave/env.sh` (not sourced "
-    "on sandboxed Windows hosts). "
+    "prefix (bash syntax) or `set VAR=x &&` (cmd.exe syntax) — on sandboxed "
+    "Windows the spawn shell is pwsh (where `set` is Set-Variable, not an env "
+    "var; pass `env={...}` or use pwsh `$env:VAR='val'; ...`), and do NOT rely "
+    "on `.hiveweave/env.sh` (not sourced on sandboxed Windows hosts). "
     "On failure the result includes the log tail; the full log lives at "
     ".hiveweave/logs/dev-server-<port>.log (readable). "
     "VERIFY agents: when you hold an in-flight VERIFY task, this resolves to the MAIN "
@@ -406,7 +408,9 @@ async def start_dev_server_tool(
     seal_reason = sealed_bash_deny_for_workspace(workspace, cmd)
     if seal_reason:
         log_file.close()
-        return ToolResult.blocked_err(f"Error: {seal_reason}")
+        return ToolResult.blocked_err(
+            f"Error: {seal_reason}", sealed_by="eval_seal"
+        )
 
     # ── #1（P0）：**受限 agent 的 spawn 必须进沙箱** ────────────────────
     # 此前本工具直接 `spawn_project_process` ⇒ 以**平台身份、无沙箱**执行任意
@@ -437,10 +441,17 @@ async def start_dev_server_tool(
         # 落盘**到与原生路径同一个日志文件 —— 此前受限路径的输出全在内存
         # 滚动缓冲（job.output() 零调用方），磁盘 0 字节 ⇒ 「零输出」与
         # 「健康」不可区分，_read_log_tail 回执尾/agent 只读诊断全落空。
+        # P0-2（mattermost-clone_03）：转发 params.env → env_extra，与
+        # `_native_spawn` 对齐（底层 `_build_sandbox_env` 已支持 `env_extra`）。
         return await spawn_confined(
             argv=build_confined_argv(cmd),
             long_running=True,
             long_running_log_path=str(log_path),
+            **(
+                {"env_extra": {str(k): str(v) for k, v in params.env.items()}}
+                if params.env
+                else {}
+            ),
             **ctx.confined_kwargs(),
         )
 
