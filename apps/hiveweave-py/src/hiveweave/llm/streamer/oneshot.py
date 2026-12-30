@@ -526,13 +526,13 @@ async def stream_oneshot(
             _close_http_client()
         # 重试判定依据：流是否开过口（挂异常随行，setattr 保 mypy 基线）
         try:
-            setattr(e, "oneshot_got_event", got_event)
+            setattr(e, "oneshot_got_event", got_event)  # noqa: B010
         except Exception:  # noqa: BLE001 — setattr 随行是 best-effort
             pass
         # 断流/超时路径保住已收 usage（记账侧可选消费；主链路 45 轮 P1 同款）
         if usage:
             try:
-                setattr(e, "partial_usage", dict(usage))
+                setattr(e, "partial_usage", dict(usage))  # noqa: B010
             except Exception:  # noqa: BLE001 — setattr 保账是 best-effort
                 pass
         raise

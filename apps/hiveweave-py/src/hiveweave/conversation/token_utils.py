@@ -164,12 +164,22 @@ def effective_context_cap() -> int:
     return cap
 
 
-def resolve_effective_context_window(context_window: int) -> int:
+def resolve_effective_context_window(
+    context_window: int,
+    *,
+    model_id: str | None = None,
+) -> int:
     """把模型声明的 context_window 收敛到有效上限。
 
     声明值 = 计费/API 上限；封顶 = 平台愿意真正填满的上限。压缩与裁剪
     的预算一律走本函数，避免 1M 之类的声明把整条压缩链路抬到永不触发
     （TEST_DSH_33：实测 prompt 峰值 409K < 686K 压缩线，压缩零触发）。
+
+    优先级：
+    1. 显式环境变量 ``HIVEWEAVE_EFFECTIVE_CONTEXT_WINDOW``（>0 时强制封顶）；
+    2. 未设全局封顶时，对 >432K 的 Claude 模型应用可配置经济软帽
+       （``HIVEWEAVE_CLAUDE_1M_ECONOMIC_CAP``，默认 432_000，设 0 关闭；
+       对齐 opencode ``claude-context-caps.ts`` 防 850K 高价重传税）。
 
     ``context_window <= 0`` 原样返回，交由调用方的既有非法配置语义处理
     （streamer ``_input_budget`` 硬失败不得被本函数吞掉）。
@@ -177,12 +187,21 @@ def resolve_effective_context_window(context_window: int) -> int:
     if context_window <= 0:
         return context_window
     cap = effective_context_cap()
-    if cap <= 0:
-        return context_window
-    return min(context_window, cap)
+    if cap > 0:
+        return min(context_window, cap)
+    if model_id:
+        from hiveweave.llm.output_cap import apply_model_economic_cap
+
+        return apply_model_economic_cap(context_window, model_id=model_id)
+    return context_window
 
 
-def calculate_history_budget(messages: list, context_window: int) -> int:
+def calculate_history_budget(
+    messages: list,
+    context_window: int,
+    *,
+    model_id: str | None = None,
+) -> int:
     """计算对话历史可用 token 预算。
 
     budget = effective(context_window) - COMPACTION_BUFFER
@@ -190,7 +209,11 @@ def calculate_history_budget(messages: list, context_window: int) -> int:
     """
     if context_window <= 0:
         return 0
-    return max(resolve_effective_context_window(context_window) - COMPACTION_BUFFER, 0)
+    return max(
+        resolve_effective_context_window(context_window, model_id=model_id)
+        - COMPACTION_BUFFER,
+        0,
+    )
 
 
 def truncate_tool_output(

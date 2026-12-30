@@ -10,7 +10,7 @@ import structlog
 
 from hiveweave.llm.circuit_breaker import CircuitBreaker, circuit_breaker
 from hiveweave.llm.failover import RunFailover
-from hiveweave.llm.provider import ProviderConfig, ProviderFactory, provider_factory
+from hiveweave.llm.provider import ProviderFactory, provider_factory
 from hiveweave.llm.retry import UPSTREAM_BREAKER_MARKER, RetryHandler, main_ride_budget
 
 from .constants import (
@@ -18,10 +18,8 @@ from .constants import (
     HARD_TOTAL_TIMEOUT_S,
     MAX_TOOL_ROUNDS,
     TURN_BUDGET_EXHAUSTED_ERROR_CODE,
-    TURN_TOTAL_TIMEOUT_ERROR_CODE,
 )
 from .context import ContextMixin
-from .errors import CircuitBreakerOpenError
 from .http_stream import HttpStreamMixin
 from .tool_exec import ToolExecMixin
 from .tool_loop import ToolLoopMixin

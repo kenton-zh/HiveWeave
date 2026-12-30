@@ -17,7 +17,7 @@ from tests.test_working_set_pressure import _Ctx, _provider, _round
 
 
 def _over_pressure() -> list[dict]:
-    old_body = "y" * 350_000
+    old_body = "y" * 400_000  # ~100k tokens > pressure_at(95,232)
     return [
         {"role": "system", "content": "identity"},
         {"role": "user", "content": "go"},

@@ -8,7 +8,7 @@
 - 与 streamer 硬裁（CONTEXT_TRIM_TRIGGER_RATIO≈95%）正交：压缩早、硬裁晚
 """
 
-from typing import Awaitable, Callable
+from typing import Any, Awaitable, Callable, TypeGuard
 
 import asyncio
 import inspect
@@ -26,6 +26,7 @@ from hiveweave.conversation.token_utils import (
     estimate_tokens_for_messages,
     resolve_effective_context_window,
 )
+from hiveweave.llm.output_cap import available_output_room
 
 logger = structlog.get_logger()
 
@@ -68,6 +69,135 @@ SUMMARY_MAX_TOKENS_ESCALATED = 8000
 # marker 字符串本身逐字符相同，store 用 startswith(SUMMARY_MARKER) 识别。
 SUMMARY_MARKER = "[Earlier conversation summary]"
 
+# ── P0-2（2026-12-27，对齐 DSH 8005b57bf / accb6ea7a）：摘要体积退避原语 ──
+MIN_SUMMARY_OUTPUT_TOKENS = 1_024
+"""摘要请求必须保留的最小可用输出空间（低于此值预检即拒，不撞网络）。"""
+
+MAX_SUMMARY_OMISSIONS = 6
+"""阶段二按 tool-call 成对丢弃最旧节点的最大退避轮数。"""
+
+SUMMARY_MIDDLE_CUT_HEAD_CHARS = 600
+SUMMARY_MIDDLE_CUT_TAIL_CHARS = 400
+
+OMISSION_NOTE = (
+    "[... earlier messages omitted to fit summarization context window ...]"
+)
+"""阶段二丢弃最旧消息后若剩余段首非 user，插入本占位保证 chat 端点合法。"""
+
+
+class SummaryTooLargeError(RuntimeError):
+    """摘要输入过大，不足以留出 ``MIN_SUMMARY_OUTPUT_TOKENS`` 输出空间或被上游
+    上下文超窗拒绝（DSH ``SummaryTooLargeError`` 同构）。"""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        input_tokens: int = 0,
+        input_budget_tokens: int = 0,
+    ) -> None:
+        super().__init__(message)
+        self.input_tokens = int(input_tokens)
+        self.input_budget_tokens = int(input_budget_tokens)
+
+
+def is_context_overflow_error(status: int | None, body: str) -> bool:
+    """判定上游错误是否属于上下文窗口/请求体超限（驱动体积退避而非普通重试）。"""
+    if status == 413:
+        return True
+    text = (body or "").lower()
+    if not text:
+        return False
+    return (
+        "context_length_exceeded" in text
+        or "context_window_exceeded" in text
+        or "maximum context length" in text
+        or "prompt is too long" in text
+        or "input is too long" in text
+        or "too many tokens" in text
+        or "decoded body exceeds 50331648" in text
+        or ("context" in text and ("exceed" in text or "overflow" in text))
+    )
+
+
+def middle_cut_text(
+    text: str,
+    *,
+    head_chars: int = SUMMARY_MIDDLE_CUT_HEAD_CHARS,
+    tail_chars: int = SUMMARY_MIDDLE_CUT_TAIL_CHARS,
+) -> str:
+    """中截长文本：保留头部结构与尾部报错/结论，中段以省略字符数替换。"""
+    if not text or len(text) <= head_chars + tail_chars + 40:
+        return text
+    omitted = len(text) - head_chars - tail_chars
+    return f"{text[:head_chars]}\n...[omitted {omitted} chars]...\n{text[-tail_chars:]}"
+
+
+def _is_checkpoint_message(msg: dict) -> bool:
+    """判断消息是否为既有压缩 checkpoint（阶段二退避时必须钉住不丢）。"""
+    if not isinstance(msg, dict):
+        return False
+    text = _safe_content(msg.get("content"))
+    return SUMMARY_MARKER in text or "[Working-set checkpoint]" in text
+
+
+def omit_oldest_summary_messages(
+    messages: list[dict],
+    *,
+    drop_fraction: float = 0.5,
+) -> tuple[list[dict], int]:
+    """P0-2 阶段二退避：按 tool-call 成对丢弃最旧消息，始终保留开头旧 checkpoint。
+
+    - 若首条是既有 checkpoint（``SUMMARY_MARKER`` / ``[Working-set checkpoint]``），
+      ``lead = 1`` 永不丢弃；
+    - 从 ``messages[lead:]`` 前端以 tool-call 完整单元丢弃约 ``drop_fraction``
+      （至少 1 个单元），避免拆散 ``assistant(tool_calls)`` 与紧随其后的 ``tool``；
+    - 剩余段（不含 lead）若首条不是 ``user``，插入 ``OMISSION_NOTE`` 保证严格
+      chat 端点以 user 开头。
+
+    返回 ``(shrunk_messages, dropped_count)``；无法继续缩小时 ``dropped_count == 0``。
+    """
+    if not messages:
+        return messages, 0
+    lead = 1 if _is_checkpoint_message(messages[0]) else 0
+    # 若前面已插过 OMISSION_NOTE，也先剥离再计算真实可丢弃段，避免重复叠加。
+    body = list(messages[lead:])
+    if body and body[0].get("role") == "user" and body[0].get("content") == OMISSION_NOTE:
+        body = body[1:]
+    if len(body) <= 1:
+        return messages, 0
+
+    target_drop = max(1, int(len(body) * drop_fraction))
+    idx = 0
+    while idx < len(body) - 1 and idx < target_drop:
+        m = body[idx]
+        tcs = m.get("tool_calls") if isinstance(m, dict) else None
+        if isinstance(tcs, list) and tcs:
+            idx += 1
+            while idx < len(body) and _is_tool_result_msg(body[idx]):
+                idx += 1
+        elif _is_tool_result_msg(m):
+            idx += 1
+            while idx < len(body) and _is_tool_result_msg(body[idx]):
+                idx += 1
+        else:
+            idx += 1
+    # 绝不把全部消息都丢光（至少留最后一条，除非整段就是单个不可分大 tool 批）
+    if idx >= len(body):
+        return messages, 0
+
+    remaining = body[idx:]
+    # 剥离留在最前面的孤立 tool 消息（防万一）
+    while len(remaining) > 1 and _is_tool_result_msg(remaining[0]):
+        remaining = remaining[1:]
+        idx += 1
+
+    out: list[dict] = list(messages[:lead])
+    if remaining:
+        out.append({"role": "user", "content": OMISSION_NOTE})
+    out.extend(remaining)
+    return out, idx
+
 # LLM 回调类型：(prompt: str) -> summary_text | None
 LLMCallback = Callable[[str], Awaitable[str | None]]
 #: 支持「带主前缀」的回调（P1-2）：额外收 ``prefix_messages``/``tools``，令**压缩请求
@@ -78,7 +208,7 @@ LLMCallback = Callable[[str], Awaitable[str | None]]
 PrefixLLMCallback = Callable[..., Awaitable[str | None]]
 
 
-def _callback_accepts_prefix(cb) -> bool:
+def _callback_accepts_prefix(cb: Any) -> TypeGuard[PrefixLLMCallback]:
     """回调是否支持 `prefix_messages`（按参数名探测）。"""
     try:
         params = inspect.signature(cb).parameters
@@ -115,16 +245,23 @@ class Compaction:
         self,
         messages: list[dict],
         target_budget: int,
-        llm_callback: LLMCallback | None = None,
+        llm_callback: LLMCallback | PrefixLLMCallback | None = None,
         *,
         prefix_messages: list[dict] | None = None,
         tools: list | None = None,
+        context_window: int | None = None,
+        max_output_tokens: int | None = None,
     ) -> list[dict]:
         """压缩消息列表：LLM 摘要旧消息 + 保留近期消息。
 
         返回 [summary_msg] + to_keep（近期消息）。
         LLM 失败或无回调时回退到硬截断。
         摘要消息用 role=system + SUMMARY_MARKER 标记，store 负责提取到独立缓存。
+
+        P0-2（DSH 8005b57bf）：摘要请求前做输出空间预检；预检不足或上游返回
+        ``SummaryTooLargeError`` 时执行两阶段体积退避（①中截长工具输出 →
+        ②按 tool-call 成对丢弃最旧节点并保留开头 checkpoint + ``OMISSION_NOTE``），
+        不盲撞网络、不无条件退硬裁。
         """
         if not messages:
             return messages
@@ -171,24 +308,136 @@ class Compaction:
             # 无旧消息可压缩 — 直接硬截断
             return self._trim_to_budget(messages, target_budget)
 
-        # 构建 LLM 摘要 prompt 并调用
+        # 构建 LLM 摘要 prompt 并调用（带 P0-2 两阶段体积退避）
         summary = None
+        total_omitted = 0
+        middle_cut_used = False
         if llm_callback is not None:
-            prompt = self._build_compaction_prompt(
-                self._format_for_summary(old_messages)
+            summary_ctx = int(
+                context_window
+                or getattr(llm_callback, "_compactor_context_window", 0)
+                or 0
             )
-            try:
-                if _callback_accepts_prefix(llm_callback):
-                    # P1-2：前缀透传给回调（回调再交给 `_call_compactor_llm`）
-                    summary = await llm_callback(
-                        prompt, prefix_messages=prefix_messages, tools=tools
+            summary_max_out = int(
+                max_output_tokens
+                or getattr(llm_callback, "_compactor_max_output", 0)
+                or SUMMARY_MAX_TOKENS_ESCALATED
+            )
+            prefix_tokens = estimate_tokens_for_messages(prefix_messages or [])
+            candidate_msgs = list(old_messages)
+            omissions_used = 0
+            explicit_input_budget: int | None = None
+
+            while True:
+                prompt = self._build_compaction_prompt(
+                    self._format_for_summary(
+                        candidate_msgs, middle_cut=middle_cut_used
                     )
-                else:
-                    # 旧回调（只收 prompt 文本）：行为一字不变
-                    summary = await llm_callback(prompt)
-            except Exception as e:
-                logger.warning("compaction_llm_failed", error=str(e))
-                summary = None
+                )
+                est_input = prefix_tokens + estimate_tokens(prompt)
+                too_large = False
+                if summary_ctx > 0:
+                    avail_out = min(
+                        summary_max_out,
+                        available_output_room(summary_ctx, est_input),
+                    )
+                    if avail_out < MIN_SUMMARY_OUTPUT_TOKENS:
+                        too_large = True
+                if (
+                    explicit_input_budget is not None
+                    and est_input > explicit_input_budget
+                ):
+                    too_large = True
+
+                if too_large:
+                    # 阶段一（最多一次）：中截长工具输出，只有真的变小才采纳
+                    if not middle_cut_used:
+                        middle_cut_used = True
+                        shrunk_prompt = self._build_compaction_prompt(
+                            self._format_for_summary(
+                                candidate_msgs, middle_cut=True
+                            )
+                        )
+                        if estimate_tokens(shrunk_prompt) < estimate_tokens(prompt):
+                            continue
+                    # 阶段二（最多 MAX_SUMMARY_OMISSIONS 轮）：成对丢弃最旧节点
+                    if omissions_used >= MAX_SUMMARY_OMISSIONS:
+                        logger.warning(
+                            "compaction_summary_too_large_exhausted",
+                            est_input=est_input,
+                            context_window=summary_ctx,
+                            omitted_messages=total_omitted,
+                        )
+                        summary = None
+                        break
+                    shrunk, dropped = omit_oldest_summary_messages(candidate_msgs)
+                    if dropped <= 0:
+                        logger.warning(
+                            "compaction_summary_cannot_omit_further",
+                            est_input=est_input,
+                            context_window=summary_ctx,
+                            omitted_messages=total_omitted,
+                        )
+                        summary = None
+                        break
+                    candidate_msgs = shrunk
+                    omissions_used += 1
+                    total_omitted += dropped
+                    logger.info(
+                        "compaction_summary_omitted_oldest",
+                        round=omissions_used,
+                        dropped=dropped,
+                        total_omitted=total_omitted,
+                        middle_cut=middle_cut_used,
+                    )
+                    continue
+
+                try:
+                    if _callback_accepts_prefix(llm_callback):
+                        # P1-2：前缀透传给回调（回调再交给 `_call_compactor_llm`）
+                        summary = await llm_callback(
+                            prompt, prefix_messages=prefix_messages, tools=tools
+                        )
+                    else:
+                        # 旧回调（只收 prompt 文本）：行为一字不变
+                        summary = await llm_callback(prompt)
+                    break
+                except SummaryTooLargeError as size_err:
+                    # 上游实报 CONTEXT_WINDOW_EXCEEDED：按减半预算回退重算
+                    next_cap = (
+                        size_err.input_budget_tokens
+                        if size_err.input_budget_tokens > 0
+                        else max(1_024, est_input // 2)
+                    )
+                    explicit_input_budget = (
+                        min(explicit_input_budget, next_cap)
+                        if explicit_input_budget is not None
+                        else next_cap
+                    )
+                    logger.warning(
+                        "compaction_summary_provider_overflow_backoff",
+                        est_input=est_input,
+                        next_budget=explicit_input_budget,
+                        omissions_used=omissions_used,
+                    )
+                    if not middle_cut_used:
+                        middle_cut_used = True
+                        continue
+                    if omissions_used >= MAX_SUMMARY_OMISSIONS:
+                        summary = None
+                        break
+                    shrunk, dropped = omit_oldest_summary_messages(candidate_msgs)
+                    if dropped <= 0:
+                        summary = None
+                        break
+                    candidate_msgs = shrunk
+                    omissions_used += 1
+                    total_omitted += dropped
+                    continue
+                except Exception as e:
+                    logger.warning("compaction_llm_failed", error=str(e))
+                    summary = None
+                    break
 
         if not summary:
             logger.info(
@@ -201,6 +450,8 @@ class Compaction:
             "compaction_done",
             old_count=len(old_messages),
             summary_chars=len(summary),
+            omitted_messages=total_omitted,
+            middle_cut=middle_cut_used,
         )
         summary_msg = {
             "role": "system",
@@ -237,13 +488,21 @@ class Compaction:
         )
 
     @staticmethod
-    def _format_for_summary(messages: list[dict]) -> str:
-        """格式化消息为摘要 transcript，工具输出截断到 TOOL_OUTPUT_MAX_CHARS。"""
+    def _format_for_summary(
+        messages: list[dict], *, middle_cut: bool = False
+    ) -> str:
+        """格式化消息为摘要 transcript。
+
+        常规模式工具输出截断到 TOOL_OUTPUT_MAX_CHARS；``middle_cut=True``
+        （P0-2 阶段一体积退避）改为头尾中截（保留开头结构与末尾报错）。
+        """
         parts = []
         for m in messages:
             role = m.get("role", "unknown")
             content = _safe_content(m.get("content"))
-            if len(content) > TOOL_OUTPUT_MAX_CHARS:
+            if middle_cut:
+                content = middle_cut_text(content)
+            elif len(content) > TOOL_OUTPUT_MAX_CHARS:
                 content = (
                     content[:TOOL_OUTPUT_MAX_CHARS]
                     + f"...[truncated {len(content) - TOOL_OUTPUT_MAX_CHARS} chars]"
@@ -470,6 +729,7 @@ async def resolve_compactor_callback(
             *,
             prefix_messages: list[dict] | None = None,
             tools: list | None = None,
+            reasoning_effort: str | None = None,
         ) -> str | None:
             # P1-2：接受并转发主前缀/tools（`compact` 用 `_callback_accepts_prefix`
             # 探测到这里支持 ⇒ 会带参调用；旧回调仍只收 prompt）。
@@ -480,8 +740,25 @@ async def resolve_compactor_callback(
                 kind=kind,
                 prefix_messages=prefix_messages,
                 tools=tools,
+                reasoning_effort=reasoning_effort,
+                raise_on_overflow=True,
             )
 
+        # P0-2：把压缩模型的窗口与输出上限附在回调上，供 Compaction.compact
+        # 在发请求前做本地体积预检（不改变函数签名与向后兼容）。
+        _raw_ctx = int(model.get("context_window") or 0)
+        setattr(  # noqa: B010
+            callback,
+            "_compactor_context_window",
+            resolve_effective_context_window(_raw_ctx, model_id=model_name)
+            if _raw_ctx > 0
+            else 0,
+        )
+        setattr(  # noqa: B010
+            callback,
+            "_compactor_max_output",
+            max_output or SUMMARY_MAX_TOKENS_ESCALATED,
+        )
         return callback
     except Exception as e:
         logger.warning("resolve_compactor_failed", agent_id=agent_id, error=str(e))
@@ -497,6 +774,8 @@ async def _call_compactor_llm(
     *,
     prefix_messages: list[dict] | None = None,
     tools: list | None = None,
+    reasoning_effort: str | None = None,
+    raise_on_overflow: bool = False,
 ) -> str | None:
     """Call the configured provider (Chat / Responses / Anthropic / Gemini).
 
@@ -552,24 +831,41 @@ async def _call_compactor_llm(
             _t0 = time.monotonic()
             async with httpx.AsyncClient(timeout=client_timeout) as client:
                 use_stream = callable(getattr(client, "stream", None))
-                body = build_body_compat(
-                    config,
-                    messages=[*(prefix_messages or []), {"role": "user", "content": prompt}],
-                    stream=use_stream,
-                    temperature=SUMMARY_TEMPERATURE,
-                    max_tokens=budget,
-                    tools=tools,
-                    prompt_cache_key=agent_id,
-                )
+                body_kwargs: dict = {
+                    "messages": [*(prefix_messages or []), {"role": "user", "content": prompt}],
+                    "stream": use_stream,
+                    "temperature": SUMMARY_TEMPERATURE,
+                    "max_tokens": budget,
+                    "tools": tools,
+                    "prompt_cache_key": agent_id,
+                }
+                if reasoning_effort is not None:
+                    body_kwargs["reasoning_effort"] = reasoning_effort
+                body = build_body_compat(config, **body_kwargs)
                 if use_stream:
                     text_parts: list[str] = []
                     stream_usage: dict | None = None
                     stream_finish: str | None = None
+                    err_body_text = ""
 
-                    async def _consume_stream() -> tuple[int, bool]:
-                        nonlocal data, stream_usage, stream_finish
+                    # 绑定本次 attempt 的值作默认参数：闭包只在本次迭代内 await，
+                    # 这样即使将来把 await 挪出循环也不会读到下一次 attempt 的值。
+                    async def _consume_stream(
+                        client=client,
+                        url=url,
+                        body=body,
+                        headers=headers,
+                        config=config,
+                        text_parts=text_parts,
+                    ) -> tuple[int, bool]:
+                        nonlocal data, stream_usage, stream_finish, err_body_text
                         async with client.stream("POST", url, json=body, headers=headers) as resp:
                             if resp.status_code != 200:
+                                try:
+                                    raw_err = await resp.aread()
+                                    err_body_text = raw_err.decode("utf-8", errors="replace")[:500]
+                                except Exception:
+                                    err_body_text = ""
                                 return resp.status_code, False
                             ctype = (resp.headers.get("content-type") or "").lower()
                             if "application/json" in ctype and "event-stream" not in ctype:
@@ -612,6 +908,14 @@ async def _call_compactor_llm(
                             status=status_code,
                             model=model_name,
                         )
+                        if (
+                            raise_on_overflow
+                            and status_code in (400, 413)
+                            and is_context_overflow_error(status_code, err_body_text)
+                        ):
+                            raise SummaryTooLargeError(
+                                f"Compactor HTTP {status_code} context overflow: {err_body_text[:200]}",
+                            )
                         if (status_code == 429 or status_code >= 500) and attempt < max_attempts:
                             cand = await _pick_candidate(active_model, tried_ids)
                             if cand is not None:
@@ -632,6 +936,17 @@ async def _call_compactor_llm(
                             status=resp.status_code,
                             model=model_name,
                         )
+                        if raise_on_overflow and resp.status_code in (400, 413):
+                            resp_text = str(getattr(resp, "text", "") or "")
+                            if not resp_text:
+                                try:
+                                    resp_text = json.dumps(resp.json(), ensure_ascii=False)
+                                except Exception:
+                                    resp_text = ""
+                            if is_context_overflow_error(resp.status_code, resp_text):
+                                raise SummaryTooLargeError(
+                                    f"Compactor HTTP {resp.status_code} context overflow: {resp_text[:200]}",
+                                )
                         if (resp.status_code == 429 or resp.status_code >= 500) and attempt < max_attempts:
                             cand = await _pick_candidate(active_model, tried_ids)
                             if cand is not None:
@@ -646,6 +961,8 @@ async def _call_compactor_llm(
                         logger.warning("compactor_llm_bad_json", error=str(e))
                         return None
             _elapsed_ms = int((time.monotonic() - _t0) * 1000)
+        except SummaryTooLargeError:
+            raise
         except Exception as e:
             logger.warning("compactor_llm_call_failed", error=str(e), model=model_name)
             cand = await _pick_candidate(active_model, tried_ids) if attempt < max_attempts else None

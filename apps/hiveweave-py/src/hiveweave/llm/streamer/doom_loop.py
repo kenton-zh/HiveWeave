@@ -129,11 +129,9 @@ DOOM_LOOP_TOOL_LIMITS: dict[str, int] = {
     # 幂等写入 — 中容忍，覆盖写入无害但不应无限重复
     "write_file": 8,
     "save_charter": 8,
-    "save_goals": 8,
-    "save_memory": 8,
+    "write_memory": 8,
     "update_roster": 8,
     "todowrite": 8,
-    "mark_read": 8,
     "write_work_log": 8,
     "update_goals": 8,
     # 外发消息 — 低容忍，避免刷屏
@@ -151,7 +149,6 @@ DOOM_LOOP_TOOL_LIMITS: dict[str, int] = {
     "run_verifier": 3,
     "reply_verifier": 5,
     "websearch": 3,
-    "execute_code": 3,
     # Paid Ark media — keep tight; retries burn quota
     "generate_image": 3,
 }

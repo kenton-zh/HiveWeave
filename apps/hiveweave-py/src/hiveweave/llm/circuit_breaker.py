@@ -415,7 +415,6 @@ class CircuitBreaker:
             if b.state is CircuitState.CLOSED:
                 b.fail_count += 1
                 if b.fail_count >= self.fail_threshold:
-                    was_closed = True
                     b.open()
                     log.warning("circuit_opened",
                                 provider=name,

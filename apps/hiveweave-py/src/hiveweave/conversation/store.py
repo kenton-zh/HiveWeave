@@ -264,7 +264,7 @@ class ConversationStore:
         self._compaction_pending.clear()
         self._last_compaction_ts.clear()
         # 停止所有 worker
-        for key, queue in self._write_queues.items():
+        for queue in self._write_queues.values():
             queue.put_nowait(None)  # 哨兵值停止 worker
         self._write_queues.clear()
         self._write_workers.clear()
@@ -277,7 +277,8 @@ class ConversationStore:
         keys_to_stop = [k for k in self._write_queues if k[0] == project_id]
         for key in keys_to_stop:
             queue = self._write_queues.pop(key, None)
-            worker = self._write_workers.pop(key, None)
+            # 只摘引用；worker 收到哨兵后自行退出（不需要 cancel）
+            self._write_workers.pop(key, None)
             if queue is not None:
                 queue.put_nowait(None)  # 哨兵值停止 worker
             # worker 会在下一个循环迭代退出，不需要 cancel
@@ -739,9 +740,6 @@ class ConversationStore:
         ]
 
     # ── 持久化裁剪（OpenCode prune 模式）──────────────────
-
-    #: 永远不被裁剪的工具名（如 skill）
-    _PRUNE_PROTECTED_TOOLS: set[str] = set()
 
     async def prune_persisted(self, agent_id: str, project_id: str) -> None:
         """持久化裁剪旧工具输出 — OpenCode prune() 模式。

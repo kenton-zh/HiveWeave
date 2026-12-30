@@ -47,13 +47,13 @@ from .constants import (
     FIRST_CHUNK_TIMEOUT_S,
     IDLE_TIMEOUT_S,
     LLM_QUEUE_PING_S,
+    SCHEMA_ENFORCEMENT_FAILED_REASON,
     STREAM_NO_TERMINATOR_ERROR_CODE,
     STREAM_SOCKET_CONNECT_TIMEOUT_S,
     STREAM_SOCKET_POOL_TIMEOUT_S,
     STREAM_SOCKET_READ_TIMEOUT_S,
     STREAM_SOCKET_WRITE_TIMEOUT_S,
     TURN_BUDGET_EXHAUSTED_ERROR_CODE,
-    TURN_TOTAL_TIMEOUT_ERROR_CODE,
     stream_chunk_wait_s,
     _get_llm_semaphore,
 )
@@ -117,6 +117,7 @@ class HttpStreamMixin:
         _retry_handler: Any
         _circuit_breaker: Any
         _provider_factory: Any
+        _run_id: str | None
 
     # ── T34 故障转移接缝 ────────────────────────────────────
 
@@ -550,15 +551,80 @@ class HttpStreamMixin:
             isinstance(m, dict) and bool(m.get("images")) for m in req_messages
         )
         stripped_retry = False
-        from hiveweave.llm.provider import build_body_compat
-
-        body = build_body_compat(
-            provider,
-            messages=req_messages,
-            stream=True,
-            tools=tools,
-            prompt_cache_key=agent_id,
+        from hiveweave.conversation.token_utils import (
+            estimate_tokens_for_messages,
+            resolve_effective_context_window,
         )
+        from hiveweave.llm.output_cap import (
+            effective_requested_max_output,
+            fit_output_cap,
+        )
+        from hiveweave.llm.provider import build_body_compat
+        from hiveweave.llm.strict_tool_latch import (
+            is_strict_tool_rejection_error,
+            is_strict_tools_rejected,
+            mark_strict_tools_rejected,
+            strip_strict_from_tools,
+            tools_have_strict,
+        )
+
+        # P0-3 (pi 0f4cef67b): 若会话已闩锁，发请求前先剥离 strict 保证缓存稳定。
+        req_tools = (
+            strip_strict_from_tools(tools)
+            if is_strict_tools_rejected(agent_id)
+            else tools
+        )
+        had_strict_tools = tools_have_strict(req_tools)
+        strict_retried = False
+
+        # P0-1 (DSH output-cap.ts): 按剩余窗口动态拟合 max_tokens，
+        # 不再靠整块扣除 max_output 逼早压缩。
+        _raw_ctx = int(getattr(provider, "context_window", 0) or 0)
+        _eff_ctx = (
+            resolve_effective_context_window(
+                _raw_ctx, model_id=getattr(provider, "model_name", None)
+            )
+            if _raw_ctx > 0
+            else 0
+        )
+        _req_max_out = effective_requested_max_output(provider)
+        _fitted_max_out, _cap_was_lowered = (
+            fit_output_cap(
+                _req_max_out,
+                _eff_ctx,
+                estimate_tokens_for_messages(req_messages),
+            )
+            if _eff_ctx > 0 and _req_max_out > 0
+            else (_req_max_out, False)
+        )
+        lowered_max_tokens: int | None = (
+            _fitted_max_out if _cap_was_lowered else None
+        )
+        if lowered_max_tokens is not None:
+            log.info(
+                "output_cap_fitted",
+                agent_id=agent_id,
+                round=round_num,
+                requested_max_tokens=_req_max_out,
+                fitted_max_tokens=lowered_max_tokens,
+                context_window=_eff_ctx,
+            )
+
+        def _build_req_body(
+            msgs: list[dict],
+            cur_tools: list[dict] | None,
+        ) -> dict:
+            kw: dict[str, Any] = {
+                "messages": msgs,
+                "stream": True,
+                "tools": cur_tools,
+                "prompt_cache_key": agent_id,
+            }
+            if lowered_max_tokens is not None:
+                kw["max_tokens"] = lowered_max_tokens
+            return build_body_compat(provider, **kw)
+
+        body = _build_req_body(req_messages, req_tools)
 
         body_json = json.dumps(body, ensure_ascii=False)
         log.info("http_request",
@@ -620,7 +686,14 @@ class HttpStreamMixin:
                         "wait_s": int(time.monotonic() - wait_started),
                     })
             try:
-                return await self._do_streaming_request(
+                # P0-3: 若上一次 attempt 因 schema_enforcement_failed 触发闩锁，
+                # 重试前立即用非 strict 工具重建请求体。
+                nonlocal req_tools, had_strict_tools, body
+                if had_strict_tools and is_strict_tools_rejected(agent_id):
+                    req_tools = strip_strict_from_tools(req_tools)
+                    had_strict_tools = False
+                    body = _build_req_body(req_messages, req_tools)
+                res = await self._do_streaming_request(
                     agent_id=agent_id,
                     provider=provider,
                     url=url,
@@ -633,6 +706,9 @@ class HttpStreamMixin:
                     provider_name=provider_name,
                     first_byte_budget=first_byte_budget,
                 )
+                if lowered_max_tokens is not None and isinstance(res, dict):
+                    res["lowered_max_tokens"] = lowered_max_tokens
+                return res
             finally:
                 sem.release()
 
@@ -661,12 +737,13 @@ class HttpStreamMixin:
         # 标记，启动 sweep 据此计入 crash_streak（services/crash_loop.py）。
         # 工具执行中 / 请求间隙的正常重启不计数。oneshot/compaction 无
         # _run_id 跳过；best-effort（失败 debug，不阻断请求）。
+        _inflight_run_id: str | None = getattr(self, "_run_id", None)
         _inflight_marked = False
-        if crash_loop_guard_enabled() and getattr(self, "_run_id", None):
+        if crash_loop_guard_enabled() and _inflight_run_id:
             try:
                 from hiveweave.services.run_ledger import RunLedger
 
-                await RunLedger().mark_inflight(agent_id, self._run_id)
+                await RunLedger().mark_inflight(agent_id, _inflight_run_id)
                 _inflight_marked = True
             except Exception as mark_err:  # noqa: BLE001 — best-effort
                 log.debug(
@@ -764,6 +841,60 @@ class HttpStreamMixin:
                     agent_id=agent_id,
                     extra={"had_images": True, "stripped_retry": False},
                 )
+            # P0-3 (pi 0f4cef67b): Claude 5.6 / strict-tool 400 拒收自判定：
+            # 闩锁会话为非 strict、剥离 strict 并立即重试一次（防后续轮次反复撞
+            # 400 或反复开关 strict 毁掉 prompt cache）。仅此一次，不递归。
+            if (
+                not strict_retried
+                and had_strict_tools
+                and is_strict_tool_rejection_error(e.status, str(e))
+            ):
+                log.warning(
+                    "strict_tools_rejected_latch_fallback",
+                    agent_id=agent_id,
+                    round=round_num,
+                    model=provider.model_name,
+                    status=e.status,
+                )
+                mark_strict_tools_rejected(agent_id)
+                strict_retried = True
+                req_tools = strip_strict_from_tools(req_tools)
+                had_strict_tools = False
+                body = _build_req_body(req_messages, req_tools)
+                try:
+                    return await do_request()
+                except RetryableError as se:
+                    if not is_stream_idle_error(se):
+                        await self._circuit_breaker.report_failure(
+                            provider_name, error_code=getattr(se, "error_code", None)
+                        )
+                    return {
+                        "status": "error",
+                        "text": "",
+                        "thinking": "",
+                        "tool_calls": [],
+                        "finish_reason": None,
+                        "error": str(se),
+                        "error_status": se.status,
+                        "error_headers": dict(se.headers or {}),
+                        "partial_usage": getattr(se, "partial_usage", None),
+                        "error_code": getattr(se, "error_code", None),
+                    }
+                except PermanentError as se:
+                    await self._open_breaker_if_upstream_death(
+                        provider_name, agent_id, round_num, se
+                    )
+                    return {
+                        "status": "error",
+                        "text": "",
+                        "thinking": "",
+                        "tool_calls": [],
+                        "finish_reason": None,
+                        "error": str(se),
+                        "error_status": se.status,
+                        "partial_usage": getattr(se, "partial_usage", None),
+                        "error_code": getattr(se, "error_code", None),
+                    }
             if (
                 not stripped_retry
                 and had_images
@@ -780,13 +911,7 @@ class HttpStreamMixin:
                 mark_image_unsupported(provider.base_url, provider.model_name)
                 stripped_retry = True
                 req_messages = _strip_images_for_retry(req_messages)
-                body = build_body_compat(
-                    provider,
-                    messages=req_messages,
-                    stream=True,
-                    tools=tools,
-                    prompt_cache_key=agent_id,
-                )
+                body = _build_req_body(req_messages, req_tools)
                 try:
                     return await do_request()
                 except RetryableError as se:
@@ -844,11 +969,11 @@ class HttpStreamMixin:
                 "error_code": getattr(e, "error_code", None),
             }
         finally:
-            if _inflight_marked:
+            if _inflight_marked and _inflight_run_id:
                 try:
                     from hiveweave.services.run_ledger import RunLedger
 
-                    await RunLedger().clear_inflight(agent_id, self._run_id)
+                    await RunLedger().clear_inflight(agent_id, _inflight_run_id)
                 except Exception as clear_err:  # noqa: BLE001 — best-effort
                     log.debug(
                         "crash_loop_clear_inflight_failed",
@@ -1085,6 +1210,9 @@ class HttpStreamMixin:
         text_acc = ""
         thinking_acc = ""
         tool_call_deltas: list[dict] = []
+        # P0-3 (opencode 132d6f2c8): Anthropic content_block_stop(incomplete=True)
+        # 标出的未闭合工具块下标集合 —— 最终 merge_tool_calls 前整块丢弃。
+        incomplete_tool_indices: set[int] = set()
         finish_reason: str | None = None
         usage: dict | None = None
         budget_cut = False
@@ -1316,6 +1444,16 @@ class HttpStreamMixin:
                         tc = c.get("tool_call", {})
                         if tc:
                             tool_call_deltas.append(tc)
+                    elif ctype == "tool_call_incomplete":
+                        inc_idx = c.get("index")
+                        if inc_idx is not None:
+                            incomplete_tool_indices.add(int(inc_idx))
+                            log.warning(
+                                "discard_incomplete_content_block",
+                                agent_id=agent_id,
+                                round=round_num,
+                                index=inc_idx,
+                            )
                     elif ctype == "tool_call_end":
                         pass
                     elif ctype == "message_stop":
@@ -1371,6 +1509,30 @@ class HttpStreamMixin:
                     text_len=len(text_acc),
                 )
 
+            # P0-3 (opencode 61301999c + pi 0f4cef67b):
+            # schema_enforcement_failed 归类为可重试流错误并闩锁会话非 strict，
+            # 避免当作正常完成或放行不完整工具调用。
+            if (
+                not budget_cut
+                and not abort_hit
+                and finish_reason == SCHEMA_ENFORCEMENT_FAILED_REASON
+            ):
+                from hiveweave.llm.strict_tool_latch import (
+                    mark_strict_tools_rejected,
+                )
+
+                mark_strict_tools_rejected(agent_id)
+                log.warning(
+                    "schema_enforcement_failed_retry",
+                    agent_id=agent_id,
+                    round=round_num,
+                    model=provider.model_name,
+                )
+                raise RetryableError(
+                    "Provider stop_reason=schema_enforcement_failed",
+                    error_code=SCHEMA_ENFORCEMENT_FAILED_REASON,
+                )
+
             # T3' #3：空流终态校验 —— 传输正常关闭（字节收完）但从未见过
             # 终止事件（message_stop / finish / [DONE]）= 截断流。按 pi
             # 「ended without message_stop」先例抛 RetryableError（error_code
@@ -1407,7 +1569,7 @@ class HttpStreamMixin:
             if usage:
                 try:
                     # setattr 形式保 mypy 基线（BaseException 无该属性声明）
-                    setattr(e, "partial_usage", dict(usage))
+                    setattr(e, "partial_usage", dict(usage))  # noqa: B010
                 except Exception:
                     pass
             raise
@@ -1456,6 +1618,11 @@ class HttpStreamMixin:
                 "budget_cut": True,
             }
 
+        if incomplete_tool_indices:
+            tool_call_deltas = [
+                d for d in tool_call_deltas
+                if d.get("index") not in incomplete_tool_indices
+            ]
         tool_calls = merge_tool_calls([], tool_call_deltas)
         cache_read = (usage or {}).get("cache_read", 0)
         cache_creation = (usage or {}).get("cache_creation", 0)

@@ -129,11 +129,17 @@ P1-1 (s3-clone_26): 从 0.85 拉宽至 0.70，与触发线之间留 25% 滞回�
 上下文贴近上限时每隔几步就重剪前缀打碎 KV 缓存（opencode 历史改写滞回口径）。
 """
 
-# DSH compaction-basic: pressure at 0.8 × window, retain tail 0.16 × window.
-# HiveWeave scales against *usable input* (window − thinking − safety buffer)
-# because 0.8 × 1M would 400 before we compact.
-WORKING_SET_PRESSURE_RATIO = 0.8
-"""循环内工作集压力线：input ≥ usable × 此值才改写前缀（prune / 摘要）。"""
+# P0-1（2026-12-27，对齐 DSH compaction-trigger-without-output-reservation）：
+# 压线触发点改为 floor(min(W * 0.90, W - 32_768))，不再整块扣除 max_output；
+# 请求侧靠 llm/output_cap.fit_output_cap 动态拟合 max_tokens，压低后若撞 length
+# 仅触发一次压缩重发。
+WORKING_SET_PRESSURE_RATIO = 0.90
+"""循环内工作集压力线比例（对齐 DSH 0.90 × effective_window，上限 W - 32_768）。"""
+
+PRESSURE_COMPACTION_MAX_FAILURES = 2
+"""P0-2（对齐 DSH index.ts:366-392）：同一 (agent, model) 压线压缩连续失败
+达此次数后暂停步边界压线检查（体积超限 Failure 1 次即暂停），直到模型切换或
+一次压缩成功。"""
 
 WORKING_SET_MIN_HEAD_RATIO = 0.125
 """可摘要头的最小体积（相对 `retain_at`）：`max(2_048, retain_at × 本值)`。
@@ -192,6 +198,31 @@ ABORT_POLL_S = 2.0
 
 ABORTED_STOP_REASON = "aborted"
 """人为掐流的 finish_reason 分类（对齐 pi stopReason="aborted" 语义）。"""
+
+# ── P0-3（2026-12-27）：流式工具调用 Finalize 严格白名单（对齐 opencode 132d6f2c8）──
+# 仅当流以明确允许工具完成的终态收尾时，才允许把 tool_calls 送入执行器；
+# 其余终态（length / content_filter / pause_turn / refusal / error /
+# schema_enforcement_failed / None / 未知值）一律丢弃 tool_calls，杜绝半截或
+# 被中断响应的工具调用漏网执行。
+FINALIZABLE_TOOL_FINISH_REASONS: frozenset[str] = frozenset({
+    "stop",
+    "tool_calls",
+    "tool_use",
+    "function_call",
+})
+
+SCHEMA_ENFORCEMENT_FAILED_REASON = "schema_enforcement_failed"
+"""Anthropic/Claude strict tool 语法约束解码失败 stop_reason（可重试 + 闩锁降级）。"""
+
+PAUSE_TURN_REASON = "pause_turn"
+"""Anthropic pause_turn 终态（不可映射为 stop，不可放行未闭合工具调用）。"""
+
+
+def can_finalize_tools(finish_reason: str | None) -> bool:
+    """仅当 finish_reason 落在显式白名单时允许 finalize 并执行 tool_calls。"""
+    if not finish_reason or not isinstance(finish_reason, str):
+        return False
+    return finish_reason in FINALIZABLE_TOOL_FINISH_REASONS
 
 def continue_sentinel_text() -> str:
     """T16 三期：续跑哨兵的挂起话术按模式分流（auto 下 commit_turn 已下架）。

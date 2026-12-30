@@ -28,6 +28,7 @@ from .constants import (
     NO_TEXT_ROUNDS_THRESHOLD,
     OUTPUT_LENGTH_TRUNCATED_CODE,
     OUTPUT_TRUNCATED_HINT,
+    PAUSE_TURN_REASON,
     TOOL_BUDGET_GRACE_S,
     TOOL_LOOP_READONLY_STALL_LIMIT,
     TOOL_LOOP_STALL_LIMIT,
@@ -36,6 +37,7 @@ from .constants import (
     TURN_BUDGET_EXHAUSTED_ERROR_CODE,
     TURN_STREAM_CUT_GRACE_S,
     WALL_APPROACH_PCT,
+    can_finalize_tools,
 )
 from .doom_loop import (
     BLOCKED_STALL_LIMIT,
@@ -482,6 +484,9 @@ class ToolLoopMixin:
         # agent-session 的 _overflowRecoveryAttempted；第二次 length 直接
         # 终态收口，不循环）。正常轮（finish != length）复位（pi :1135）。
         length_recovery_used = False
+        # P0-1（DSH output-cap.ts + agent/request-finish）：动态压低 max_tokens
+        # 后撞 length ⇒ 强制压缩一次并丢弃截断草稿重发完整 max_tokens（恰好一次）。
+        lowered_cap_retry_used = False
 
         # Turn budget（写死启用，见 constants.py 顶部说明）: session wall clock。
         # T16 增补（2026-09-30 钦定）：回合墙钟预算退役 —— auto 模式下
@@ -1029,6 +1034,7 @@ class ToolLoopMixin:
             # 再做一次恢复（pi：成功响应即复位 _overflowRecoveryAttempted）。
             if finish_reason != "length":
                 length_recovery_used = False
+                lowered_cap_retry_used = False
 
             # budget_cut 的流几乎必无 usage 事件（usage 在流末尾 chunk），
             # 无条件覆盖会把上一轮的记账抹成 None（审计 2026-08-08）。
@@ -1250,14 +1256,60 @@ class ToolLoopMixin:
                     "steering_reason": "stream_aborted",
                 }
 
-            # 处理截断的响应
-            if finish_reason in ("length", "content_filter") and tool_calls:
-                # 截断的 tool_calls 可能不完整，丢弃
-                log.warning("discard_incomplete_tool_calls",
-                            agent_id=agent_id, round=round_num,
-                            finish=finish_reason)
+            # P0-1（DSH b60c92d4c + agent/request-finish）：回复撞在被动态
+            # 压低的 max_tokens 帽上（非用户/模型完整输出帽）⇒ 丢弃本次截断
+            # 草稿（不污染历史），立即强制压缩释放输入空间并重发一次。
+            if (
+                finish_reason == "length"
+                and round_result.get("lowered_max_tokens") is not None
+                and not lowered_cap_retry_used
+            ):
+                lowered_cap_retry_used = True
+                log.warning(
+                    "lowered_output_cap_cut_compact_retry",
+                    agent_id=agent_id,
+                    round=round_num,
+                    lowered_max_tokens=round_result.get("lowered_max_tokens"),
+                    had_tool_calls=bool(tool_calls),
+                )
+                try:
+                    messages = await self._pressure_compact_if_needed(
+                        messages,
+                        provider,
+                        session_id=agent_id,
+                        agent_id=agent_id,
+                        tools=tools,
+                        force=True,
+                    )
+                except TypeError:
+                    # 测试 stub 可能未声明 force 参数，回退无 force 调用
+                    messages = await self._pressure_compact_if_needed(
+                        messages,
+                        provider,
+                        session_id=agent_id,
+                        agent_id=agent_id,
+                        tools=tools,
+                    )
+                messages = self._trim_context_if_needed(messages, provider)
+                continue
+
+            # P0-3（opencode 132d6f2c8）：工具调用 finalize 严格白名单 ——
+            # 仅 stop / tool_calls / tool_use / function_call 允许把 tool_calls
+            # 送入执行器；其余终态（length / content_filter / pause_turn /
+            # refusal / error / None / 未知值）一律丢弃 tool_calls，绝不放行。
+            if tool_calls and not can_finalize_tools(finish_reason):
+                log.warning(
+                    "discard_unfinalizable_tool_calls",
+                    agent_id=agent_id,
+                    round=round_num,
+                    finish=finish_reason,
+                    dropped_count=len(tool_calls),
+                )
                 real_text = self._strip_placeholder(combined_text)
-                warning = f"\n\n⚠️ 响应被截断（{finish_reason}），部分工具调用可能不完整。"
+                warning = (
+                    f"\n\n⚠️ 响应被截断或中止（{finish_reason or 'unknown'}），"
+                    "部分工具调用可能不完整，已丢弃未执行。"
+                )
                 _acc(_assistant_with_reasoning(
                     real_text + warning, provider.supports_thinking, new_thinking
                 ))
@@ -1279,6 +1331,26 @@ class ToolLoopMixin:
                         OUTPUT_LENGTH_TRUNCATED_CODE
                     )
                 return _trunc_tool_result
+
+            if finish_reason == PAUSE_TURN_REASON:
+                log.info(
+                    "anthropic_pause_turn_close",
+                    agent_id=agent_id,
+                    round=round_num,
+                )
+                real_text = self._strip_placeholder(combined_text)
+                _acc(_assistant_with_reasoning(
+                    real_text, provider.supports_thinking, new_thinking
+                ))
+                return {
+                    "status": "ok",
+                    "content": real_text,
+                    "thinking": combined_thinking,
+                    "tool_calls": tool_history,
+                    "tool_turn_messages": tool_turn_acc,
+                    "rounds": round_num + 1,
+                    "usage": last_usage,
+                }
 
             if finish_reason == "length":
                 # ── N3 批28-1 施工1：length 分类恢复（对齐 pi 语义）─────

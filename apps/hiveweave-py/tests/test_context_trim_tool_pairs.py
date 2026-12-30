@@ -151,7 +151,7 @@ from hiveweave.llm.streamer.constants import (
 
 
 def _provider_big() -> ProviderConfig:
-    # usable = 64_000 - 8_000 - 20_000 = 36_000（> 8192 地板，滞回带可见）
+    # P0-1：不再扣除 max_output，usable = 64_000 - 20_000 = 44_000
     return _provider(context_window=64_000, max_output=8_000)
 
 
@@ -166,16 +166,17 @@ def _text_history(target_tokens: int) -> list[dict]:
 
 
 def test_hard_trim_targets_retain_band():
-    """96% 触发硬裁 ⇒ 裁后 ≤ 0.85 保留线（而非贴着 0.95）。"""
-    usable = 36_000
-    trim_at = max(int(usable * CONTEXT_TRIM_TRIGGER_RATIO), 8_192)
+    """96% 触发硬裁 ⇒ 裁后 ≤ 保留线（而非贴着 0.95）。"""
+    provider = _provider_big()
+    streamer = Streamer()
+    usable, trim_at = streamer._input_trim_at(provider)
     retain_at = max(int(usable * CONTEXT_TRIM_RETAIN_RATIO), 8_192)
 
     messages = _text_history(int(usable * 0.96))
     total = estimate_tokens_for_messages(messages)
     assert total > trim_at, f"sanity: {total} must exceed trigger {trim_at}"
 
-    trimmed = Streamer()._trim_context_if_needed(messages, _provider_big())
+    trimmed = streamer._trim_context_if_needed(messages, provider)
     trimmed_tokens = estimate_tokens_for_messages(trimmed)
 
     assert trimmed_tokens <= retain_at, (
@@ -185,16 +186,17 @@ def test_hard_trim_targets_retain_band():
 
 
 def test_hysteresis_band_not_trimmed():
-    """retain(0.85) 与 trigger(0.95) 之间不裁——滞回带语义。"""
-    usable = 36_000
-    trim_at = max(int(usable * CONTEXT_TRIM_TRIGGER_RATIO), 8_192)
+    """retain 与 trigger(0.95) 之间不裁——滞回带语义。"""
+    provider = _provider_big()
+    streamer = Streamer()
+    usable, trim_at = streamer._input_trim_at(provider)
     retain_at = max(int(usable * CONTEXT_TRIM_RETAIN_RATIO), 8_192)
 
     messages = _text_history(int(usable * 0.92))
     total = estimate_tokens_for_messages(messages)
     assert retain_at < total <= trim_at, f"sanity: {total} in ({retain_at}, {trim_at}]"
 
-    trimmed = Streamer()._trim_context_if_needed(messages, _provider_big())
+    trimmed = streamer._trim_context_if_needed(messages, provider)
 
     assert estimate_tokens_for_messages(trimmed) == total
     assert len(trimmed) == len(messages)
@@ -202,9 +204,10 @@ def test_hysteresis_band_not_trimmed():
 
 def test_hard_trim_keeps_tool_pairs_intact():
     """滞回硬裁后 tool_calls/tool_result 对仍完整（TEXT18 不变量）。"""
-    usable = 36_000
+    provider = _provider_big()
+    streamer = Streamer()
+    usable, trim_at = streamer._input_trim_at(provider)
     retain_at = max(int(usable * CONTEXT_TRIM_RETAIN_RATIO), 8_192)
-    trim_at = max(int(usable * CONTEXT_TRIM_TRIGGER_RATIO), 8_192)
 
     # 大块纯文本（不可 prune）+ tool 对交错：prune 掉 tool 体后文本仍超线，
     # 强制走 _hard_trim_tail，且从 tail 前端整对裁剪。

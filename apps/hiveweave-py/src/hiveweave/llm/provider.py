@@ -936,17 +936,21 @@ class AnthropicHandler(FormatHandler):
     def normalize_tools(self, tools: list[dict]) -> list[dict]:
         """Convert OpenAI tool format to Anthropic tool format.
 
-        OpenAI: {type: "function", function: {name, description, parameters}}
-        Anthropic: {name, description, input_schema}
+        OpenAI: {type: "function", function: {name, description, parameters, strict?}}
+        Anthropic: {name, description, input_schema, strict?}
         """
         result = []
         for tool in tools:
             fn = tool.get("function") or tool
-            result.append({
+            item: dict[str, Any] = {
                 "name": fn.get("name", ""),
                 "description": fn.get("description", ""),
                 "input_schema": fn.get("parameters", {"type": "object", "properties": {}}),
-            })
+            }
+            strict_val = fn.get("strict") if fn.get("strict") is not None else tool.get("strict")
+            if strict_val is not None:
+                item["strict"] = strict_val
+            result.append(item)
         return result
 
     def parse_stream_chunk(self, raw_json: dict) -> list[dict]:
@@ -1044,10 +1048,23 @@ class AnthropicHandler(FormatHandler):
 
         elif event_type == "content_block_stop":
             idx = raw_json.get("index", 0)
-            chunks.append({
-                "type": "tool_call_end",
-                "index": idx,
-            })
+            block = raw_json.get("content_block")
+            is_incomplete = bool(
+                raw_json.get("incomplete") is True
+                or (isinstance(block, dict) and block.get("incomplete") is True)
+            )
+            if is_incomplete:
+                # opencode 132d6f2c8: incomplete: true 块直接标记废弃，
+                # 消费侧丢弃对应 index 的工具增量，不送 JSON 解析。
+                chunks.append({
+                    "type": "tool_call_incomplete",
+                    "index": idx,
+                })
+            else:
+                chunks.append({
+                    "type": "tool_call_end",
+                    "index": idx,
+                })
 
         elif event_type == "message_delta":
             delta = raw_json.get("delta", {})
@@ -1100,10 +1117,14 @@ class AnthropicHandler(FormatHandler):
         mapping = {
             "end_turn": "stop",
             "stop_sequence": "stop",
-            "pause_turn": "stop",
+            # P0-3 (opencode 132d6f2c8): pause_turn 严禁映射为 stop ——
+            # 否则会误过 tool finalization 白名单并执行未完成工具调用。
+            "pause_turn": "pause_turn",
             "max_tokens": "length",
             "tool_use": "tool_calls",
             "refusal": "content_filter",
+            "guardrail_intervened": "content_filter",
+            "schema_enforcement_failed": "schema_enforcement_failed",
         }
         return mapping.get(reason, reason)
 
@@ -1333,7 +1354,6 @@ class GoogleHandler(FormatHandler):
 
             content = candidate.get("content") or {}
             parts = content.get("parts") or []
-            role = content.get("role", "model")
 
             for part in parts:
                 if not isinstance(part, dict):
@@ -1558,7 +1578,19 @@ class ProviderConfig:
         include_usage: bool = True,
         extra: dict[str, Any] | None = None,
         prompt_cache_key: str | None = None,
+        reasoning_effort: str | None = None,
     ) -> dict[str, Any]:
+        # P0-3 (pi 0f4cef67b): 已命中 strict-tool 拒收的会话单向闩锁降级为
+        # 非 strict，避免跨轮次反复撞 400 或开关 strict 破坏 prompt cache。
+        effective_tools = tools
+        if effective_tools and prompt_cache_key:
+            from hiveweave.llm.strict_tool_latch import (
+                is_strict_tools_rejected,
+                strip_strict_from_tools,
+            )
+
+            if is_strict_tools_rejected(prompt_cache_key):
+                effective_tools = strip_strict_from_tools(effective_tools)
         return self._handler.build_body(
             messages=messages,
             model_id=self.model_name,
@@ -1567,11 +1599,15 @@ class ProviderConfig:
             top_p=self.top_p,
             top_k=self.top_k,
             max_tokens=max_tokens if max_tokens is not None else self.max_output_tokens,
-            tools=tools,
+            tools=effective_tools,
             include_usage=include_usage,
             extra=extra,
             supports_thinking=self.supports_thinking,
-            reasoning_effort=self.reasoning_effort,
+            reasoning_effort=(
+                reasoning_effort
+                if reasoning_effort is not None
+                else self.reasoning_effort
+            ),
             thinking_format=self.thinking_format,
             supports_prompt_cache=self.supports_prompt_cache,
             supports_images=self.supports_images,

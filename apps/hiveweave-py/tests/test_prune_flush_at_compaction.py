@@ -83,7 +83,7 @@ def test_overflow_prune_sets_rewrite_flag():
     ctx = _Ctx()
     provider = _provider()
     _, trim_at = ctx._input_trim_at(provider)
-    msgs = _messages("y" * 400_000)
+    msgs = _messages("y" * ((trim_at + 4_000) * 4))
     assert estimate_tokens_for_messages(msgs) > trim_at
 
     compacted = ctx._trim_context_if_needed(msgs, provider)

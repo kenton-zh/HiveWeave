@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from typing import TYPE_CHECKING, Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, ClassVar
 
 import structlog
 
@@ -12,8 +12,14 @@ from hiveweave.conversation.token_utils import (
     PRUNE_MINIMUM_TOKENS,
     PRUNE_PLACEHOLDER,
     PRUNE_PROTECT_TOKENS,
+    estimate_tokens,
     estimate_tokens_for_messages,
     select_prune_indices,
+)
+from hiveweave.llm.output_cap import (
+    PRESSURE_HEADROOM_TOKENS,
+    available_output_room,
+    effective_requested_max_output,
 )
 from hiveweave.llm.provider import ProviderConfig
 
@@ -22,6 +28,7 @@ from .constants import (
     CONTEXT_TRIM_TRIGGER_RATIO,
     MID_ROUND_REMINDER_RATIO,
     OUTPUT_TOKEN_GLOBAL_CAP,
+    PRESSURE_COMPACTION_MAX_FAILURES,
     SAFETY_BUFFER_TOKENS,
     SUMMARY_MIN_BUDGET_S,
     WORKING_SET_CHECKPOINT_MARKER,
@@ -33,6 +40,80 @@ from .constants import (
 from .types import DeltaCallback
 
 log = structlog.get_logger(__name__)
+
+
+# ── P0-2（2026-12-27，对齐 DSH index.ts:366-392 / accb6ea7a）：压线失败熔断 ──
+class PressureCompactionBreaker:
+    """按 ``(agent_id, model_key)`` 追踪步边界压线压缩连败，防每轮撞墙空转。
+
+    规则（对齐 DSH）：
+    - 普通失败累计达 ``max_failures``（默认 2）⇒ 暂停该组合的步边界压线检查；
+    - 摘要体积超限（``size_failure=True``）⇒ **第 1 次即暂停**；
+    - 任一压缩成功 或 同一 agent 切换到不同 ``model_key`` ⇒ 自动清零并解除暂停；
+    - 仅暂停压线压缩，0.95 溢出安全网（``_trim_context_if_needed``）不受影响。
+    """
+
+    def __init__(self, max_failures: int = PRESSURE_COMPACTION_MAX_FAILURES) -> None:
+        self._max_failures = max(1, int(max_failures))
+        # agent_id -> (model_key, failures, paused)
+        self._state: dict[str, tuple[str, int, bool]] = {}
+
+    def is_paused(self, agent_id: str | None, model_key: str) -> bool:
+        if not agent_id:
+            return False
+        entry = self._state.get(agent_id)
+        if entry is None:
+            return False
+        saved_model, _fails, paused = entry
+        if saved_model != model_key:
+            # 切换模型即复位（新模型可能有更大窗口或可用服务）
+            self._state.pop(agent_id, None)
+            return False
+        return paused
+
+    def record_failure(
+        self,
+        agent_id: str | None,
+        model_key: str,
+        *,
+        size_failure: bool = False,
+    ) -> bool:
+        """记录一次压线压缩失败，返回是否进入/处于暂停态。"""
+        if not agent_id:
+            return False
+        entry = self._state.get(agent_id)
+        if entry is None or entry[0] != model_key:
+            fails = 0
+        else:
+            fails = entry[1]
+        fails += 1
+        paused = size_failure or fails >= self._max_failures
+        self._state[agent_id] = (model_key, fails, paused)
+        if paused:
+            log.warning(
+                "pressure_compaction_paused",
+                agent_id=agent_id,
+                model=model_key,
+                failures=fails,
+                size_failure=size_failure,
+            )
+        return paused
+
+    def record_success(self, agent_id: str | None, model_key: str) -> None:
+        if not agent_id:
+            return
+        self._state.pop(agent_id, None)
+
+    def reset(self) -> None:
+        self._state.clear()
+
+
+_pressure_breaker = PressureCompactionBreaker()
+
+
+def reset_pressure_breaker() -> None:
+    """清空压线失败熔断器状态（测试隔离用）。"""
+    _pressure_breaker.reset()
 
 
 def warm_main_prefix_gate(
@@ -326,37 +407,46 @@ class ContextMixin:
         return result
 
     def _input_trim_at(self, provider: ProviderConfig) -> tuple[int, int]:
-        """Return ``(usable, trim_at)`` token budgets for this provider."""
-        max_output = provider.max_output_tokens
-        if provider.supports_thinking:
+        """Return ``(usable, trim_at)`` token budgets for this provider.
+
+        P0-1（2026-12-27，对齐 DSH compaction-trigger-without-output-reservation）：
+        不再从有效上下文窗口里整块扣除 ``max_output_tokens``（思考模型 64K–256K
+        的输出帽此前把 35%–50% 的可用窗口白白扣掉，触发过早压缩与缓存坍缩）。
+        请求侧改由 ``llm.output_cap.fit_output_cap`` 按实时剩余空间拟合
+        ``max_tokens``；此处仍保留非法模型配置（``max_output >= context_window``
+        或扣完安全缓冲后 <= 0）的 fail-loud 守卫。
+        """
+        max_output = int(getattr(provider, "max_output_tokens", 0) or 0)
+        if getattr(provider, "supports_thinking", False):
             max_output = max(max_output, OUTPUT_TOKEN_GLOBAL_CAP)
         else:
             max_output = min(max_output, OUTPUT_TOKEN_GLOBAL_CAP)
 
-        # 治本：不再用 max(负数, 8192) 掩盖非法配置。
-        # 若 context_window - max_output - buffer <= 0，说明配置非法
-        # （输出预算吃掉整个窗口），ProviderConfig 构造时本应已拦住。
-        # 此处若仍触发 = DB 有脏数据绕过了构造校验，硬失败暴露问题，
-        # 绝不静默 floor 到 8192 后带病发请求（那会导致 400 且原因难定位）。
-        # 声明值先过有效封顶（DSH_33：ctx=1M 让压缩线抬到 686k，实测峰值
-        # 409k 永不触发压缩）。<= 0 由该函数原样透传，下面的硬失败不受影响。
         from hiveweave.conversation import resolve_effective_context_window
 
-        context_window = resolve_effective_context_window(provider.context_window)
-        input_budget = context_window - max_output - SAFETY_BUFFER_TOKENS
+        raw_window = int(getattr(provider, "context_window", 0) or 0)
+        model_name = getattr(provider, "model_name", None)
+        context_window = resolve_effective_context_window(
+            raw_window, model_id=model_name
+        )
+        if context_window <= 0 or max_output >= context_window:
+            raise ValueError(
+                f"非法模型配置：context_window={context_window:,}, "
+                f"max_output={max_output:,}（输出预算吃掉整个窗口或窗口非正），"
+                "请修复模型配置的 max_output_tokens / context_window。"
+            )
+        input_budget = context_window - SAFETY_BUFFER_TOKENS
         if input_budget <= 0:
             raise ValueError(
                 f"非法模型配置：context_window={context_window:,} - "
-                f"max_output={max_output:,} - safety_buffer={SAFETY_BUFFER_TOKENS:,} "
-                f"= {input_budget}（输入预算 <= 0）。输出预算吃掉整个窗口，"
-                f"请修复模型配置的 max_output_tokens。"
+                f"safety_buffer={SAFETY_BUFFER_TOKENS:,} "
+                f"= {input_budget}（输入预算 <= 0）。"
+                "请修复模型配置的 context_window。"
             )
         # 合法小窗口模型的兜底：input_budget > 0 但小于 8192 时，
-        # 保证输入至少有 8192 可用（此时 max_output 会被 cap 到不超限）。
+        # 保证输入至少有 8192 可用（此时 max_output 会被 fit_output_cap 压低）。
         usable = max(input_budget, 8_192)
         # Overflow compact (prune/strip) and hard trim share this 95% ceiling.
-        # Cross-turn conversation compaction is a separate product policy
-        # (COMPACTION_TRIGGER_RATIO, default 70%) — not an in-loop prune.
         trim_at = max(int(usable * CONTEXT_TRIM_TRIGGER_RATIO), 8_192)
         return usable, trim_at
 
@@ -477,9 +567,24 @@ class ContextMixin:
                    int(retain_at * WORKING_SET_MIN_HEAD_RATIO))
 
     def _working_set_budgets(self, provider: ProviderConfig) -> tuple[int, int, int]:
-        """Return ``(usable, pressure_at, retain_at)`` for in-loop DSH pressure."""
-        usable, _trim_at = self._input_trim_at(provider)
-        pressure_at = max(int(usable * WORKING_SET_PRESSURE_RATIO), 8_192)
+        """Return ``(usable, pressure_at, retain_at)`` for in-loop DSH pressure.
+
+        P0-1（DSH a7d7b38af）：``pressure_at = min(floor(W * 0.90), W - 32_768)``
+        （不再扣除 ``max_output``），且钳制在 ``[8_192, trim_at]`` 以保证压线永不
+        晚于 0.95 溢出安全网。
+        """
+        from hiveweave.conversation import resolve_effective_context_window
+
+        usable, trim_at = self._input_trim_at(provider)
+        raw_window = int(getattr(provider, "context_window", 0) or 0)
+        eff_window = resolve_effective_context_window(
+            raw_window, model_id=getattr(provider, "model_name", None)
+        )
+        dsh_pressure = min(
+            int(eff_window * WORKING_SET_PRESSURE_RATIO),
+            max(eff_window - PRESSURE_HEADROOM_TOKENS, 8_192),
+        )
+        pressure_at = min(max(dsh_pressure, 8_192), trim_at)
         retain_at = max(int(usable * WORKING_SET_RETAIN_RATIO), 2_048)
         if retain_at >= pressure_at:
             retain_at = max(pressure_at // 5, 1_024)
@@ -526,8 +631,12 @@ class ContextMixin:
         return prefix, compactable, tail
 
     @staticmethod
-    def _format_working_set_transcript(messages: list[dict]) -> str:
+    def _format_working_set_transcript(
+        messages: list[dict], *, middle_cut: bool = False
+    ) -> str:
         """Compact transcript for the step-boundary summarizer (not Compaction.compact)."""
+        from hiveweave.conversation.compaction import middle_cut_text
+
         parts: list[str] = []
         budget = 80_000
         used = 0
@@ -546,7 +655,9 @@ class ContextMixin:
                     names.append(str(fn.get("name") or "unknown"))
                 if names:
                     tool_info = " tools=" + ",".join(names)
-            if len(text) > 4096:
+            if middle_cut:
+                text = middle_cut_text(text)
+            elif len(text) > 4096:
                 text = text[:4096] + "\n…" + text[-1024:]
             chunk = f"[{role}{tool_info}]: {text}"
             if used + len(chunk) > budget:
@@ -653,6 +764,23 @@ class ContextMixin:
                     "working_set_summary_http",
                     status=resp.status_code,
                 )
+                if resp.status_code in (400, 413):
+                    from hiveweave.conversation.compaction import (
+                        SummaryTooLargeError,
+                        is_context_overflow_error,
+                    )
+
+                    resp_text = str(getattr(resp, "text", "") or "")
+                    if not resp_text:
+                        try:
+                            resp_text = json.dumps(resp.json(), ensure_ascii=False)
+                        except Exception:
+                            resp_text = ""
+                    if is_context_overflow_error(resp.status_code, resp_text):
+                        raise SummaryTooLargeError(
+                            f"working_set summary HTTP {resp.status_code} overflow: "
+                            f"{resp_text[:200]}"
+                        )
                 return None
             data = resp.json()
             # 批 D 第 2 步任务 5：旁路调用记账（token + 实测耗时）。
@@ -668,6 +796,10 @@ class ContextMixin:
                 return content.strip()
             return None
         except Exception as e:
+            from hiveweave.conversation.compaction import SummaryTooLargeError
+
+            if isinstance(e, SummaryTooLargeError):
+                raise
             log.warning("working_set_summary_error", error=str(e))
             return None
         finally:
@@ -698,38 +830,55 @@ class ContextMixin:
         session_id: str | None = None,
         agent_id: str | None = None,
         tools: list[dict] | None = None,
+        force: bool = False,
     ) -> list[dict]:
-        """DSH-style step-boundary compact: prune, then LLM-summarize old head.
+        """DSH-style step-boundary compact: direct warm-prefix LLM summary.
 
-        Below ``0.8 × usable`` this is a no-op (append-only, prefix cache).
-        Does not call ``conversation.compaction.Compaction.compact``.
+        P0-1（2026-12-27，对齐 DSH 6d2cfd347 #10944）：
+        - **压力线不再做 tool-result pruning**：在压力线改写旧工具正文会立即
+          打碎 KV 前缀缓存，且剪完常常仍需摘要。tool-result pruning 现仅保留在
+          真正溢出安全网（``_trim_context_if_needed``，0.95 线）兜底。
+        - 压力线直接在**未改写的原始 ``messages``** 上分割旧头 + 携带原样暖前缀
+          做 LLM 摘要，使摘要请求复用高命中 KV 缓存。
+        - ``force=True``（用于 P0-1 被压低的 output cap 撞 length 后的强制压缩
+          重发）：无视压线门槛、单 run 改写短路与压线熔断暂停，强制尝试释放空间。
 
-        ``agent_id``（批 D 第 2 步任务 5）：透传给 ``_summarize_working_set_head``
-        做记账归属；缺省不记账（保持旧调用方行为）。
-
-        ``tools``（批 10 / I5）：透传给 ``_summarize_working_set_head``，
-        工作集头摘要请求与主链路同源工具表（不换缓存域）；缺省 None 保持
-        旧调用方行为（summarize 回调路径不用 tools）。
-
-        ``prefix_messages``（批23 P1-9）：直连路径按
-        ``_warm_main_prefix_for_working_set`` 判定后携带已暖主前缀（冷 run
-        ⇒ None ⇒ 旧行为）；summarize 回调路径不涉及。
+        P0-2（对齐 DSH 8005b57bf / accb6ea7a）：
+        - 压线失败熔断器（``_pressure_breaker``）按 ``(agent_id, model_key)`` 记账，
+          连败 2 次或体积超限 1 次即暂停压线检查（不打断 0.95 安全网）；
+        - 直连摘要前做输出空间预检 + 两阶段体积退避（中截工具输出 → 成对丢弃
+          最旧节点并保留开头 checkpoint）。
         """
+        from hiveweave.conversation.compaction import (
+            MAX_SUMMARY_OMISSIONS,
+            MIN_SUMMARY_OUTPUT_TOKENS,
+            SummaryTooLargeError,
+            omit_oldest_summary_messages,
+        )
+        from hiveweave.conversation.token_utils import (
+            resolve_effective_context_window,
+        )
+
         messages = self._drop_orphan_tool_artifacts(messages)
         _usable, pressure_at, retain_at = self._working_set_budgets(provider)
         total = estimate_tokens_for_messages(messages)
-        if total < pressure_at:
+        if not force and total < pressure_at:
             return messages
 
-        # ⭐ P1-1①（2026-09-21）：**本 run 已改写即短路**。
-        # 前缀缓存的有效性终止于**首个被改写的 token**；本 run 已经改写过一次
-        # （prune/摘要任一实际生效 ⇒ `_context_rewrote`）⇒ 从那个点起缓存早已
-        # 失效，**再改一次买不回任何缓存**，只会把改写点再往前推（作废跨度继续
-        # 变大）+ 制造 churn。故本 run 内**只改写一次**，其余轮次回到 append-only。
-        # ⚠ 不是"不再保护 API 上限"：0.95 硬裁是**独立的安全网**（见 `tool_loop`
-        #   的注释），`_trim_context_if_needed` 也仍在每轮跑；本条只约束
-        #   prune/摘要型改写。
-        if self._context_rewrote:
+        # ⭐ P1-1①（2026-09-21）：**本 run 已改写即短路**（force 除外）。
+        if not force and self._context_rewrote:
+            return messages
+
+        model_key = str(getattr(provider, "model_name", "") or "")
+        # P0-2：压线失败熔断暂停中（force 除外）⇒ 保持 append-only，把保护交给 0.95 安全网。
+        if not force and _pressure_breaker.is_paused(agent_id, model_key):
+            log.debug(
+                "working_set_pressure_skipped_breaker_paused",
+                agent_id=agent_id,
+                model=model_key,
+                total=total,
+                pressure_at=pressure_at,
+            )
             return messages
 
         log.info(
@@ -737,28 +886,19 @@ class ContextMixin:
             total=total,
             pressure_at=pressure_at,
             retain_at=retain_at,
+            force=force,
         )
-        compacted = self._compact_overflow_messages(messages)
-        compacted_total = estimate_tokens_for_messages(compacted)
-        # Hysteresis: prune-only just under 0.8 still re-crosses next round.
-        # Drop to retain_at (0.16) whenever we are still above the floor.
-        if compacted_total < retain_at:
-            return self._drop_orphan_tool_artifacts(compacted)
-
-        split = self._split_working_set_tail(compacted, retain_at)
+        # P0-1（DSH 6d2cfd347）：压力线跳过 tool-result pruning，直接在未改写
+        # 原文上分割 + 暖前缀摘要，保护前缀缓存。
+        split = self._split_working_set_tail(messages, retain_at)
         # ⭐ P0-4（TEST_DSH_94 轮）：先判「有没有头可留」，再决定要不要花钱。
-        # 实测 198 次摘要里 103 次的头 < 100 token（最小 36）；而尾段按设计
-        # 必然 ≥ retain_at ⇒ 摘要必被硬裁丢弃。这里直接短路，省掉整次请求。
         head_tokens = tail_tokens = 0
         if split is not None:
             _p, _head, _tail = split
             head_tokens = estimate_tokens_for_messages(_head)
             tail_tokens = estimate_tokens_for_messages(_tail)
             _min_head = self._working_set_min_head(retain_at)
-            # ⚠ 判据是 **pressure_at**，不是 retain_at：`_split_working_set_tail`
-            # 按设计把尾段累加到 ≥ retain_at，用 retain_at 当阈值等于永久跳过摘要
-            # （自证死判据）。只有「尾段自己就已越过压力线」才真的没头可留。
-            if tail_tokens >= pressure_at or head_tokens < _min_head:
+            if not force and (tail_tokens >= pressure_at or head_tokens < _min_head):
                 log.info(
                     "working_set_summary_skipped",
                     head_tokens=head_tokens, tail_tokens=tail_tokens,
@@ -767,27 +907,135 @@ class ContextMixin:
                             else "head_too_small"),
                 )
                 split = None
+
         summary_text: str | None = None
+        size_failure = False
         if split is not None:
             prefix, compactable, tail = split
-            transcript = self._format_working_set_transcript(compactable)
-            try:
-                if summarize is not None:
+            if summarize is not None:
+                transcript = self._format_working_set_transcript(compactable)
+                try:
                     summary_text = await summarize(transcript)
-                else:
-                    # 批23 P1-9：直连路径（无 summarize 回调）按暖门判定
-                    # 携带已暖主前缀；冷 run ⇒ None ⇒ 旧行为逐字节一致。
-                    # summarize 回调路径维持旧契约（只收 transcript）。
-                    summary_text = await self._summarize_working_set_head(
-                        provider, transcript, session_id=session_id,
-                        agent_id=agent_id, tools=tools,
-                        prefix_messages=self._warm_main_prefix_for_working_set(
-                            agent_id, provider, messages
-                        ),
+                except SummaryTooLargeError:
+                    size_failure = True
+                    summary_text = None
+                except Exception as e:
+                    log.warning("working_set_summarize_failed", error=str(e))
+                    summary_text = None
+            else:
+                # 批23 P1-9 + P0-2：直连路径携带暖前缀 + 体积预检与两阶段退避
+                warm_prefix = self._warm_main_prefix_for_working_set(
+                    agent_id, provider, messages
+                )
+                raw_ctx = int(getattr(provider, "context_window", 0) or 0)
+                eff_ctx = (
+                    resolve_effective_context_window(
+                        raw_ctx, model_id=model_key or None
                     )
-            except Exception as e:
-                log.warning("working_set_summarize_failed", error=str(e))
-                summary_text = None
+                    if raw_ctx > 0
+                    else 0
+                )
+                req_max_out = effective_requested_max_output(provider) or 8_192
+                candidate_head = list(compactable)
+                middle_cut_used = False
+                omissions_used = 0
+                total_omitted = 0
+                explicit_budget: int | None = None
+
+                while True:
+                    transcript = self._format_working_set_transcript(
+                        candidate_head, middle_cut=middle_cut_used
+                    )
+                    prefix_toks = estimate_tokens_for_messages(warm_prefix or [])
+                    est_in = prefix_toks + estimate_tokens(transcript) + 128
+                    too_large = False
+                    if eff_ctx > 0:
+                        avail_out = min(
+                            req_max_out,
+                            available_output_room(eff_ctx, est_in),
+                        )
+                        if avail_out < MIN_SUMMARY_OUTPUT_TOKENS:
+                            too_large = True
+                    if explicit_budget is not None and est_in > explicit_budget:
+                        too_large = True
+
+                    if too_large:
+                        # 带暖前缀超窗时先放弃暖前缀（暖前缀本身占满大半窗口）
+                        if warm_prefix is not None:
+                            warm_prefix = None
+                            continue
+                        if not middle_cut_used:
+                            middle_cut_used = True
+                            shrunk_t = self._format_working_set_transcript(
+                                candidate_head, middle_cut=True
+                            )
+                            if estimate_tokens(shrunk_t) < estimate_tokens(transcript):
+                                continue
+                        if omissions_used >= MAX_SUMMARY_OMISSIONS:
+                            size_failure = True
+                            summary_text = None
+                            log.warning(
+                                "working_set_summary_too_large_exhausted",
+                                est_in=est_in,
+                                eff_ctx=eff_ctx,
+                                omitted=total_omitted,
+                            )
+                            break
+                        shrunk_head, dropped = omit_oldest_summary_messages(
+                            candidate_head
+                        )
+                        if dropped <= 0:
+                            size_failure = True
+                            summary_text = None
+                            break
+                        candidate_head = shrunk_head
+                        omissions_used += 1
+                        total_omitted += dropped
+                        continue
+
+                    try:
+                        summary_text = await self._summarize_working_set_head(
+                            provider,
+                            transcript,
+                            session_id=session_id,
+                            agent_id=agent_id,
+                            tools=tools,
+                            prefix_messages=warm_prefix,
+                        )
+                        break
+                    except SummaryTooLargeError:
+                        next_cap = max(1_024, est_in // 2)
+                        explicit_budget = (
+                            min(explicit_budget, next_cap)
+                            if explicit_budget is not None
+                            else next_cap
+                        )
+                        if warm_prefix is not None:
+                            warm_prefix = None
+                            continue
+                        if not middle_cut_used:
+                            middle_cut_used = True
+                            continue
+                        if omissions_used >= MAX_SUMMARY_OMISSIONS:
+                            size_failure = True
+                            summary_text = None
+                            break
+                        shrunk_head, dropped = omit_oldest_summary_messages(
+                            candidate_head
+                        )
+                        if dropped <= 0:
+                            size_failure = True
+                            summary_text = None
+                            break
+                        candidate_head = shrunk_head
+                        omissions_used += 1
+                        total_omitted += dropped
+                        continue
+                    except Exception as e:
+                        log.warning("working_set_summarize_failed", error=str(e))
+                        summary_text = None
+                        break
+
             if summary_text and summary_text.strip():
                 rebuilt = [
                     *prefix,
@@ -798,33 +1046,36 @@ class ContextMixin:
                 after = estimate_tokens_for_messages(rebuilt)
                 log.info(
                     "working_set_summarized",
-                    before=compacted_total,
+                    before=total,
                     after=after,
                     compactable=len(compactable),
                     tail=len(tail),
                 )
                 # P0-4：采用判据是「比压缩前更小」，不是「低于保留线」。
-                # 后者在 split 非 None 时恒假（tail ≥ retain_at）⇒ 摘要永远被丢。
-                if after < compacted_total:
+                if after < total:
+                    _pressure_breaker.record_success(agent_id, model_key)
                     self._mark_context_rewrite()
-                    # 审计 2026-11-05：本判据只保证「比压缩前小」，而 tail 可能
-                    # 接近压力线 ⇒ after 仍 > retain_at，下一轮立刻再压一次。
-                    # 这里补一次滞回（裁到 retain_at），避免「压一点→再压」抖动。
                     if after > retain_at:
                         return self._hard_trim_tail(rebuilt, retain_at)
                     return rebuilt
                 log.info(
                     "working_set_summary_discarded",
-                    before=compacted_total, after=after,
+                    before=total, after=after,
                     head_tokens=head_tokens, tail_tokens=tail_tokens,
                     reason="not_smaller_than_before",
                 )
-                compacted = rebuilt
+                _pressure_breaker.record_failure(
+                    agent_id, model_key, size_failure=False
+                )
+            else:
+                _pressure_breaker.record_failure(
+                    agent_id, model_key, size_failure=size_failure
+                )
 
-        trimmed = self._hard_trim_tail(compacted, retain_at)
+        trimmed = self._hard_trim_tail(messages, retain_at)
         log.info(
             "working_set_hard_trim",
-            before=estimate_tokens_for_messages(compacted),
+            before=total,
             after=estimate_tokens_for_messages(trimmed),
             retain_at=retain_at,
             had_summary=bool(summary_text),
@@ -911,7 +1162,7 @@ class ContextMixin:
 
     # 总结请求失败时的如实 fallback（不冒充"达到轮数上限"）。
     # 未知 reason 兜底显示原文（与 prompt 分支的 else 风格一致）。
-    _SUMMARY_FALLBACK_BY_REASON = {
+    _SUMMARY_FALLBACK_BY_REASON: ClassVar[dict[str, str]] = {
         "max_rounds": "limit reached",
         "stall_break": "stalled",
         "no_text": "no text output",
@@ -919,7 +1170,7 @@ class ContextMixin:
 
     # stall_break 的归因细分（DSH_33）：工具失败不得笼统报 "stalled" ——
     # 那会让模型把工具层故障读成自己空转。键对齐 doom_loop.STALL_REASON_*。
-    _SUMMARY_FALLBACK_BY_STALL_REASON = {
+    _SUMMARY_FALLBACK_BY_STALL_REASON: ClassVar[dict[str, str]] = {
         "tool_failed": "consecutive tool-call failures (not model idling)",
         "runner_failed": "tool runner failure (not model idling)",
         "blocked": "calls refused by platform guards (not model idling)",
@@ -1109,4 +1360,3 @@ class ContextMixin:
             return self._summary_fallback(reason, stall_reason)
         finally:
             await client.aclose()
-

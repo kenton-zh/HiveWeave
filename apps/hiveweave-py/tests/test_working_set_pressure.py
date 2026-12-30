@@ -45,34 +45,37 @@ async def test_below_pressure_does_not_rewrite_prefix():
 
 
 @pytest.mark.asyncio
-async def test_pressure_prune_without_llm_when_placeholder_saves_enough():
+async def test_pressure_skips_tool_pruning_and_summarizes_directly():
+    """P0-1 (DSH 6d2cfd347): 压力线不再做 tool-result pruning 打碎 KV 缓存，
+    直接在未改写的原历史基础上触发暖前缀摘要；prune 仅留在 0.95 溢出安全网。"""
     ctx = _Ctx()
     provider = _provider()
     _, pressure_at, _ = ctx._working_set_budgets(provider)
     _, trim_at = ctx._input_trim_at(provider)
-    # ~87k tokens: over 0.8, under 0.95. Last two rounds skip prune.
-    old_body = "y" * 350_000
-    messages = [
+    # 介于 pressure_at 与 trim_at 之间的多轮历史（旧轮体量大，尾段约等于 retain_at）
+    messages: list[dict] = [
         {"role": "system", "content": "identity"},
         {"role": "user", "content": "go"},
-        *_round("c1", old_body),
-        *_round("c2", "recent-two"),
-        *_round("c3", "recent-one"),
     ]
+    per_round_chars = ((pressure_at + 2_000) // 10) * 4
+    for i in range(10):
+        messages.extend(_round(f"c{i}", f"payload-{i}-" + ("y" * per_round_chars)))
     total = estimate_tokens_for_messages(messages)
     assert pressure_at <= total < trim_at
 
-    called = {"n": 0}
+    seen_transcripts: list[str] = []
 
-    async def _summarize(_transcript: str) -> str | None:
-        called["n"] += 1
-        return "should not run"
+    async def _summarize(transcript: str) -> str | None:
+        seen_transcripts.append(transcript)
+        return "Goal: keep warm cache. Next: continue."
 
     out = await ctx._pressure_compact_if_needed(
         messages, provider, summarize=_summarize
     )
-    assert called["n"] == 0
-    assert out[3]["content"] == ctx._PRUNE_PLACEHOLDER
+    assert len(seen_transcripts) == 1
+    # 摘要看到的是未改写的旧工具内容，而非 _PRUNE_PLACEHOLDER
+    assert ctx._PRUNE_PLACEHOLDER not in seen_transcripts[0]
+    assert any(WORKING_SET_CHECKPOINT_MARKER in str(m.get("content") or "") for m in out)
     assert estimate_tokens_for_messages(out) < pressure_at
     _assert_no_orphan_tool_calls(out)
 
@@ -109,7 +112,7 @@ async def test_pressure_llm_summary_keeps_tail_and_drops_below_line():
         {"role": "system", "content": "identity"},
         {"role": "user", "content": "go"},
     ]
-    for i in range(30):
+    for i in range(34):
         messages.extend(_round(f"c{i}", body))
     assert estimate_tokens_for_messages(messages) >= pressure_at
 
@@ -130,7 +133,7 @@ async def test_pressure_llm_summary_keeps_tail_and_drops_below_line():
     from hiveweave.conversation.compaction import SUMMARY_MARKER
 
     assert SUMMARY_MARKER not in text
-    assert any(m.get("tool_call_id") == "c29" for m in out)
+    assert any(m.get("tool_call_id") == "c33" for m in out)
 
 
 @pytest.mark.asyncio
@@ -142,7 +145,7 @@ async def test_empty_summary_hard_trims_without_checkpoint():
         {"role": "system", "content": "identity"},
         {"role": "user", "content": "go"},
     ]
-    for i in range(30):
+    for i in range(34):
         messages.extend(_round(f"c{i}", body))
 
     async def _empty(_transcript: str) -> str | None:

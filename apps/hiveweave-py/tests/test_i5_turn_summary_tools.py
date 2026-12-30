@@ -288,7 +288,7 @@ async def test_pressure_compact_forwards_tools_to_head_summary():
         {"role": "system", "content": "identity"},
         {"role": "user", "content": "go"},
     ]
-    for i in range(30):
+    for i in range(34):
         messages.extend(_round(f"c{i}", body))
     assert len(messages) and pressure_at > 0
     # 压力线之上（复用 test_working_set_pressure 的量级构造）。

@@ -169,7 +169,7 @@ async def test_pressure_compact_forwards_warm_prefix():
         {"role": "system", "content": "identity"},
         {"role": "user", "content": "go"},
     ]
-    for i in range(30):
+    for i in range(34):
         messages.extend(_round(f"c{i}", body))
 
     _arm_snapshot("a1", messages[:5])  # 上次请求 = 当前 history 的前缀
@@ -220,7 +220,7 @@ async def test_pressure_compact_cold_run_passes_none_prefix():
         {"role": "system", "content": "identity"},
         {"role": "user", "content": "go"},
     ]
-    for i in range(30):
+    for i in range(34):
         messages.extend(_round(f"c{i}", body))
     from hiveweave.conversation.token_utils import estimate_tokens_for_messages
 

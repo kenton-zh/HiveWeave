@@ -114,7 +114,7 @@ def test_overflow_compaction_rewrites_once_then_append_extends():
     ctx = _Ctx()
     provider = _provider()
     _, trim_at = ctx._input_trim_at(provider)
-    old_body = "y" * 400_000  # ~100k tokens → over trim_at, prune should save it
+    old_body = "y" * ((trim_at + 4_000) * 4)  # over trim_at, prune should save it
     messages = [
         {"role": "system", "content": "identity"},
         {"role": "user", "content": "go"},
@@ -178,7 +178,7 @@ def test_overflow_strips_oldest_image_once_then_append_extends():
     ctx = _Ctx()
     provider = _tight_provider()
     _, trim_at = ctx._input_trim_at(provider)
-    blob = "B" * 1_920_000  # ~2812 image tokens; three of them exceed 8192
+    blob = "B" * 2_400_000  # ~3515 image tokens; three of them exceed trim_at (9500)
     def _img(path: str) -> dict:
         return {"media_type": "image/png", "data": blob, "path": path}
 

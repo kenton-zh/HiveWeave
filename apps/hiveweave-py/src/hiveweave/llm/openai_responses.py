@@ -20,7 +20,6 @@ from hiveweave.llm.thinking import (
     thinking_enabled,
 )
 from hiveweave.llm.wire_endpoint import (
-    looks_like_responses_endpoint,
     split_wire_endpoint,
 )
 

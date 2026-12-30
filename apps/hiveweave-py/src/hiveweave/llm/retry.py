@@ -35,7 +35,7 @@ from typing import Awaitable, Callable, TypeVar
 
 import structlog
 
-from hiveweave.llm.error_codes import ErrorCode, classify_error
+from hiveweave.llm.error_codes import classify_error
 
 log = structlog.get_logger(__name__)
 
