@@ -480,7 +480,7 @@ def _pid_is_protected(pid: int) -> bool:
         return True
 
 
-def _protected_pids_or_none() -> set[int] | None:
+def _protected_pids_or_none() -> frozenset[int] | set[int] | None:
     """command_guard protected set; ``None`` when unavailable (caller decides)."""
     try:
         from hiveweave.services.command_guard import protected_pids
@@ -667,8 +667,8 @@ def check_command_reserved_ports(command: str) -> str | None:
     ):
         return (
             "Refusing bare `vite`/`npm run dev` without an explicit project "
-            f"port — default 5173 is reserved for HiveWeave. "
-            f"Use start_dev_server or `vite --port <project_port> --strictPort`."
+            "port — default 5173 is reserved for HiveWeave. "
+            "Use start_dev_server or `vite --port <project_port> --strictPort`."
         )
     return None
 

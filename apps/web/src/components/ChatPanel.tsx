@@ -1,5 +1,5 @@
-import { useState, useRef, useEffect, useCallback, useMemo } from "react";
-import { getAgent, deleteAgent, getActiveMeeting } from "../api";
+import { useState, useRef, useEffect, useMemo } from "react";
+import { getAgent, getActiveMeeting } from "../api";
 import { useAppStore, MEETING_ACTIVE_STATUSES } from "../store";
 import ApprovalDialog from "./ApprovalDialog";
 import TodoBar from "./TodoBar";
@@ -42,9 +42,6 @@ function ChatPanel({ agentId, hidden }: { agentId: string | null; hidden?: boole
 
   const {
     agentInfo,
-    setAgentInfo,
-    confirmingDelete,
-    setConfirmingDelete,
     teamCommsExpanded,
     setTeamCommsExpanded,
     expandedMessageId,
@@ -228,47 +225,51 @@ function ChatPanel({ agentId, hidden }: { agentId: string | null; hidden?: boole
       }
       return currentCache;
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [counterpartIds, agentInfo, agentId]);
 
-  const handleDelete = useCallback(async () => {
-    if (!agentId) return;
-    if (!confirmingDelete) {
-      setConfirmingDelete(true);
-      return;
-    }
-    try {
-      let actorId: string | undefined;
-      let cur: any = agentInfo;
-      if (!cur || cur.id !== agentId) {
-        cur = await getAgent(agentId);
-      }
-      let guard = 0;
-      while (cur?.parentId && guard++ < 24) {
-        cur = await getAgent(cur.parentId);
-      }
-      actorId = cur?.id || agentInfo?.parentId || undefined;
-      await deleteAgent(agentId, actorId);
-      setConfirmingDelete(false);
-      setAgentInfo(null);
-      setMessages([]);
-      updateStreamDraft(null);
-      refreshOrgTree();
-      useAppStore.getState().setSelectedAgent(null);
-    } catch (err: any) {
-      useAppStore.getState().showToast(err.message || "删除成员失败", "error");
-      setConfirmingDelete(false);
-    }
-  }, [
-    agentId,
-    agentInfo,
-    confirmingDelete,
-    refreshOrgTree,
-    setConfirmingDelete,
-    setAgentInfo,
-    setMessages,
-    updateStreamDraft,
-  ]);
+  // #9 状态同源：本面板看不到流式（isAgentProcessing 假）≠ agent 空闲——
+  // 后端可能仍在 LLM 重试/工具轮里（节点徽章同帧显示 LLM 的真相）。
+  // 头部文案对齐到与 OrgTree 徽章同一份 live-status 相位，消除两处矛盾。
+  const livePhase = useAppStore(
+    (s) => (agentId ? s.liveMap[agentId]?.phase : undefined),
+  );
+
+  // ── 团队开会状态条（docs/spec/team-meeting.md §前端）──────────
+  // WS meeting_updated 驱动 store.activeMeeting；REST 仅在挂载/切项目时
+  // 水合一次（议题总数 + 初始状态）。会务流不进 chatSessions。
+  // ⚠ 必须在 `if (!agentId) return` 早退之前调用所有 hooks（React Rules of Hooks）。
+  const activeMeeting = useAppStore((s) => s.activeMeeting);
+  const selectedProjectId = useAppStore((s) => s.selectedProjectId);
+  const [meetingTopicCount, setMeetingTopicCount] = useState<{
+    id: string;
+    count: number;
+  } | null>(null);
+  useEffect(() => {
+    if (!selectedProjectId) return;
+    let cancelled = false;
+    getActiveMeeting(selectedProjectId)
+      .then((res) => {
+        if (cancelled || !res.meeting) return;
+        setMeetingTopicCount({
+          id: res.meeting.id,
+          count: (res.meeting.topics || []).length,
+        });
+        useAppStore.getState().setActiveMeeting({
+          meetingId: res.meeting.id,
+          projectId: selectedProjectId,
+          status: res.meeting.status,
+          topicIndex: res.meeting.topicIndex,
+          roundIndex: res.meeting.roundIndex,
+          title: res.meeting.title,
+          seq: 0,
+          updatedAt: Date.now(),
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedProjectId]);
 
   if (!agentId) {
     return (
@@ -299,12 +300,6 @@ function ChatPanel({ agentId, hidden }: { agentId: string | null; hidden?: boole
     text: agentInfo?.status || "Unknown",
     color: "text-g-fg-3",
   };
-  // #9 状态同源：本面板看不到流式（isAgentProcessing 假）≠ agent 空闲——
-  // 后端可能仍在 LLM 重试/工具轮里（节点徽章同帧显示 LLM 的真相）。
-  // 头部文案对齐到与 OrgTree 徽章同一份 live-status 相位，消除两处矛盾。
-  const livePhase = useAppStore(
-    (s) => (agentId ? s.liveMap[agentId]?.phase : undefined),
-  );
   const liveLabelText = livePhaseLabel(livePhase);
   // 统一优先级（2026-10-01 状态准确性修复，审计 M1）：与组织图圆点共用
   // resolveAgentStatus —— processing 先于 disposition，stale 等待态
@@ -382,42 +377,6 @@ function ChatPanel({ agentId, hidden }: { agentId: string | null; hidden?: boole
   const stopLabel = STOP_LABEL[stopPhase];
   const stopIdle =
     !isStreaming && !isAgentProcessing && stopPhase !== "uncertain" && stopPhase !== "stopped";
-
-  // ── 团队开会状态条（docs/spec/team-meeting.md §前端）──────────
-  // WS meeting_updated 驱动 store.activeMeeting；REST 仅在挂载/切项目时
-  // 水合一次（议题总数 + 初始状态）。会务流不进 chatSessions。
-  const activeMeeting = useAppStore((s) => s.activeMeeting);
-  const selectedProjectId = useAppStore((s) => s.selectedProjectId);
-  const [meetingTopicCount, setMeetingTopicCount] = useState<{
-    id: string;
-    count: number;
-  } | null>(null);
-  useEffect(() => {
-    if (!selectedProjectId) return;
-    let cancelled = false;
-    getActiveMeeting(selectedProjectId)
-      .then((res) => {
-        if (cancelled || !res.meeting) return;
-        setMeetingTopicCount({
-          id: res.meeting.id,
-          count: (res.meeting.topics || []).length,
-        });
-        useAppStore.getState().setActiveMeeting({
-          meetingId: res.meeting.id,
-          projectId: selectedProjectId,
-          status: res.meeting.status,
-          topicIndex: res.meeting.topicIndex,
-          roundIndex: res.meeting.roundIndex,
-          title: res.meeting.title,
-          seq: 0,
-          updatedAt: Date.now(),
-        });
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedProjectId]);
 
   const showMeetingBar =
     activeMeeting !== null &&

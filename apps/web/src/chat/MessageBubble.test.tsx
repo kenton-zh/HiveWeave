@@ -285,7 +285,7 @@ describe("MessageBubble 文件卡片（P1-②：文件类工具 chip 替换 JSON
       configurable: true,
       value: { writeText: (s: string) => { written = s; return Promise.resolve(); } },
     });
-    const { container } = render(
+    render(
       <MessageBubble
         msg={mkMsg([
           {

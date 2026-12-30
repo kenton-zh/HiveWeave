@@ -150,7 +150,7 @@ export default function AssistantBall() {
     let timer: number | undefined;
     const tick = () => {
       if (stopped) return;
-      api("/api/ball/state")
+      void api("/api/ball/state")
         .then((data: StateResp) => {
           if (stopped) return;
           const t: BallTarget[] = [];
@@ -276,7 +276,7 @@ export default function AssistantBall() {
     if (!content || sending || !activeId) return;
     setSending(true);
     setSendError(null);
-    api("/api/ball/chat", {
+    void api("/api/ball/chat", {
       method: "POST",
       body: JSON.stringify({ agentId: activeId, content, source: "ball" }),
     })

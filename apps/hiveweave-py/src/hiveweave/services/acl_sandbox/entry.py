@@ -26,7 +26,6 @@
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
@@ -112,7 +111,7 @@ class RoutedSpawn:
         ``executed`` 只在**确定**时进戳（缺键不补默认值）。
         ⚠ 取值一律经 `executed_actual` —— 保证戳与 `result` **永不打架**。
         """
-        out = dict(self.decision.stamp(boundary_root=boundary_root))
+        out: dict[str, Any] = dict(self.decision.stamp(boundary_root=boundary_root))
         actual = self.executed_actual
         if actual is not None:
             out["executed"] = actual
@@ -188,12 +187,12 @@ async def spawn_agent_command(
 
     try:
         result = await confined(ctx)
-    except Exception:
+    except Exception as exc:
         # F5：受限实现**抛出** = 命令从未启动（例：`PwshUnavailableError`
         # 从 `build_confined_argv` 冒出来）。执行事实必须跟着异常一起上报，
         # 否则调用方按 `decision.confined` 盖戳时会宣告
         # 「被沙箱约束」，而事实是没有进程、没有边界。
-        raise _mark_not_executed(exc=sys.exc_info()[1])
+        raise _mark_not_executed(exc=exc)
     if result is None:
         # 可达路径：受限实现自身返回「未启用」（例如绕开 decision 直连
         # 未接线的东西）。判定与执行不一致 ⇒ fail-closed，绝不按原生再跑一遍。

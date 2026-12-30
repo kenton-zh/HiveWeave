@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from .db import (
-    _conn,
     _ensure_schema,
     _execute,
     _execute_tx,
@@ -44,6 +43,7 @@ class TransitionsMixin:
 
     if TYPE_CHECKING:
         _clear_task_wait_contracts: Any
+        _durable_wake_stmts: Any
         _pending_task_waiters: Any
         _wake_task_waiters: Any
 

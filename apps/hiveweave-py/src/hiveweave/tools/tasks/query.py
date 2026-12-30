@@ -9,7 +9,7 @@ import time
 from typing import Any
 
 import structlog
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 from hiveweave.services import task as _task_svc
 from hiveweave.tools.base import tool
@@ -433,7 +433,7 @@ async def get_tasks_tool(
             "unlocks when that VERIFY reaches closed/cancelled "
             "(not when claimed); no estimated duration"
         )
-        _resolve_holder_label = None
+        _resolve_holder_label: Any = None
         try:
             from hiveweave.tools.tasks.verify_spawn import (
                 VERIFY_LOCK_UNLOCK_HINT as _VERIFY_UNLOCK,

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import time
 from pathlib import Path
 from typing import Any
@@ -596,7 +595,9 @@ async def start_dev_server_tool(
         # ⚠ `fact` 走**打卡位参数**（不走 extra）—— 它是类型化的四格事实位，
         # `ToolResult.__post_init__` 会校验合法值；塞进 extra 只会在 `to_dict`
         # 里并被派生循环覆盖，等于绕过那道校验。
-        _fact = "runner_failed" if is_platform_side(e) else None
+        from hiveweave.tools.result import FactKind
+
+        _fact: FactKind | None = "runner_failed" if is_platform_side(e) else None
         return ToolResult.err(msg, fact=_fact, **_extra)
 
     # Health: process alive + a non-reserved port eventually listens.

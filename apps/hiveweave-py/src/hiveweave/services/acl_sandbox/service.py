@@ -1475,26 +1475,28 @@ async def spawn_confined(
         extra_dirs = await fetch_additional_writable_dirs(
             project_workspace_path or workspace_path
         )
-        policy = resolve_policy(
+        sbx_policy = resolve_policy(
             workspace_path=workspace_path, agent_id=agent_id,
             entry=entry,
             project_workspace_path=project_workspace_path,
             extra_dirs=tuple(extra_dirs),
         )
         # §4.4 并发纪律：grant 阶段按边界根串行（防传播死锁 + lost-update）
-        lock = await _root_lock(policy.boundary_root)
+        lock = await _root_lock(sbx_policy.boundary_root)
         _prop_sw = telemetry._Stopwatch()
         async with lock:
-            await _ensure_standing_grants(policy, agrant)
-            await _ensure_temp(policy, agrant)
+            await _ensure_standing_grants(sbx_policy, agrant)
+            await _ensure_temp(sbx_policy, agrant)
         telemetry.record_propagation_ms(_prop_sw.elapsed())
 
         factory = RestrictedTokenFactory()
         _mint_sw = telemetry._Stopwatch()
-        token = await asyncio.to_thread(factory.create, policy.write_sids, policy.temp_sid)
+        token = await asyncio.to_thread(
+            factory.create, sbx_policy.write_sids, sbx_policy.temp_sid
+        )
         telemetry.record_mint_ms(_mint_sw.elapsed())
         try:
-            env = _build_sandbox_env(workdir, policy.temp_dir, env_extra)
+            env = _build_sandbox_env(workdir, sbx_policy.temp_dir, env_extra)
             # 0-3：把「这份 env 到底带没带 git 加固」读成事实位随结果上报。
             # `_build_sandbox_env` 末尾调 `apply_git_hardening`（幂等），所以这里
             # 读到的是**实际**写进子进程的那份 env —— 不是对代码路径的推断。
@@ -1505,34 +1507,30 @@ async def spawn_confined(
             if long_running:
                 job = await runner.run_long_running(
                     token, command, workdir, env,
-                    **({"argv": argv} if argv is not None else {}),
-                    **(
-                        {"log_path": long_running_log_path}
-                        if long_running_log_path
-                        else {}
-                    ),
+                    log_path=long_running_log_path or None,
+                    argv=argv,
                 )
                 return {
                     "long_running": True,
                     "job": job,
                     "pid": job.pid,
-                    "temp_dir": policy.temp_dir,
-                    "cache_dir": policy.cache_dir,
+                    "temp_dir": sbx_policy.temp_dir,
+                    "cache_dir": sbx_policy.cache_dir,
                     # T3.3: 实际注入 env 的包管理器缓存根（agent 私有）
                     "private_cache_dir": os.path.join(
-                        policy.temp_dir, "cache"
+                        sbx_policy.temp_dir, "cache"
                     ),
                     "git_hardened": _git_hardened,
-                    **decision.stamp(boundary_root=policy.boundary_root),
+                    **decision.stamp(boundary_root=sbx_policy.boundary_root),
                 }
             result = await runner.run_foreground(
                 token, command, workdir, env, timeout_s,
-                **({"argv": argv} if argv is not None else {}),
+                argv=argv,
             )
             result = {
                 **(result or {}),
                 "git_hardened": _git_hardened,
-                **decision.stamp(boundary_root=policy.boundary_root),
+                **decision.stamp(boundary_root=sbx_policy.boundary_root),
             }
         finally:
             token.Close()
@@ -1546,4 +1544,4 @@ async def spawn_confined(
     # 超时击杀后 exit_code=259(STILL_ACTIVE) 会误触拒绝方言 → 超时不追加提示
     if result.get("timed_out"):
         return result
-    return _maybe_append_rejection_hint(agent_id, policy.boundary_root, result)
+    return _maybe_append_rejection_hint(agent_id, sbx_policy.boundary_root, result)

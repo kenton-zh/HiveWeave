@@ -294,7 +294,6 @@ async def agent_traces(
     events 含 token 信息。
     """
     import asyncio
-    import time as time_module
 
     # ── 事件（LLM round token 信息）──────────────────────────
     try:

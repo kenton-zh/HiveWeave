@@ -19,14 +19,13 @@
 移植自 Elixir skill_registry.ex + TS clawhub-service.ts。已迁移到 skills.sh + SkillHub。
 """
 
-import asyncio
 import hashlib
 import html
 import json
 import re
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import httpx
 import structlog
@@ -1023,21 +1022,21 @@ class SkillRegistryService:
     # 超时/失败静默降级到内置技能。
 
     # 简单内存缓存：避免同一 skill 重复抓取（slug → detail dict）
-    _skills_sh_cache: dict[str, dict] = {}
+    _skills_sh_cache: ClassVar[dict[str, dict]] = {}
     # 内存缓存写入时间戳（slug → fetched_at），读时校验 TTL：
     # 磁盘 TTL 承诺「超期重新抓取」，内存层同样遵守，避免长驻进程内容陈旧。
-    _skills_sh_cache_ts: dict[str, float] = {}
+    _skills_sh_cache_ts: ClassVar[dict[str, float]] = {}
 
     # Per-agent 搜索结果缓存：agent_id → [slug1, slug2, ...]
     # HR 调 list_available_skills 后，结果按序号存入此缓存。
     # hire_agent 的 skills 参数接受 "#1" 格式，从此缓存解析为真实 slug。
-    _skill_search_cache: dict[str, list[str]] = {}
+    _skill_search_cache: ClassVar[dict[str, list[str]]] = {}
     # 最近一次 list_available_skills 的市场 slug（本 call 的 remote 结果）。
     # hire 门槛只用这个，不用上面的累计 #N 缓存。
-    _skill_search_last: dict[str, list[str]] = {}
+    _skill_search_last: ClassVar[dict[str, list[str]]] = {}
     # agent_id → {slug → "skills.sh"|"skillhub"}：列出该 slug 的商店。
     # bind 必须打回同一商店，禁止把 skills.sh 的 owner/repo/skill 送进 SkillHub。
-    _skill_search_source: dict[str, dict[str, str]] = {}
+    _skill_search_source: ClassVar[dict[str, dict[str, str]]] = {}
 
     async def _search_skills_sh(self, search: str | None = None) -> list[dict] | None:
         """搜索 skills.sh marketplace（8s 超时）。
@@ -1384,11 +1383,6 @@ class SkillRegistryService:
         """
         # 尝试多种分隔符模式
         # 1. 找 "SKILL.md" 标记后的内容
-        md_start_patterns = [
-            r"SKILL\.md\s*</(?:h\d|div|section)[^>]*>\s*<[^>]*>",  # 标题后跟内容
-            r"SKILL\.md\s*\n",
-        ]
-
         # 简化策略：用正则提取所有 <p> 和 <pre> 标签内容，组合成文本
         # skills.sh 将 SKILL.md 渲染为 HTML 段落
         # 找到 SKILL.md 标题位置
@@ -1530,9 +1524,9 @@ class SkillRegistryService:
     # ── SkillHub 单个技能详情（供 hire 校验 / read_skill 复用）────
 
     # slug → detail dict 缓存，避免重复抓取
-    _skillhub_detail_cache: dict[str, dict] = {}
+    _skillhub_detail_cache: ClassVar[dict[str, dict]] = {}
     # 内存缓存写入时间戳（同 _skills_sh_cache_ts，读时校验 TTL）
-    _skillhub_detail_cache_ts: dict[str, float] = {}
+    _skillhub_detail_cache_ts: ClassVar[dict[str, float]] = {}
 
     async def _fetch_skillhub_detail(self, slug: str) -> dict | None:
         """取 SkillHub 单个技能详情（metadata + summary，8s 超时，失败返回 None）。
@@ -1629,11 +1623,11 @@ class SkillRegistryService:
     # 正结果 TTL 与磁盘缓存一致（SKILL_DETAIL_DISK_TTL），负结果
     # 只短时缓存（SKILL_STORE_PROBE_TTL）——商店/网络状态恢复后
     # 负缓存快速过期，避免会话内永久死锁「解析不到」。
-    _resolve_cache: dict[str, tuple[float, dict | None, str]] = {}
+    _resolve_cache: ClassVar[dict[str, tuple[float, dict | None, str]]] = {}
 
     # 商店可达性探测缓存：resolve 链路内（_fetch_*_detail 抛网络异常）
     # 记录商店不可用状态，TTL 内跳过该商店，避免对同一商店反复超时等待。
-    _store_unreachable: dict[str, float] = {}
+    _store_unreachable: ClassVar[dict[str, float]] = {}
 
     def _store_mark_unreachable(self, store: str) -> None:
         SkillRegistryService._store_unreachable[store] = time.monotonic()
@@ -1789,6 +1783,7 @@ class SkillRegistryService:
 
             sealed = is_eval_sealed(workspace_path)
 
+        skills_sh: list[dict] | None
         if sealed:
             skills_sh = []
         else:

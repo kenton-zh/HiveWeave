@@ -9,7 +9,7 @@ import time
 from typing import Any
 
 import structlog
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 from hiveweave.services import task as _task_svc
 from hiveweave.tools.base import tool
@@ -482,7 +482,7 @@ async def waive_attestation_tool(
     # 审批自动路由（审计 epic P0-3）：豁免生效后直接把审批请求转给可审批
     # 者（QA 优先），不再让 agent 自己猜谁能批（42 轮实测 6/6 waive 因
     # 「发起人失审批权 × CEO 不审叶子 × 单 QA」级联死锁）。
-    routed_name, route_note = await _route_waive_approval(
+    _routed_name, route_note = await _route_waive_approval(
         project_id,
         task_title=str(task.get("title") or "")[:60],
         task_id=str(task.get("id") or params.task_id),
@@ -957,4 +957,3 @@ async def waive_merge_tool(
             "close without git_worktree_merge."
         )
     return ToolResult.ok(msg)
-

@@ -38,7 +38,7 @@ const ConfirmDialog = lazyRetry(() => import("./components/ConfirmDialog"));
 const TimelineView = lazyRetry(() => import("./components/timeline/TimelineView"));
 const TaskTimelinePanel = lazyRetry(() => import("./components/timeline/TaskTimelinePanel"));
 import { useAppStore } from "./store";
-import { getProjects, createProject, deleteProject, leaveAgentChannel, subscribeAgentStatus, getProjectGameTime, getSettings, updateSettings, initApiKeyFromStorage, restartBackend, restartFrontend, updateProject, getSocket } from "./api";
+import { getProjects, createProject, deleteProject, leaveAgentChannel, subscribeAgentStatus, getSettings, updateSettings, initApiKeyFromStorage, restartBackend, restartFrontend, updateProject, getSocket } from "./api";
 import ProjectRunControls from "./components/ProjectRunControls";
 import EmptyState from "./components/EmptyState";
 import { SegmentItem } from "./components/SegmentTabs";
@@ -138,7 +138,6 @@ function App() {
   const [readDirsDraft, setReadDirsDraft] = useState("");
   const [savingReadDirs, setSavingReadDirs] = useState(false);
   const [writableDirsDraft, setWritableDirsDraft] = useState("");
-  const [savingWritableDirs, setSavingWritableDirs] = useState(false);
   const [sandboxModeDraft, setSandboxModeDraft] = useState("");
   const projectMenuRef = useRef<HTMLDivElement>(null);
   const projectListRef = useRef<HTMLDivElement>(null);
@@ -178,7 +177,7 @@ function App() {
         console.error("Failed to load projects:", err);
       }
     }
-    load();
+    void load();
   }, []);
 
   // WebSocket 重连后重新获取项目列表（同步 isStarted 等状态）
@@ -1066,7 +1065,7 @@ function App() {
           <FolderPicker
             initialPath={folderPickerInitialPath}
             onSelect={(path) => {
-              handleCreateProjectFromFolder(path);
+              void handleCreateProjectFromFolder(path);
               setShowFolderPicker(false);
             }}
             onCancel={() => setShowFolderPicker(false)}

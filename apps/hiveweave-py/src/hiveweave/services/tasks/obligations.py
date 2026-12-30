@@ -1,16 +1,14 @@
 """Actionable obligation queries."""
 from __future__ import annotations
 
-import json
 import os
 import time
-import uuid
 from typing import TYPE_CHECKING, Any
 
 import structlog
 
 from .constants import TERMINAL_STATUSES
-from .db import _conn, _ensure_schema, _execute, _execute_tx, _query
+from .db import _ensure_schema, _query
 
 log = structlog.get_logger(__name__)
 

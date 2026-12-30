@@ -783,7 +783,7 @@ def _prescription_block(_ks: tuple[str, ...]) -> str:
         else f"（本任务只认 `{_ks[0]}`）"
     )
     return (
-        f"\n处方：submit_task 传 **`acceptanceCoverage` 参数**（不是 verdict "
+        "\n处方：submit_task 传 **`acceptanceCoverage` 参数**（不是 verdict "
         "文本、不是文件），逐条按 id 声明覆盖"
         "（条目N → id 见上方清单），形如 " + _example
         + "——凭证由平台核验"

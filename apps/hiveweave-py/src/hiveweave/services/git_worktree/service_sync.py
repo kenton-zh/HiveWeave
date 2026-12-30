@@ -391,8 +391,8 @@ async def sync_main_into_worktree(
         ] if _ok_l else []
         _target = _cands[0] if len(_cands) == 1 else f"hw/{short_id}/recovered"
         _ra = await reattach_if_detached(wt_path, branch=_target)
-        if _ra.get("reattached"):
-            branch = _ra.get("branch")
+        if _ra.get("reattached") and _ra.get("branch"):
+            branch = str(_ra["branch"])
             log.info("git_worktree.sync_auto_reattached",
                      short_id=short_id, branch=branch)
         else:
@@ -403,6 +403,7 @@ async def sync_main_into_worktree(
                 "Do this: run `git_worktree_status` to read `head_state`, take a "
                 "`git_worktree_checkpoint` if you have uncommitted work, then retry sync.",
             )
+    assert branch is not None
 
     # ── P2-1: 预演→隔离→checkpoint→merge 全段串行（同一 worktree 的并发
     #    sync/sync×merge 会让 git index.lock 报错被误归 merge_failed）。
@@ -551,19 +552,18 @@ async def sync_main_into_worktree(
             stuck = [p for p in collisions if p not in moved_set]
             if stuck:
                 # P2-2: 部分隔离失败 → 把已搬的搬回原路径再拒绝（不留半吊子）。
-                restored: list[str] = []
                 kept: list[str] = []
                 if event:
-                    restored, kept = await _restore_quarantined_files(
+                    _restored, kept = await _restore_quarantined_files(
                         event, wt_path
                     )
                 quarantined = (
-                    [{**event, "files": kept}] if kept else []
+                    [{**event, "files": kept}] if (event is not None and kept) else []
                 )
                 kept_note = (
                     f" Files that could not be restored stay quarantined at "
                     f"{event['dest']}: {', '.join(kept[:12])}."
-                    if kept
+                    if (event is not None and kept)
                     else " All previously moved files were restored to your "
                          "worktree — nothing was lost."
                 )

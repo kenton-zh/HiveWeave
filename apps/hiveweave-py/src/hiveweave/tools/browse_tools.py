@@ -1355,7 +1355,7 @@ async def issue_browse_e2e_attestation(
         from hiveweave.services.worktree_review import project_main_workspace
         from hiveweave.tools.bash import _task_needs_main_workspace
 
-        if is_ephemeral_verifier and not resolved_task:
+        if not resolved_task:
             needs_main = True
         else:
             try:
@@ -1663,7 +1663,7 @@ async def browse_tool(
         # attestation a guessed absolute path before is_file() has passed
         # (that used to mint "fake success" browse_e2e stamps on missing PNGs).
         shot_exists = shot_path is not None and shot_path.is_file()
-        img = load_image_for_llm(shot_path) if shot_exists else None
+        img = load_image_for_llm(shot_path) if (shot_path is not None and shot_exists) else None
         if shot_path and shot_exists:
             screenshot_abs = str(shot_path)
 

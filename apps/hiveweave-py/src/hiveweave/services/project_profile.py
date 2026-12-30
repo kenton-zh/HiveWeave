@@ -312,6 +312,7 @@ def validate_profile(
             warn("unknown_key", skey, f"未知键 {skey!r} 已忽略（不生效）")
             ignored_keys.append(skey)
 
+    sv: object
     if "schema_version" not in raw:
         # 空 profile 用基线默认值；非空 profile 必须显式声明版本，
         # 否则「旧版本 profile 被当成新版本用」无法识别。

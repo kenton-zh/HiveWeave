@@ -1,14 +1,12 @@
 """Progress floors and task event emission."""
 from __future__ import annotations
 
-import json
 import time
-import uuid
 from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from .db import _conn, _ensure_schema, _execute, _execute_tx, _query
+from .db import _ensure_schema, _execute, _query
 from .constants import _PROGRESS_FLOORS
 
 log = structlog.get_logger(__name__)

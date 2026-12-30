@@ -302,7 +302,7 @@ class RosterService:
             else:
                 # 没手工登记 personnel_records 也展示 agent 自带 status
                 lines.append(f"  Status: {agent_status}")
-                lines.append(f"  (no roster record yet — basic info from agents table)")
+                lines.append("  (no roster record yet — basic info from agents table)")
 
             entries.append("\n".join(lines))
 

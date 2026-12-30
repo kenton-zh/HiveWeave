@@ -15,7 +15,6 @@ from .db import (
     _execute_tx,
     _query,
     build_task_event_insert,
-    WAKE_CATEGORY_TASK_WAIT_CLEARED,
     build_inbox_wake_insert,
     build_task_wait_clear_statement,
     publish_task_event,
@@ -267,7 +266,6 @@ class CloseMixin:
                         _git,
                         _has_git,
                         _resolve_base_branch,
-                        _worktree_path,
                     )
                     from hiveweave.services.org import OrgService
 

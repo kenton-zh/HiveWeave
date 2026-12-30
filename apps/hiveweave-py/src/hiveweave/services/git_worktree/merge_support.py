@@ -590,11 +590,11 @@ async def resolve_merge_witness(
     # 正是 P0-1 要消灭的那种假成功（且 husk 里可能还有未提交文件）。
     from .paths import _has_git
 
-    tree_git_ok = bool(tree_dir_exists and _has_git(tree_path))
+    tree_git_ok = bool(tree_dir_exists and tree_path and _has_git(tree_path))
     tree_exists = tree_git_ok
     if tree_dir_exists and not tree_git_ok:
         head_state = "husk"
-    if tree_git_ok:
+    if tree_git_ok and tree_path:
         ok, out = await _git(["rev-parse", "HEAD"], tree_path,
                              project_root=workspace_path)
         if ok and (out or "").strip():
@@ -620,7 +620,7 @@ async def resolve_merge_witness(
     }
 
     # 1) ref 还在：祖先关系就是答案
-    if ref_exists:
+    if ref_exists and branch:
         if await _is_ancestor(workspace_path, branch, target_branch):
             return {**base, "verdict": VERDICT_ALREADY_MERGED, "verified": True,
                     "weak": False}

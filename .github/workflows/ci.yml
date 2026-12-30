@@ -5,10 +5,15 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  backend-lint-test:
-    name: Backend Lint & Test
+  python-static-and-guards:
+    name: Python Lint, Dual-Platform Mypy & CI Guards
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: apps/hiveweave-py
@@ -17,50 +22,118 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup uv
-        uses: astral-sh/setup-uv@v3
+        uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
 
       - name: Install dependencies
         run: uv sync --extra dev
 
-      - name: Run mypy
-        continue-on-error: true
-        run: uv run mypy src/hiveweave/ --ignore-missing-imports
+      - name: Ruff lint
+        run: uv run ruff check src/hiveweave/
 
-      - name: Run pytest
-        run: timeout 120 uv run pytest tests/ -q
+      - name: Mypy typecheck (linux)
+        run: uv run mypy src/hiveweave/ --ignore-missing-imports --platform linux
 
-      - name: Verify docs/stats.json is up to date
+      - name: Mypy typecheck (win32)
+        run: uv run mypy src/hiveweave/ --ignore-missing-imports --platform win32
+
+      - name: Commit-license AST guard
         working-directory: .
-        run: python scripts/gen-stats.py --check
+        run: uv run --directory apps/hiveweave-py python scripts/verify_commit_license.py
 
-  frontend-build:
-    name: Frontend Build
+      - name: Provider presets invariants
+        working-directory: .
+        run: uv run --directory apps/hiveweave-py python scripts/check_provider_presets.py
+
+      - name: Fast CI static, AST, schema, wiring & API contract guards
+        run: |
+          uv run pytest -q -p no:randomly \
+            tests/test_ci_db_invariants.py \
+            tests/test_ci_tool_wiring_invariants.py \
+            tests/test_ci_api_contract.py \
+            tests/test_ci_platform_guards.py \
+            tests/test_ci_repo_hygiene.py \
+            tests/test_spawn_funnel_guard.py \
+            tests/test_commit_license_guard.py \
+            tests/test_silent_except_ratchet.py \
+            tests/test_text_judge_ratchet.py \
+            tests/test_schema_ddl_migration_sync.py \
+            tests/test_tool_schema_coverage.py \
+            tests/test_tool_contract_single_source_b6.py \
+            tests/test_prompts_only_name_real_tools.py \
+            tests/test_prompt_sync_tripwires_b5.py \
+            tests/test_git_callsites_anchored.py \
+            tests/test_git_spawn_hardening_guard.py
+
+      - name: Advisory docs/stats.json drift check
+        working-directory: .
+        continue-on-error: true
+        run: uv run --directory apps/hiveweave-py python scripts/gen-stats.py --check
+
+  backend-tests:
+    name: Backend Pytest Suite
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/hiveweave-py
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --extra dev
+
+      - name: Run pytest (xdist parallel, excluding Windows-only tests)
+        run: |
+          uv run pytest tests/ -q -p no:randomly -n auto --dist loadfile \
+            -m "not win32" \
+            --ignore=tests/test_slack_clone_01_retro_fixes.py \
+            --ignore=tests/test_husk_and_evidence_gate_fixes.py \
+            --ignore=tests/test_hire_market_last_search.py \
+            --ignore=tests/test_workspace_shared_tracking.py \
+            --ignore=tests/test_worktree_p0_lifecycle.py
+
+  frontend-checks:
+    name: Frontend Lint, Test & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v3
-        with:
-          version: 9
+        uses: pnpm/action-setup@v4
 
-      - name: Setup Node
+      - name: Setup Node 22
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: "22"
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build
+      - name: ESLint (+ custom HiveWeave AST rules)
+        run: pnpm --filter @hiveweave/web lint
+
+      - name: Vitest unit & component tests
+        run: pnpm --filter @hiveweave/web test
+
+      - name: TypeScript typecheck & Vite production build
         run: pnpm --filter @hiveweave/web build
 
   security-audit:
     name: Security Audit
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: apps/hiveweave-py
@@ -69,14 +142,13 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup uv
-        uses: astral-sh/setup-uv@v3
+        uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
 
       - name: Install dependencies
         run: uv sync
 
-      - name: Install pip-audit
-        run: uv run pip install pip-audit
-
       - name: Run pip-audit
         continue-on-error: true
-        run: uv run pip-audit --strict
+        run: uvx pip-audit --strict

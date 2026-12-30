@@ -249,7 +249,6 @@ async def init_meta_db() -> None:
 
 async def get_meta_db() -> aiosqlite.Connection:
     """Get the Meta DB connection. Initializes if needed."""
-    global _db
     if _db is None:
         await init_meta_db()
     assert _db is not None

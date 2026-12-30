@@ -11,7 +11,6 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from hiveweave.services.policy import is_test_engineer_role
 
 # Span of control (直属 ≤5-7) is prompt-level IRON guidance only
 # (prompts/coordinator.py) — NO code hard cap on headcount (2026-08-29):

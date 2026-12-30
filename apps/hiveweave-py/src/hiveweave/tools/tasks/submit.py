@@ -5,7 +5,6 @@ Split from tools/task_tools.py (AI-friendly package layout). Behavior unchanged.
 from __future__ import annotations
 
 import json
-import time
 from typing import Any
 
 import structlog
@@ -453,8 +452,9 @@ def _build_evidence(
     if getattr(params, "verdict", None):
         nv = normalize_verdict(params.verdict)
         evidence["verdict"] = nv if nv else str(params.verdict).strip()
-    if getattr(params, "blocking_issues", None):
-        evidence["blocking_issues"] = list(params.blocking_issues)
+    _blocking_issues = getattr(params, "blocking_issues", None)
+    if _blocking_issues:
+        evidence["blocking_issues"] = list(_blocking_issues)
     if getattr(params, "env_snapshot", None):
         evidence["env_snapshot"] = str(params.env_snapshot)[:4000]
     _delivery_contract = getattr(params, "delivery_contract", None)

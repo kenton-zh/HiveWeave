@@ -603,8 +603,10 @@ async def _record_subagent_step(
     try:
         idx = counter if counter is not None else getattr(parent, "_run_step_counter", 0)
         parent_ref = getattr(parent, "id", None) or getattr(parent, "short_id", None)
+        if not parent_ref:
+            return
         step_id = await _rl.record_step_start(
-            parent_ref,
+            str(parent_ref),
             run_id,
             idx,
             "subagent",
@@ -617,7 +619,7 @@ async def _record_subagent_step(
             # 清扫会把它判成 not_started（"从未执行、无副作用、可直接重试"），
             # 而子代理其实已经跑过、可能已产生副作用 ⇒ 副作用双发。
             await _rl.mark_step_started(
-                parent_ref,
+                str(parent_ref),
                 step_id,
             )
             # 42 轮 P1：失败不能只写「subagent failed」——带子 run 终止
@@ -653,7 +655,7 @@ async def _record_subagent_step(
                     else f"subagent {status} (child_status={child_status or status})"
                 )
             await _rl.record_step_end(
-                parent_ref,
+                str(parent_ref),
                 step_id,
                 status=status,
                 result_size=len(summary_text),
@@ -747,7 +749,7 @@ async def _run_subagent(
     executor = parent._tool_executor
     holder: dict[str, dict[str, str]] = {}
     on_tool_call = _subagent_on_tool_call(
-        parent, executor, workspace, project_root, holder, whitelist
+        parent, executor, workspace or "", project_root, holder, whitelist
     )
 
     streamer = Streamer(max_tool_rounds=SUBAGENT_MAX_TOOL_ROUNDS)

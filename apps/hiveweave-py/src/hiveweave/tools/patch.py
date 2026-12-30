@@ -154,10 +154,10 @@ def _apply_single(patch: dict[str, Any], workspace_path: str) -> str:
     # （report TEST_DSH_54 #5：读放行/写保护，不是整目录并入白名单）。
     from hiveweave.tools.file import _check_hiveweave_dir
     if _check_hiveweave_dir(full, workspace_path, write=True):
-        return (f"ERROR: `.hiveweave` is the HiveWeave system directory. "
-                f"NEVER patch files inside .hiveweave (data.db, "
-                f"tool_outputs/, etc.). System files are managed by "
-                f"HiveWeave internals.")
+        return ("ERROR: `.hiveweave` is the HiveWeave system directory. "
+                "NEVER patch files inside .hiveweave (data.db, "
+                "tool_outputs/, etc.). System files are managed by "
+                "HiveWeave internals.")
 
     p = Path(full)
 
@@ -232,7 +232,7 @@ def _apply_single(patch: dict[str, Any], workspace_path: str) -> str:
             # P1 容错匹配 — 参考 OpenCode edit.ts 的多策略匹配
             match_result = _fuzzy_match(content, old_str)
             if match_result is not None:
-                matched_text, start, end = match_result
+                _matched_text, start, end = match_result
                 # 检查匹配唯一性
                 second = _fuzzy_match(content[:start] + content[end:], old_str)
                 if second is not None:
@@ -387,7 +387,6 @@ from pydantic import (
 )
 
 from .base import tool
-from .helpers import coerce_to_list
 from .result import ToolResult
 
 # ── op 推断：唯一实现（report TEST_DSH_54 #11）────────────────────

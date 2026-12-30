@@ -5,7 +5,7 @@ import time
 
 import structlog
 
-from .db import _ensure_schema, _execute, _query
+from .db import _execute, _query
 
 log = structlog.get_logger(__name__)
 

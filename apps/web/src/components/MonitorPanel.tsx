@@ -46,7 +46,7 @@ function ToolBadge({ name }: { name: string }) {
   );
 }
 
-function MessageView({ msg, idx }: { msg: RawTraceMessage; idx: number }) {
+function MessageView({ msg, idx: _idx }: { msg: RawTraceMessage; idx: number }) {
   const [showThinking, setShowThinking] = useState(false);
   const role = msg.role;
   const content = msg.content || "";
@@ -328,10 +328,10 @@ export default function MonitorPanel({ agentId }: { agentId: string }) {
     };
 
     setLoading(true);
-    doFetch();
+    void doFetch();
 
     if (autoRefresh) {
-      interval = setInterval(doFetch, 10000); // P4-1：3s 过密 → 10s（20→6 req/min）
+      interval = setInterval(() => { void doFetch(); }, 10000); // P4-1：3s 过密 → 10s（20→6 req/min）
     }
 
     return () => {

@@ -30,7 +30,7 @@ from hiveweave.services.meetings import hold as meeting_hold
 from hiveweave.services.org import OrgService
 
 if TYPE_CHECKING:
-    from hiveweave.agents.agent import Agent
+    pass
 
 log = structlog.get_logger(__name__)
 
@@ -1321,9 +1321,6 @@ async def build_trigger_context(
     # Chronological inbox — no category ranking / priority digest.
     # Future: per-agent assistant model may triage; platform stays dumb.
     wake_category = None
-    has_digest = False
-    ready_digest = None
-    triage_batch_id = None
 
     # 分离 rework 消息和其他消息
     rework_msgs: list[dict] = []
@@ -1640,7 +1637,6 @@ async def build_trigger_context(
     # (ChatDev co-learning: recall past lessons matching this task's keywords).
     # Fail-open: hook failure must not break triggering. Output key: lessons_block.
     try:
-        from typing import Any
 
         from hiveweave.hooks import TRIGGER_CONTEXT_BUILD, hooks
 

@@ -16,7 +16,6 @@
 import * as PIXI from "pixi.js";
 import type {
   SceneSnapshot,
-  OfficeAgent,
   DeskSlot,
   OfficeInteractionHandler,
 } from "./types";
@@ -24,13 +23,10 @@ import { SCENE_LAYERS } from "./types";
 import {
   WORLD_W,
   WORLD_H,
-  TILE_W,
-  TILE_H,
   DESKS,
   COMMON_TARGETS,
   ROAM_WAYPOINTS,
   MAX_VISIBLE_AGENTS,
-  isoToScreen,
   getDesk,
   purpleDemoSeat,
   ASSET_URLS,

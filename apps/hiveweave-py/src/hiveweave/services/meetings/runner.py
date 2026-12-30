@@ -34,7 +34,6 @@ from hiveweave.services.meetings.service import (
     ABSTAIN_ERROR,
     ABSTAIN_NO_SPEECH,
     ABSTAIN_TIMEOUT,
-    MAX_ROUNDS,
 )
 
 log = structlog.get_logger(__name__)

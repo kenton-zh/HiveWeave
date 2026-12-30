@@ -328,7 +328,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       },
     })),
   setAllPendingApprovals: (approvals) =>
-    set((state) => {
+    set((_state) => {
       const grouped: Record<string, PendingApproval[]> = {};
       for (const a of approvals) {
         if (!grouped[a.agentId]) grouped[a.agentId] = [];

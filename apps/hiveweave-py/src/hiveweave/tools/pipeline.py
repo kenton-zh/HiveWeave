@@ -21,7 +21,7 @@ import difflib
 import inspect
 import structlog
 
-from .base import _TOOL_REGISTRY, ToolDef
+from .base import _TOOL_REGISTRY
 from .result import ToolResult
 
 from hiveweave.services.policy import COORDINATOR_WRITE_PREFIXES

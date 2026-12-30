@@ -810,6 +810,22 @@ class InboxService:
                     if await kind_agent_wait_matches_sender(
                         pid, waits, from_agent_id=from_agent_id
                     ):
+                        # 等待 ref 可能是花名而非 UUID：解析发送者名字一起交给
+                        # wait-contract 的变体匹配（否则 ref=花名 的等待永远折不了）。
+                        from_agent_name: str | None = None
+                        try:
+                            from hiveweave.db import meta as meta_db
+
+                            _sender = await meta_db.get_agent_by_id(from_agent_id)
+                            from_agent_name = (
+                                str((_sender or {}).get("name") or "") or None
+                            )
+                        except Exception as e:
+                            log.debug(
+                                "inbox_sender_name_lookup_failed",
+                                from_agent_id=from_agent_id,
+                                error=str(e),
+                            )
                         recent = await wait_contract_service.has_recent_cleared_agent_wait(
                             pid,
                             to_agent_id,

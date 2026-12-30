@@ -1004,7 +1004,7 @@ class WaitContractService:
             try:
                 from hiveweave.services.org import OrgService
 
-                resolved = await OrgService().resolve_agent(project_id, tok)
+                resolved = await OrgService().resolve_agent_ref(project_id, tok)
                 rid = str((resolved or {}).get("id") or "")
                 if rid:
                     cands.append(rid)

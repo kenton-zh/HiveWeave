@@ -341,7 +341,7 @@ async def request_code_audit_tool(
 
         try:
             caller = await OrgService().get_agent(agent_id)
-        except Exception as e:  # noqa: BLE001
+        except Exception:  # noqa: BLE001
             caller = None
         if infer_role_family(caller or {}) not in ("qa", "coordinator", "ceo"):
             return ToolResult.err(
@@ -352,7 +352,7 @@ async def request_code_audit_tool(
         author_id = str(params.author_id).strip()
         try:
             author_row = await OrgService().get_agent(author_id)
-        except Exception as e:  # noqa: BLE001
+        except Exception:  # noqa: BLE001
             author_row = None
         if not author_row:
             return ToolResult.err(

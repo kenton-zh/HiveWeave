@@ -66,7 +66,8 @@ CEO_TOOLS = _BASE_TOOLS | frozenset({
     "bash", "bash_main", "pwsh", "pwsh_main",
     "browse", "browse_main",
     "create_task", "dispatch_task", "review_task",
-    "cancel_task", "unclaim_task", "reassign_task", "waive_attestation",
+    "cancel_task", "unclaim_task", "reassign_task", "remove_task_dependency",
+    "waive_attestation",
     "waive_merge",
     "save_charter", "update_goals", "hire_agent", "list_agent_templates",
     "dismiss_agent", "transfer_agent",
@@ -94,8 +95,9 @@ COORDINATOR_BUILDER_TOOLS = _BASE_TOOLS | frozenset({
     "bind_skill", "unbind_skill",
     "bind_mcp", "unbind_mcp", "list_available_mcp",
     "create_task", "dispatch_task", "review_task",
-    # 台账出口：废弃/释放误绑任务 + 豁免 attestation（policy 已映射 DISPATCH/REVIEW）
-    "cancel_task", "unclaim_task", "reassign_task", "waive_attestation",
+    # 台账出口：废弃/释放误绑任务 + 摘除错边 + 豁免 attestation（policy 已映射 DISPATCH/REVIEW）
+    "cancel_task", "unclaim_task", "reassign_task", "remove_task_dependency",
+    "waive_attestation",
     "waive_merge",
     "save_charter", "update_goals", "hire_agent", "list_agent_templates",
     "dismiss_agent", "transfer_agent",
@@ -104,9 +106,9 @@ COORDINATOR_BUILDER_TOOLS = _BASE_TOOLS | frozenset({
     "start_dev_server",
     "stop_dev_server",
     # 写码/验证工具
-    "edit_file", "apply_patch", "delete_file", "move_file",
+    "edit_file", "apply_patch", "deliver_patch", "delete_file", "move_file",
     "create_directory", "delete_directory", "search_files",
-    "bash", "bash_main", "run_command", "run_tests", "browse", "browse_main", "game_run_case", "game_run_case_main",
+    "bash", "bash_main", "run_command", "run_tests", "run_smoke", "browse", "browse_main", "game_run_case", "game_run_case_main",
     "pwsh", "pwsh_main",
     "job_kill",
     "spawn_subagent",
@@ -153,7 +155,7 @@ EXECUTOR_BASE_TOOLS = _BASE_TOOLS | frozenset({
     "bind_mcp", "unbind_mcp", "list_available_mcp",
     "start_dev_server",
     "stop_dev_server",
-    "run_tests", "apply_patch",
+    "run_tests", "run_smoke", "apply_patch", "deliver_patch",
     "create_directory", "delete_file", "move_file", "search_files",
     "delete_directory",
     "run_code_review", "run_security_audit", "run_perf_audit", "run_full_review",
@@ -188,7 +190,8 @@ ALL_TOOLS = READWRITE_TOOLS | COORDINATOR_BUILDER_TOOLS | HR_TOOLS | frozenset({
 # policy 硬能力门（DISPATCH/REVIEW，executor 族不具备）+ 此集合 deny。
 COORDINATOR_ONLY_TOOLS = frozenset({
     "create_task", "dispatch_task", "review_task",
-    "cancel_task", "unclaim_task", "reassign_task", "waive_attestation",
+    "cancel_task", "unclaim_task", "reassign_task", "remove_task_dependency",
+    "waive_attestation",
     "waive_merge",
     "git_worktree_merge", "git_worktree_remove",
 })

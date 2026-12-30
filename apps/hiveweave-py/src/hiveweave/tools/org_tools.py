@@ -2019,8 +2019,8 @@ async def bind_mcp_tool(
     from hiveweave.services import mcp_supervisor
 
     target_id, err = await _resolve_mcp_target(params.target, agent_id, ctx)
-    if err:
-        return ToolResult.err(err)
+    if err or not target_id:
+        return ToolResult.err(err or "Could not resolve target agent")
 
     result = await mcp_service.bind_mcp(target_id, params.server)
     if not result.get("ok"):
@@ -2060,8 +2060,8 @@ async def unbind_mcp_tool(
     from hiveweave.services import mcp_supervisor
 
     target_id, err = await _resolve_mcp_target(params.target, agent_id, ctx)
-    if err:
-        return ToolResult.err(err)
+    if err or not target_id:
+        return ToolResult.err(err or "Could not resolve target agent")
 
     result = await mcp_service.unbind_mcp(target_id, params.server)
     if not result.get("ok"):

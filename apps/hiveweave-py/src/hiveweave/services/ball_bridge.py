@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from typing import Any
 
 import structlog
 
@@ -30,7 +31,7 @@ _UNREAD: dict[str, dict] = {}
 """agent_id → {"count": int, "last": str, "at": ms}（进程内未读计数）。"""
 
 _subscribed = False
-_pump_task: asyncio.Task | None = None
+_pump_task: asyncio.Future[Any] | None = None
 _tracked_cache: tuple[list[str], float] = ([], 0.0)
 
 

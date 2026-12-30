@@ -35,12 +35,12 @@ export default function ApprovalDialog({ agentId, onClose }: ApprovalDialogProps
   }, [agentId, setPendingApprovals]);
 
   useEffect(() => {
-    fetchApprovals();
+    void fetchApprovals();
   }, [fetchApprovals]);
 
   // Auto-refresh: poll every 10 seconds (P4-1: was 3s) to pick up new requests while dialog is open
   useEffect(() => {
-    const timer = setInterval(fetchApprovals, 10000); // P4-1：3s 过密 → 10s（20→6 req/min）
+    const timer = setInterval(() => { void fetchApprovals(); }, 10000); // P4-1：3s 过密 → 10s（20→6 req/min）
     return () => clearInterval(timer);
   }, [fetchApprovals]);
 

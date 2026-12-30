@@ -648,7 +648,7 @@ async def review_task_tool(
             # 门禁智能化包任务5：reviewer 显式传 filesChanged 时，用它替代
             # task.evidence.files_changed 做 worktree 证据判定（纯文档任务/
             # 清单缺失不再被迫退回重提两轮补形式字段）。
-            wt_deny, wt_meta = await review_worktree_gate(
+            wt_deny, _wt_meta = await review_worktree_gate(
                 project_id, task, evidence,
                 reviewer_files=params.files_changed,
             )
@@ -1446,4 +1446,3 @@ async def _auto_rework_on_evidence_gate(
             return (await _task_svc.TaskService().get_task(project_id, params.task_id) or {}).get("status") or "unknown"
         except Exception:
             return "unknown"
-

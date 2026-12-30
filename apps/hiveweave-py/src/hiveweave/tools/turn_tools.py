@@ -127,6 +127,7 @@ def _waiting_on_shape_errors(waiting_on: list[Any]) -> list[str]:
     """
     errors: list[str] = []
     for i, w in enumerate(waiting_on or [], 1):
+        kind_raw: Any
         if isinstance(w, WaitingOnItem):
             kind_raw = w.kind
             ref = str(w.ref or "").strip()
@@ -463,7 +464,7 @@ async def commit_turn_tool(
                         )
 
                         msg = (
-                            f"commit_turn REJECTED (synchronous gate): "
+                            "commit_turn REJECTED (synchronous gate): "
                             + steps
                             + soft_note
                             + ". 请按上述步骤处理这些义务再 commit_turn，"
@@ -586,8 +587,8 @@ async def commit_turn_tool(
     # do not invent gate names (e.g. HIRE_UNREPORTED) from memory.
     if tr.phase == "in_progress":
         return ToolResult.ok(
-            f"TurnResult accepted: phase=in_progress. Will continue working. "
-            f"gates: [].",
+            "TurnResult accepted: phase=in_progress. Will continue working. "
+            "gates: [].",
             turn_result=payload,
             end_turn=False,
             gates=[],

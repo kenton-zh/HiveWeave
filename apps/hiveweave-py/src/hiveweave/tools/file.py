@@ -1400,6 +1400,8 @@ def _list_miss_hint(missing: Path, root: str | None) -> str:
         names = [s.name for s in siblings if s.name not in case_matches]
         if nearest == root_resolved:
             where = "project root"
+        elif root_resolved is None:
+            where = nearest.name
         else:
             try:
                 where = str(nearest.relative_to(root_resolved)).replace("\\", "/")

@@ -4,12 +4,11 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-import uuid
 from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from .db import _conn, _ensure_schema, _execute, _execute_tx, _query
+from .db import _execute, _query
 from .acceptance import (
     acceptance_coverage_kinds,
     assess_acceptance_coverage_verified,

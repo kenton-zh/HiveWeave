@@ -510,10 +510,8 @@ async def lifespan(app: FastAPI):
     """
     from hiveweave.db.meta import init_meta_db, close_meta_db
     from hiveweave.db.project import close_all as close_project_dbs
-    from hiveweave.services.system_state import SystemState
     from hiveweave.services.model import ModelService
     from hiveweave.services.game_time import GameTimeService
-    from hiveweave.services.chat_message import ChatMessageService
     from hiveweave.services.approval import approval_service
     from hiveweave.agents.supervisor import agent_manager
 
@@ -620,7 +618,7 @@ async def lifespan(app: FastAPI):
     # N=52 时串行 ~52s 是启动绑口慢的主因之一。
     try:
         from hiveweave.db import meta as meta_db
-        from hiveweave.db.project import ensure_project_db, execute_by_project
+        from hiveweave.db.project import execute_by_project
         projects = await meta_db.query("SELECT id, workspace_path FROM projects WHERE 1=1")
         zombie_sem = asyncio.Semaphore(8)
         zombie_failed: list[str] = []
@@ -897,8 +895,6 @@ async def lifespan(app: FastAPI):
         from hiveweave.services.acl_sandbox.service import ensure_standing_grants
 
         if acl_sandbox_active():
-            import asyncio as _asyncio
-
             async def _acl_backfill() -> None:
                 try:
                     from hiveweave.db import project as project_db
@@ -961,7 +957,9 @@ async def lifespan(app: FastAPI):
                 except Exception as e:
                     log.warning("acl_sandbox_backfill_error", error=str(e))
 
-            _asyncio.create_task(_acl_backfill())
+            from hiveweave.util.async_tasks import spawn_background_task
+
+            spawn_background_task(_acl_backfill(), name="acl-sandbox-backfill")
     except Exception as e:
         log.warning("acl_sandbox_backfill_spawn_failed", error=str(e))
 
@@ -1160,7 +1158,9 @@ async def lifespan(app: FastAPI):
             except Exception as e:
                 log.warning("legacy_stash_scan_failed", error=str(e))
 
-        _asyncio.create_task(_task())
+        from hiveweave.util.async_tasks import spawn_background_task
+
+        spawn_background_task(_task(), name="legacy-stash-scan")
 
     _spawn_legacy_stash_scan()
 

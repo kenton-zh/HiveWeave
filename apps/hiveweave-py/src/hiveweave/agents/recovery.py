@@ -657,7 +657,7 @@ async def handle_error(
         if is_capacity:
             reset_at_epoch = float(reset_at) if reset_at else None
             try:
-                await broadcast_project_capacity_pause(
+                broadcast_project_capacity_pause(
                     agent.project_id,
                     reset_at_epoch,
                     source_agent_id=agent.id,

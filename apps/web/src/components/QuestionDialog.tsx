@@ -38,7 +38,7 @@ export default function QuestionDialog() {
   // 立即拉取一次 pending questions（WebSocket question_asked 事件触发）
   useEffect(() => {
     let cancelled = false;
-    (async () => {
+    void (async () => {
       try {
         const qs = await getQuestions({ projectId: selectedProjectId || undefined, status: "pending" });
         if (!cancelled) setAllPending(qs);
@@ -242,7 +242,7 @@ export default function QuestionDialog() {
               // 自定义回答以中文为主：组合态 Enter 是选词，不是提交
               if (isImeComposing(e)) return;
               if (e.key === "Enter" && customAnswers[q.id]?.trim() && !submitting) {
-                handleAnswer(q.id, customAnswers[q.id].trim(), q.agentId);
+                void handleAnswer(q.id, customAnswers[q.id].trim(), q.agentId);
               }
             }}
             disabled={submitting}
@@ -250,7 +250,7 @@ export default function QuestionDialog() {
           />
           <button
             onClick={() => {
-              if (customAnswers[q.id]?.trim()) handleAnswer(q.id, customAnswers[q.id].trim(), q.agentId);
+              if (customAnswers[q.id]?.trim()) void handleAnswer(q.id, customAnswers[q.id].trim(), q.agentId);
             }}
             disabled={!customAnswers[q.id]?.trim() || submitting}
             className="px-4 py-2 rounded-gm bg-g-blue text-white text-sm font-medium shadow-gm-sm hover:brightness-110 active:scale-[0.97] disabled:opacity-50 disabled:cursor-not-allowed transition-all"

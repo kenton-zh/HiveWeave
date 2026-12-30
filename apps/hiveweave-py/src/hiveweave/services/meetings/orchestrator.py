@@ -308,7 +308,7 @@ async def _run_round(
             ),
             return_exceptions=True,
         )
-        for aid, res in zip(batch, results):
+        for aid, res in zip(batch, results, strict=True):
             if isinstance(res, Exception):
                 log.warning("meeting_participant_turn_failed",
                             agent_id=aid, error=str(res))

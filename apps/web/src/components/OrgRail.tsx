@@ -45,7 +45,7 @@ export default function OrgRail({ onExpand }: { onExpand: () => void }) {
       setRows([]);
       return;
     }
-    (async () => {
+    void (async () => {
       try {
         const data = await getOrgTree(selectedProjectId);
         if (!mounted) return;

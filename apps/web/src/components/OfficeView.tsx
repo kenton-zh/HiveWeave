@@ -173,7 +173,7 @@ export default function OfficeView() {
         if (mounted) setLoading(false);
       }
     }
-    loadOffice();
+    void loadOffice();
     return () => { mounted = false; };
   }, [selectedProjectId, orgTreeVersion]);
 
@@ -189,11 +189,11 @@ export default function OfficeView() {
         // Office renders fine without transient comm events
       }
     };
-    poll();
+    void poll();
     // BUG-005 fix: jittered interval to avoid lockstep polling
     const jitter = () => 3000 + Math.random() * 800 - 400;
     let timer: ReturnType<typeof setTimeout>;
-    function schedule() { timer = setTimeout(() => { poll().finally(schedule); }, jitter()); }
+    function schedule() { timer = setTimeout(() => { void poll().finally(schedule); }, jitter()); }
     schedule();
     return () => {
       mounted = false;

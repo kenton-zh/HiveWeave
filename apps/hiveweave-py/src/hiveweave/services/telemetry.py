@@ -218,11 +218,14 @@ class Telemetry:
         try:
             loop = asyncio.get_event_loop()
             if loop.is_running():
-                asyncio.ensure_future(
+                from hiveweave.util.async_tasks import spawn_background_task
+
+                spawn_background_task(
                     event_audit.log(
                         agent_id, project_id, "crash",
                         {"reason": reason},
-                    )
+                    ),
+                    name=f"crash-audit-{agent_id[:8]}",
                 )
             else:
                 logger.warning("telemetry.no_loop_for_crash_audit",

@@ -1,7 +1,6 @@
 """Worktree path helpers."""
 from __future__ import annotations
 
-import os
 import re
 import shutil
 import time
@@ -45,8 +44,8 @@ def normalize_worktree_root(path: str) -> str:
                 tail = parts[i + 2:]
                 kept = [x for x in tail if x and x.lower() != ".hiveweave"][:1]
                 if kept:
-                    return Path(joined) / kept[0]
-                return Path(joined)
+                    return str(Path(joined) / kept[0])
+                return str(Path(joined))
     return p
 
 

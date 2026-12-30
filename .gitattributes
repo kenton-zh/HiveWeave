@@ -1,0 +1,3 @@
+# Windows batch scripts must always check out with CRLF (4c8de9f: cmd.exe breaks on LF labels).
+*.bat text eol=crlf
+*.cmd text eol=crlf

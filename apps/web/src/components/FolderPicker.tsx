@@ -29,7 +29,7 @@ export default function FolderPicker({ initialPath, onSelect, onCancel }: Folder
     dialogOpened.current = true;
     let cancelled = false;
     const timer = setTimeout(() => {
-      window.electronAPI!.selectFolder().then((folderPath) => {
+      void window.electronAPI!.selectFolder().then((folderPath) => {
         if (cancelled) return;
         if (folderPath) {
           onSelect(folderPath);
@@ -298,7 +298,7 @@ function WebFolderPicker({
   };
 
   useEffect(() => {
-    navigate(initialPath, { autoRetry: true });
+    void navigate(initialPath, { autoRetry: true });
     // 卸载/重挂时作废在途请求，免得那 400ms 重试定时器落地到已销毁的组件
     return () => {
       seqRef.current++;
@@ -315,7 +315,7 @@ function WebFolderPicker({
   const handleAddressSubmit = () => {
     const trimmed = addressBar.trim();
     if (trimmed) {
-      navigate(trimmed);
+      void navigate(trimmed);
     }
     setAddressEditing(false);
   };
@@ -384,7 +384,7 @@ function WebFolderPicker({
                 if (pasted) {
                   setAddressBar(pasted);
                   // Navigate immediately — user clearly wants to go there
-                  navigate(pasted);
+                  void navigate(pasted);
                 }
               }}
               className="flex-1 px-2 py-1 text-xs bg-g-bg-muted border border-g-border rounded-gm text-g-fg-3 cursor-text font-mono truncate hover:border-g-border"

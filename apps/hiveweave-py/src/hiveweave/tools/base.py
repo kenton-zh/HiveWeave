@@ -12,7 +12,7 @@ must match field names read in ``execute_fn`` — the type system enforces this.
 from __future__ import annotations
 
 from typing import Any, Callable, get_type_hints
-from pydantic import BaseModel, Field, ConfigDict, ValidationError
+from pydantic import BaseModel, ValidationError
 
 
 # ── Registry ─────────────────────────────────────────────

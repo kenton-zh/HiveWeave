@@ -2058,7 +2058,7 @@ async def note_distinct_hitter(
                 metadata=metadata,
             )
 
-        if not fire:
+        if not fire or tier_idx is None:
             return ""
         log.info(
             "failure_signature.org_escalated",

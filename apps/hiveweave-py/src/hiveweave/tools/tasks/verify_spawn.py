@@ -14,7 +14,6 @@ import structlog
 
 from hiveweave.services import task as _task_svc
 from hiveweave.services.tasks.verify import VERIFY_KIND, is_verify_task
-from hiveweave.tools import helpers as _helpers
 
 log = structlog.get_logger(__name__)
 
@@ -376,14 +375,6 @@ async def _spawn_post_approve_verify_task(
         exclude_ids=exclude_ids or None,
         required_capabilities=required_caps,
     )
-    caps_label = ", ".join(required_caps)
-    blocked_note = ""
-    if not qa_assignee:
-        blocked_note = (
-            f" No QA with capabilities [{caps_label}]; "
-            f"hire QA with {required_caps[0]} before VERIFY can run."
-        )
-
     # VERIFY 的 creator 落到 CEO（审权不落回 merger=中层）；submit 时
     # [TASK SUBMITTED] 因此直达 CEO 做里程碑验收。找不到 CEO 时退回 merger。
     creator_id = reviewer_id
@@ -825,7 +816,6 @@ async def retry_qa_blocked_verify_tasks(project_id: str) -> int:
     """
     import time as _time
 
-    from hiveweave.services import task as task_module
 
     ts = _task_svc.TaskService()
     tasks = await ts.list_tasks(project_id)
@@ -1116,7 +1106,7 @@ async def maybe_reassign_stalled_verify(
             from hiveweave.services.org import OrgService
 
             agents = await OrgService().list_agents(project_id)
-            by_id = {a.get("id"): a for a in agents if a.get("id")}
+            by_id = {str(a["id"]): a for a in agents if a.get("id")}
         except Exception as e:
             log.debug("verify_exec_stall_org_failed", error=str(e))
 
@@ -1722,5 +1712,4 @@ async def spawn_verify_for_approved_assignee(
         if vid:
             spawned.append(vid)
     return spawned
-
 

@@ -117,7 +117,7 @@ def _schema_fields_from_pydantic(model: type[Any]) -> dict:
             "先修对齐再单源化"
         )
     for (field_name, info), (public_name, prop) in zip(
-        model.model_fields.items(), llm["properties"].items()
+        model.model_fields.items(), llm["properties"].items(), strict=True
     ):
         # json_schema_extra["llm_name"] = 模型侧显式正名：当别名里有
         # camelCase 拼写（timeoutMs/commitSha）时 base._llm_prop_name 会把

@@ -6,8 +6,7 @@
       "run_tests"
     ],
     "coordinator_builder": [
-      "message_user",
-      "run_smoke"
+      "message_user"
     ],
     "executor_base": [
       "dispatch_task",

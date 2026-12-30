@@ -22,7 +22,7 @@ import asyncio
 import json
 import secrets
 import time
-from typing import Any, Awaitable, Callable
+from typing import Awaitable, Callable
 
 import structlog
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -56,6 +56,18 @@ MAX_WS_CONNECTIONS = 50
 # 全局活跃连接计数器（R10 fix）
 _active_ws_connections: int = 0
 _ws_conn_lock = asyncio.Lock()
+
+
+def _ws_chat_opts(images: object) -> dict:
+    """WS chat 的 agent.chat opts；前端传 data URL，必须转成内部图像格式。"""
+    opts: dict = {"source": "chat"}
+    if images:
+        from hiveweave.services.vision import parse_user_images
+
+        parsed = parse_user_images(images)
+        if parsed:
+            opts["images"] = parsed
+    return opts
 
 
 # ── 认证 ────────────────────────────────────────────────────
@@ -483,7 +495,11 @@ async def agent_ws(websocket: WebSocket, agent_id: str) -> None:
 
             # 调用 agent.chat
             # I15(P2-5)：WS 用户直聊显式报 source="chat"（缺省 ⇒ unknown+告警）。
-            result = await agent.chat(message, {"source": "chat"})
+            # 图像必须走 parse_user_images（前端传 data URL，agent 侧要内部格式）。
+            result = await agent.chat(
+                message,
+                _ws_chat_opts(images) if images else {"source": "chat"},
+            )
 
             if result.get("error") == "busy":
                 await _safe_send_agent_error(
@@ -545,6 +561,7 @@ async def chat_ws(websocket: WebSocket) -> None:
         if msg_type == "chat":
             target_agent_id = msg.get("agent_id", "")
             message = msg.get("message", "")
+            images = msg.get("images")
 
             if not target_agent_id:
                 await _safe_send_chat_error(websocket, "agent_id required")
@@ -560,6 +577,7 @@ async def chat_ws(websocket: WebSocket) -> None:
                         "agent_id": target_agent_id,
                         "role": "user",
                         "content": message,
+                        "images": images,
                         "is_streaming": False,
                         "metadata": {"source": "web"},  # WS 面统一 web 口径
                     }
@@ -593,7 +611,10 @@ async def chat_ws(websocket: WebSocket) -> None:
                 return
 
             # I15(P2-5)：WS 用户直聊显式报 source="chat"（缺省 ⇒ unknown+告警）。
-            result = await agent.chat(message, {"source": "chat"})
+            result = await agent.chat(
+                message,
+                _ws_chat_opts(images) if images else {"source": "chat"},
+            )
 
             if result.get("error") == "busy":
                 await _safe_send_agent_error(

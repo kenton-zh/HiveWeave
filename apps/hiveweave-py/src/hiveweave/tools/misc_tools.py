@@ -342,7 +342,7 @@ async def _resolve_short_id_merge(
     """
     from hiveweave.services.git_worktree import _git
 
-    ok, branch_out = await _git(
+    _ok, branch_out = await _git(
         ["branch", "--list", f"hw/{short_id}/*"], workspace_path
     )
     branches = _parse_branch_list(branch_out)
@@ -426,7 +426,7 @@ async def _resolve_short_id_merge(
     # 且错误里要给可用分支清单 + 恢复 route（别名形状的阳性对照就靠这条）。
     from hiveweave.services.worktree_review import BRANCH_LOOKUP_FAILED_HINT
 
-    ok_all, out_all = await _git(["branch", "--list", "hw/*/*"], workspace_path)
+    _ok_all, out_all = await _git(["branch", "--list", "hw/*/*"], workspace_path)
     all_branches = _parse_branch_list(out_all)
     listing = (
         "Available worktree branches:\n"
@@ -1156,7 +1156,7 @@ async def git_worktree_merge_tool(
 
                 merge_call = _do_merge
             else:
-                ok_all, out_all = await _git(
+                _ok_all, out_all = await _git(
                     ["branch", "--list", "hw/*/*"], workspace_path
                 )
                 all_branches = _parse_branch_list(out_all)
@@ -1710,13 +1710,13 @@ async def git_worktree_status_tool(
                 )
 
                 mb = await _current_branch(workspace_path)
-                ok_dirty, _porc = await _git(
+                _ok_dirty, _porc = await _git(
                     ["-c", "core.quotepath=false", "status",
                      "--porcelain", "-z"],
                     workspace_path,
                 )
                 main_dirty = bool(_porc and _porc.strip())
-                ok_head, head = await _git(
+                _ok_head, head = await _git(
                     ["rev-parse", "--short", "HEAD"], workspace_path
                 )
                 return ToolResult.ok(
@@ -2605,6 +2605,8 @@ async def _delivery_snapshot(agent_id: str) -> dict[str, Any]:
         from hiveweave.db import project as project_db
 
         project_id = await get_project_id(agent_id)
+        if not project_id:
+            return snap
         conn = await project_db.get_project_db_by_project_id(project_id)
         cur = await conn.execute(
             "SELECT COUNT(*) AS total, "

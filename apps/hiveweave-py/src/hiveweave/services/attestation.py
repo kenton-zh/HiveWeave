@@ -1884,7 +1884,7 @@ def drop_impossible_attestation_kinds(
     （读 ``tool_attestations`` 平台落库行）。此处保留为纯解析工具（含回归
     测试的可观测面），不参与放行。
     """
-    if not needed or not evidence_has_attestation_impossible(evidence):
+    if not needed or evidence is None or not evidence_has_attestation_impossible(evidence):
         return needed, False
     stamp = evidence.get(ATTESTATION_IMPOSSIBLE_EVIDENCE_KEY) or {}
     need = str(stamp.get("need") or "").strip()

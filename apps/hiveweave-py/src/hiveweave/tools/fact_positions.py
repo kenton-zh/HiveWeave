@@ -333,7 +333,7 @@ def is_acl_rejection(stderr: str, exit_code: object) -> bool:
     ② 去噪：`warning:` 前缀行（pytest/Python 非致命警告）不算拒绝证据。
     """
     try:
-        if exit_code is None or int(exit_code) == 0:
+        if exit_code is None or int(str(exit_code)) == 0:
             return False
     except (TypeError, ValueError):
         return False
@@ -1071,7 +1071,7 @@ def _stamp_denied_by(tool_name: str, r: object, out: dict) -> dict:
         return out
     if getattr(r, "success", True):
         return out
-    kind = classify_denied_by_text(str(getattr(r, "error") or ""))
+    kind = classify_denied_by_text(str(getattr(r, "error", None) or ""))
     if kind is not None:
         out["denied_by"] = kind
     return out

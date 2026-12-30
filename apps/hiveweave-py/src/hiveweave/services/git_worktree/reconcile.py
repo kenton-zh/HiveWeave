@@ -1,7 +1,6 @@
 """Worktree orphan reconcile (P0)."""
 from __future__ import annotations
 
-import json
 import os
 import re
 import shutil
@@ -25,7 +24,7 @@ from .git_cmd import (
     git_worktree_add_recorded,
 )
 from .naming import compute_branch_name
-from .paths import _has_git, _worktree_path
+from .paths import _has_git
 
 log = structlog.get_logger(__name__)
 
@@ -281,18 +280,6 @@ async def _task_branch_candidate(conn, prefix: str) -> tuple[bool, str]:
     )
     return (True, "task_closed_unmerged") if done else (False, "")
 
-
-# Protect reconcile from deleting dirs still needed for in-flight / pending-merge work
-_PROTECT_TASK_STATUSES = frozenset({
-    "created", "claimed", "running", "blocked", "submitted",
-    "reviewing", "rework", "verifying", "approved",
-})
-# After a successful merge, approved work is done — retain worktree only if
-# assignee still has truly in-flight tasks (not the just-merged approved ones).
-_IN_FLIGHT_AFTER_MERGE_STATUSES = frozenset({
-    "created", "claimed", "running", "blocked", "submitted",
-    "reviewing", "rework", "verifying",
-})
 
 # TEST6 evening P1-4: ancestor-of-main orphan_agent_gone → quarantine after TTL
 _ORPHAN_ANCESTOR_TTL_S = 7 * 86400

@@ -6,20 +6,18 @@ from __future__ import annotations
 
 import json
 import time
-from typing import Any
 
 import structlog
 
 from hiveweave.services import task as _task_svc
 from hiveweave.services.tasks.review import ReworkPrescriptionAbsent
 from hiveweave.services.tasks.verify import is_verify_task
-from hiveweave.tools import helpers as _helpers
 from hiveweave.tools.tasks.verify_spawn import (
     VERIFY_STALE_COOLDOWN_MS,
     VERIFY_STALE_MS,
     _nudge_one_verify_task,
     _stale_verify_cooldowns,
-    nudge_pending_verify_tasks,
+    nudge_pending_verify_tasks as nudge_pending_verify_tasks,
 )
 
 log = structlog.get_logger(__name__)
@@ -160,7 +158,6 @@ async def _stamp_merge_fact_on_parent_tasks(
     「核验主分支落地状态」的 run 确认，等待—超时—重建循环的根源之一）。
     回执内容：commit hash + 涉及文件 + 目标分支。
     """
-    import time
 
     from hiveweave.services.task import _execute
     from hiveweave.services.tasks.db import insert_task_event

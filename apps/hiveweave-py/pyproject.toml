@@ -29,6 +29,7 @@ dev = [
     "pytest-xdist>=3.8.0",
     "httpx>=0.27.0",
     "mypy>=2.2.0",
+    "ruff>=0.17.8",
     # Windows EXE 打包（apps/desktop/hiveweave.spec，build-exe.bat）；
     # 非 Windows 装了也无害（无 wheel 时 uv 可能跳过，仅构建机需要）
     "pyinstaller>=6.10; sys_platform == 'win32'",
@@ -72,10 +73,69 @@ exclude = [
     "docs/",
 ]
 
+[tool.ruff]
+target-version = "py312"
+# 只读项目代码，不扫描虚拟环境/构建产物。
+extend-exclude = ["docs", "tests", "build", "dist"]
+
+[tool.ruff.lint]
+# 只选「能直接抓到 bug」的规则，避免风格噪音淹没真问题。
+# - E9: 语法/IO 级错误
+# - E711/E712/E713/E714/E721/E722: 比较/类型判等陷阱与裸 except:
+# - F: pyflakes（未定义名、未用导入/局部变量、重定义）
+# - B: bugbear（循环闭包、可变默认参数、zip 长度等）
+# - PLE: pylint error 级真错（字面退格字符、格式串错配、坏 return/yield 等）
+# - PLW0602/PLW1510/PLR0124: 全局声明未赋值、subprocess.run 未显式 check、自比较
+# - RUF006/RUF012/RUF013/RUF059: 悬空 create_task、可变类属性、隐式 Optional、未用解包
+# - ASYNC*: async 函数内阻塞 sleep/HTTP/subprocess/空转循环
+# - S105/S106/S107: 硬编码密码/令牌字面量
+# - T10: 遗留 debugger breakpoint
+select = [
+    "E9",
+    "E711",
+    "E712",
+    "E713",
+    "E714",
+    "E721",
+    "E722",
+    "F",
+    "B",
+    "PLE",
+    "PLW0602",
+    "PLW1510",
+    "PLR0124",
+    "RUF006",
+    "RUF012",
+    "RUF013",
+    "RUF059",
+    "ASYNC110",
+    "ASYNC115",
+    "ASYNC116",
+    "ASYNC210",
+    "ASYNC220",
+    "ASYNC221",
+    "ASYNC222",
+    "ASYNC250",
+    "ASYNC251",
+    "S105",
+    "S106",
+    "S107",
+    "T10",
+]
+ignore = [
+    # 异常链是风格问题（B904），不是本项目历史故障的根因类别。
+    "B904",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# 包入口只做再导出，未用导入是契约的一部分。
+"**/__init__.py" = ["F401"]
+
 [dependency-groups]
 dev = [
     "mypy>=2.2.0",
     "pytest>=9.1.1",
     "pytest-asyncio>=0.23",
     "pytest-xdist>=3.8.0",
+    "ruff>=0.17.8",
 ]

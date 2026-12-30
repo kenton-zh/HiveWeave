@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
-import os
 import sys
 import threading
 import time
@@ -76,6 +75,8 @@ def _require() -> None:
 
 
 def _set_inherit(handle, inherit: bool) -> None:
+    if sys.platform != "win32":
+        return
     ctypes.windll.kernel32.SetHandleInformation(
         int(handle), HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT if inherit else 0)
 
@@ -124,7 +125,7 @@ def _job_memory_limit_bytes() -> int:
 
 def _query_job_peak_memory(job) -> int | None:
     """关闭 Job 前读取整树 PeakJobMemoryUsed（字节）；失败/非 Windows 返回 None。"""
-    if job is None:
+    if job is None or sys.platform != "win32":
         return None
     try:
         info = _JOBOBJECT_EXTENDED_LIMIT()
@@ -144,6 +145,10 @@ def _query_job_peak_memory(job) -> int | None:
 
 def _make_kill_on_close_job(memory_limit_bytes: int | None = None):
     """KILL_ON_CLOSE + 可选整树 JOB_MEMORY 上限 Job（win32job + ctypes）。"""
+    if sys.platform != "win32":
+        raise SandboxUnavailableError(
+            "ACL sandbox job objects require Windows", platform_side=True
+        )
     job = win32job.CreateJobObject(None, "")
     info = _JOBOBJECT_EXTENDED_LIMIT()
     flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
@@ -508,7 +513,7 @@ class LongRunningJob:
             try:
                 self._log_file.close()
             except Exception as e:  # noqa: BLE001 —— 句柄已失效时关闭无从补救，留痕供轮转异常排查
-                log.debug("dev_server_log_close_failed", error=str(e))
+                _log.debug("dev_server_log_close_failed", error=str(e))
             self._log_file = None
 
     @property

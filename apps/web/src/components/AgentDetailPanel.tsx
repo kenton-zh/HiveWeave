@@ -402,7 +402,7 @@ export default function AgentDetailPanel({ agentId }: { agentId: string }) {
   }, [displayedId]);
 
   useEffect(() => {
-    fetchAgent();
+    void fetchAgent();
   }, [fetchAgent]);
 
   // Re-fetch agent details when org tree changes (e.g. status updates,
@@ -412,7 +412,7 @@ export default function AgentDetailPanel({ agentId }: { agentId: string }) {
   useEffect(() => { fetchAgentRef.current = fetchAgent; }, [fetchAgent]);
   useEffect(() => {
     const id = displayedIdRef.current;
-    if (id) fetchAgentRef.current();
+    if (id) void fetchAgentRef.current();
   }, [orgTreeVersion]);
 
   // Fetch resolved model when agent has no explicit model
@@ -699,7 +699,7 @@ export default function AgentDetailPanel({ agentId }: { agentId: string }) {
                 </div>
                 <select
                   value=""
-                  onChange={(e) => { if (e.target.value) handleBindMcp(e.target.value); }}
+                  onChange={(e) => { if (e.target.value) void handleBindMcp(e.target.value); }}
                   disabled={mcpBusy}
                   className="mt-1.5 w-full px-3 py-2 text-sm bg-g-bg border border-g-border rounded-gm text-g-fg focus:border-g-blue disabled:opacity-50"
                 >
@@ -786,7 +786,7 @@ export default function AgentDetailPanel({ agentId }: { agentId: string }) {
           onConfirm={() => {
             const server = pendingUnbind;
             setPendingUnbind(null);
-            if (server) handleUnbindMcp(server);
+            if (server) void handleUnbindMcp(server);
           }}
           onCancel={() => setPendingUnbind(null)}
         />

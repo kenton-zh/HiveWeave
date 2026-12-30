@@ -8,7 +8,6 @@ import structlog
 
 from .constants import (
     HIVEWEAVE_DIR,
-    PRIVATE_WS_DIRS,
     TRACKED_WS_DIRS,
     _CONFLICT_MARKER_RE,
     _MARKER_SCAN_MAX_BYTES,

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import re
 import time
 import uuid
 from typing import TYPE_CHECKING, Any
@@ -10,7 +9,6 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from .db import (
-    _conn,
     _ensure_schema,
     _execute,
     _execute_tx,
@@ -71,7 +69,7 @@ class CrudMixin:
         _is_verify_task: Any
         emit_task_event: Any
         ensure_assignee_claimed: Any
-        require_task_id: Any
+        unblock_task: Any
         _transition: Any
 
     # 列顺序与 tasks 表一致（含 due_at / wait_kind / wake_at / policy_id / reviewer_id）

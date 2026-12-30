@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -295,7 +296,7 @@ def _kill_tree(pid: int) -> None:
     if pid <= 0:
         return
     try:
-        if os.name == "nt":
+        if sys.platform == "win32":
             from hiveweave.util.win_subprocess import hidden_run
 
             hidden_run(
@@ -521,7 +522,11 @@ def watch(
         facts=facts,
         # ⚠ interval 存**会话**而非模块级全局：否则「一条命令传了短周期」
         # 会永久改变全平台巡检节奏（审计 ②-6）。
-        interval_s=interval_s if (interval_s or 0) > 0 else DEFAULT_CHECK_INTERVAL_S,
+        interval_s=(
+            interval_s
+            if interval_s is not None and interval_s > 0
+            else DEFAULT_CHECK_INTERVAL_S
+        ),
         is_alive=is_alive,
         pid=pid,
     )

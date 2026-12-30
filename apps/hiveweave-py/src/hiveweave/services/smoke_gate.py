@@ -208,7 +208,7 @@ async def run_service_smoke_clause(
                     freeze=freeze,
                 )
             try:
-                reader, writer = await asyncio.open_connection("127.0.0.1", port)
+                _reader, writer = await asyncio.open_connection("127.0.0.1", port)
                 writer.close()
                 try:
                     await writer.wait_closed()
@@ -282,7 +282,7 @@ async def run_service_smoke_clause(
         # ② Windows 存活子进程的 cwd 会锁工作区目录（TemporaryDirectory
         #    清理 WinError 32，测试实证）；③ taskkill /T 必须等待完成。
         try:
-            if os.name == "nt":
+            if sys.platform == "win32":
                 if service_proc is not None:
                     killer = await hidden_exec(
                         "taskkill", "/PID", str(service_proc.pid), "/T", "/F",

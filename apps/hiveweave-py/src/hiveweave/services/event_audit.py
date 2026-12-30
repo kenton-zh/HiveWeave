@@ -9,7 +9,6 @@
   chat_start, chat_done, crash, circuit_open, circuit_close
 """
 
-import asyncio
 import json
 import time
 import uuid
@@ -104,7 +103,9 @@ class EventAudit:
             # **不能抛**（抛出去等于把取证旁支变成调用方的失败），改为把
             # 错误随任务带下去，由 `_write` 记名。
             resolve_error = str(e)
-        asyncio.create_task(
+        from hiveweave.util.async_tasks import spawn_background_task
+
+        spawn_background_task(
             self._write(
                 agent_id,
                 str(project_id or ""),
@@ -112,7 +113,8 @@ class EventAudit:
                 payload or {},
                 resolved_pid=resolved,
                 resolve_error=resolve_error,
-            )
+            ),
+            name=f"event-audit-{event_type}",
         )
 
     async def timeline(
@@ -194,7 +196,7 @@ class EventAudit:
                 error=resolve_error,
             )
         pid = resolved_pid
-        if pid is None:
+        if not isinstance(pid, str):
             # 两条判据都解析不出 ⇒ **有声**失败。过去的形态是 `execute(agent_id)`
             # 抛 `ProjectDbError` 后被这里吞成一句 warning —— 子代理 id 恰好
             # 100% 落在这条路上，于是 167.9 分钟里"每条事件都丢"（实测 36 条、

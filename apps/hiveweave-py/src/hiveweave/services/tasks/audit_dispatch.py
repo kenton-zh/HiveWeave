@@ -182,7 +182,7 @@ async def resolve_reviewer(
         lead = await org.get_agent_by_role(project_id, "qa_lead")
     except Exception as e:  # noqa: BLE001 — 回退链继续
         log.debug("audit_dispatch_qa_lead_lookup_failed", error=str(e))
-    if _alive(lead) and str(lead.get("id")) != str(submitter_id):
+    if lead is not None and _alive(lead) and str(lead.get("id")) != str(submitter_id):
         return lead, "qa_lead"
 
     # 2) submitter 的 parent coordinator（中层在，qa_lead 缺位时的回退）

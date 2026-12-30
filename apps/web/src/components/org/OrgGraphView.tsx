@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import type { AgentAlarmInfo } from "../../store";
+import { isImeComposing } from "../../lib/ime";
 import { deriveAgentDot } from "../../utils/agentStatus";
 import { LIVE_PHASE_LABEL, LIVE_PHASE_STYLE } from "../../utils/livePhase";
 import { getPositionLabel } from "../../utils/role-styles";
@@ -835,6 +836,7 @@ export function OrgGraphView({
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             onKeyDown={(e) => {
+              if (isImeComposing(e)) return;
               if (e.key === "Escape" && searchQuery) {
                 setSearchQuery("");
               } else if (e.key === "Enter" && matchedIds && matchedIds.size > 0) {

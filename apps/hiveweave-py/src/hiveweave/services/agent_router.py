@@ -14,8 +14,7 @@ create_agent / delete_agent 时同步更新内存映射。
 from __future__ import annotations
 
 from collections import OrderedDict
-from dataclasses import dataclass, field
-from typing import Any
+from dataclasses import dataclass
 
 import structlog
 

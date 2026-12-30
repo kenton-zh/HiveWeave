@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import sys
 import uuid
 from pathlib import Path
 from typing import Any
@@ -224,7 +223,7 @@ async def python_script_execute(
         project_id = await get_project_id(agent_id)
 
         async def _native_exec() -> dict[str, Any]:
-            return await _run_native_argv(argv, workspace, timeout_s)
+            return await _run_native_argv(argv, workspace, int(timeout_s))
 
         async def _confined(ctx) -> dict[str, Any] | None:
             # DSH_33 P0：受限路径经 pwsh 承载，`"interp" "script"` 在 pwsh 里是

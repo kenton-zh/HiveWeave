@@ -24,7 +24,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import structlog
 
@@ -84,7 +84,9 @@ def audit_outcome_state(result: dict) -> str:
     return AUDIT_STATE_FAILED
 
 
-def audit_failure_fact(result: dict) -> str:
+def audit_failure_fact(
+    result: dict,
+) -> Literal["runner_failed", "command_failed", "bad_args", "outcome_unknown"]:
     """``failed`` 态的事实位判据**唯一入口**：``reason`` → 四格词表成员。
 
     只服务 ``AUDIT_STATE_FAILED``（``ready`` / ``accepted_pending`` 由

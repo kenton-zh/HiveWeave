@@ -27,11 +27,10 @@ import json
 import os
 import time
 import random
-from typing import Any
 
 import structlog
 
-from hiveweave.conversation.store import ConversationStore, conversation_store
+from hiveweave.conversation.store import conversation_store
 from hiveweave.db import meta as meta_db
 from hiveweave.llm.retry import (
     UPSTREAM_STREAM_ERROR_KEYWORDS as _UPSTREAM_KEYWORDS_FROM_RETRY,
@@ -79,13 +78,13 @@ from hiveweave.services.inbox import InboxService
 from hiveweave.services.memory import MemoryService
 from hiveweave.services.model import ModelService, NoModelConfiguredError
 from hiveweave.services.org import OrgService
-from hiveweave.services.permission import permission_service, PermissionService
+from hiveweave.services.permission import permission_service
 from hiveweave.services.skill_registry import SkillRegistryService
 from hiveweave.services.system_state import system_state
 from hiveweave.services.token_meter import token_meter
 from hiveweave.services.work_log import WorkLogService
+from hiveweave.util.async_tasks import spawn_background_task
 from hiveweave.tools.executor import ToolExecutor
-from hiveweave.tools.review import ReviewLLMCallback
 
 log = structlog.get_logger(__name__)
 
@@ -641,6 +640,8 @@ class Agent:
         self._slice_budget: int = 0  # remaining auto-slices for this external wake
         self._SLICE_BUDGET_MAX = 2
         self._productive_continue_timer: asyncio.TimerHandle | None = None
+        self._interrupted_resume_timer: asyncio.TimerHandle | None = None
+        self._pending_usage: list[dict] = []
         self._PRODUCTIVE_CONTINUE_DELAY_S = 30.0
         self._progress_fingerprint: str | None = None
         self._no_progress_streak: int = 0
@@ -1863,8 +1864,6 @@ class Agent:
                             await self._run_ledger.set_upstream_attempt(
                                 self.id, _rid, self._main_upstream_attempt
                             )
-                        from hiveweave.llm.retry import compute_backoff
-
                         delay_s = compute_backoff(self._main_upstream_attempt) / 1000.0
                         log.warning(
                             "main_loop_stream_retry",
@@ -1915,15 +1914,6 @@ class Agent:
                     error_msg = result.get("error") or "Unknown LLM error"
                     err_status = result.get("error_status")
                     err_headers = result.get("error_headers")
-                    # 与 llm.retry.RETRYABLE_STATUSES 对齐（429 + 全量 5xx），
-                    # 不再硬编码旧 tuple (429,500,502,503,504,529)。
-                    from hiveweave.llm.retry import is_retryable_status
-
-                    is_retryable = (
-                        (isinstance(err_status, int) and is_retryable_status(err_status))
-                        or (isinstance(err_headers, dict) and err_headers)
-                    )
-
                     # 同 tier 自动切换备用模型已移除（对标 DSH，2026-08-26）：
                     # 换 model = 换缓存域，整条前缀缓存作废；且静默改变模型
                     # 身份会掩盖真实故障。可重试错误已由 llm/retry.py 在 HTTP
@@ -2762,7 +2752,7 @@ class Agent:
         # retrigger 前查 inbox，把未读消息摘要拼进 hint（与旧路径同款）
         hint = await self._enrich_hint_with_inbox(hint)
         log.info("turn_slice_continue", agent_id=self.id)
-        asyncio.create_task(
+        spawn_background_task(
             self.chat(
                 hint,
                 opts={
@@ -2827,7 +2817,7 @@ class Agent:
                 agent_id=self.id,
                 delay_s=delay,
             )
-            asyncio.create_task(
+            spawn_background_task(
                 self.chat(
                     hint,
                     opts={
@@ -2917,7 +2907,7 @@ class Agent:
                 task_refs=task_refs[:8],
                 delay_s=delay,
             )
-            asyncio.create_task(
+            spawn_background_task(
                 self.chat(
                     hint,
                     opts={
@@ -3000,7 +2990,7 @@ class Agent:
                 run_id=armed_run,
                 delay_s=delay,
             )
-            asyncio.create_task(
+            spawn_background_task(
                 self.chat(
                     hint,
                     opts={
@@ -3665,7 +3655,7 @@ class Agent:
         # 修 #2: retrigger 前查 inbox，把未读消息摘要拼进 hint
         hint = await self._enrich_hint_with_inbox(hint)
         log.info("open_task_retrigger", agent_id=self.id)
-        asyncio.create_task(
+        spawn_background_task(
             self.chat(
                 hint,
                 opts={
@@ -4098,7 +4088,7 @@ class Agent:
         if self._streaming_msg_id is not None:
             orphan_id = self._streaming_msg_id
             self._streaming_msg_id = None
-            asyncio.create_task(
+            spawn_background_task(
                 self._chat_msg.finalize_streaming_message(
                     self.id, orphan_id, None,
                     allow_agent_wide_fallback=False,

@@ -12,7 +12,6 @@ from __future__ import annotations
 import os
 import platform
 import shlex
-import sys
 import tempfile
 
 from fastapi import APIRouter, HTTPException, Query

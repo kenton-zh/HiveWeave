@@ -128,8 +128,8 @@ def collect_dispatch_facts(
         facts += _deliverable_file_facts(main_ws)
     if target_worktree and Path(target_worktree).is_dir():
         label = target_label or "目标工位"
-        ok, branch = _git(["rev-parse", "--abbrev-ref", "HEAD"], target_worktree,
-                          project_root=main_ws)
+        ok, _branch = _git(["rev-parse", "--abbrev-ref", "HEAD"], target_worktree,
+                           project_root=main_ws)
         if ok:
             facts += _worktree_git_facts(main_ws, target_worktree, label) if main_ws else []
             ok_u, untracked = _git(

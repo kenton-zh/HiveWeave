@@ -98,7 +98,9 @@ def broadcast_status(agent: Any, status: str, extra: dict | None = None) -> None
             )
             # 如果回调返回协程，不需要 await（fire-and-forget）
             if asyncio.iscoroutine(result):
-                asyncio.create_task(result)
+                from hiveweave.util.async_tasks import spawn_background_task
+
+                spawn_background_task(result, name=f"agent-{agent.id}-status-cb")
         except Exception:
             pass
 
@@ -117,7 +119,9 @@ def broadcast_stream_event(agent: Any, event: dict) -> None:
         try:
             result = agent._on_stream_event(agent.id, event)
             if asyncio.iscoroutine(result):
-                asyncio.create_task(result)
+                from hiveweave.util.async_tasks import spawn_background_task
+
+                spawn_background_task(result, name=f"agent-{agent.id}-stream-cb")
         except Exception as e:
             log.warning(
                 "agent_broadcast_failed", agent_id=agent.id, error=str(e)

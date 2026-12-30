@@ -233,7 +233,7 @@ async def enqueue_failed_audit(
             await execute_by_project(
                 project_id,
                 "UPDATE audit_retry SET attempts = ?, next_retry_at = ?, "
-                f"status = ?, updated_at = ? WHERE id = ?",
+                "status = ?, updated_at = ? WHERE id = ?",
                 [
                     attempts,
                     next_at,

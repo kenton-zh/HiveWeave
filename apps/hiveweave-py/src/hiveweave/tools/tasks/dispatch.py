@@ -4,8 +4,6 @@ Split from tools/task_tools.py (AI-friendly package layout). Behavior unchanged.
 """
 from __future__ import annotations
 
-import json
-import time
 from typing import Any
 
 import structlog
@@ -313,7 +311,6 @@ async def dispatch_task_tool(
         validate_dispatch_span,
         validate_executor_assignee,
     )
-    from hiveweave.services import task as _task_svc
 
     project_id = await _helpers.get_project_id(agent_id)
     if not project_id:

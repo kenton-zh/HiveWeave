@@ -14,7 +14,6 @@ from fastapi import APIRouter, HTTPException, Query
 import structlog
 
 from hiveweave.db import meta as meta_db
-from hiveweave.db import project as project_db
 from hiveweave.services.org import OrgService
 from hiveweave.services.work_log import WorkLogService
 from hiveweave.services.event_audit import event_audit

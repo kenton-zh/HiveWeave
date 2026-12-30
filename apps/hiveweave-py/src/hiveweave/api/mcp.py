@@ -64,8 +64,6 @@ async def _invalidate_server(name: str) -> None:
     超时），UI 请求最坏阻塞 30s×N——派发后台任务立即返回。
     """
     try:
-        import asyncio
-
         from hiveweave.services import mcp_supervisor
     except Exception:
         return  # supervisor 模块未落地，静默跳过
@@ -81,14 +79,14 @@ async def _invalidate_server(name: str) -> None:
                 "mcp_supervisor_invalidate_failed", server=name, error=str(e)
             )
 
-    asyncio.create_task(_run())
+    from hiveweave.util.async_tasks import spawn_background_task
+
+    spawn_background_task(_run(), name="mcp-sync")
 
 
 async def _invalidate_agent(agent_id: str) -> None:
     """绑定变更后 best-effort 触发 supervisor 按 agent 重同步（后台派发）。"""
     try:
-        import asyncio
-
         from hiveweave.services import mcp_supervisor
     except Exception:
         return  # supervisor 模块未落地，静默跳过
@@ -106,7 +104,9 @@ async def _invalidate_agent(agent_id: str) -> None:
                 error=str(e),
             )
 
-    asyncio.create_task(_run())
+    from hiveweave.util.async_tasks import spawn_background_task
+
+    spawn_background_task(_run(), name="mcp-sync")
 
 
 @router.get("/servers")
@@ -160,13 +160,13 @@ async def delete_server(name: str) -> dict:
         raise HTTPException(status_code=500, detail="Failed to delete MCP server")
     # 删除≠重同步：forget 直接摘工具表与状态，绑定 agent 不再见幽灵工具
     try:
-        import asyncio
-
         from hiveweave.services import mcp_supervisor
 
         forget = getattr(mcp_supervisor, "forget", None)
         if forget is not None:
-            asyncio.create_task(forget(name))
+            from hiveweave.util.async_tasks import spawn_background_task
+
+            spawn_background_task(forget(name), name=f"mcp-forget-{name}")
     except Exception as e:
         log.warning("mcp_supervisor_forget_failed", name=name, error=str(e))
     return {"ok": True, "name": name}

@@ -123,7 +123,7 @@ export function useChatSend(opts: {
         })
       );
     }
-    Promise.all(readers).then((urls) => {
+    void Promise.all(readers).then((urls) => {
       setImages((prev) => [...prev, ...urls].slice(0, 5));
     });
   }, []);
@@ -267,7 +267,7 @@ export function useChatSend(opts: {
       setIsStreaming(false);
       updateStreamDraft(null);
       updateProcessingAgent(sendingForAgentId, false);
-      loadMessagesFromDb(sendingForAgentId);
+      void loadMessagesFromDb(sendingForAgentId);
       releaseLockAndFinish(); // also clears streamAbortRef
     }, 300_000);
     const allToolsUsed = new Set<string>();
@@ -364,7 +364,7 @@ export function useChatSend(opts: {
           } catch {
             /* ignore */
           }
-          loadMessagesFromDb(sendingForAgentId);
+          void loadMessagesFromDb(sendingForAgentId);
           return;
         }
 
@@ -538,14 +538,14 @@ export function useChatSend(opts: {
               updateStreamDraft(null);
               updateProcessingAgent(sendingForAgentId, false);
               setRetryInfo(null);
-              loadMessagesFromDb(sendingForAgentId);
+              void loadMessagesFromDb(sendingForAgentId);
               releaseLockAndFinish();
             }, extraMs);
           } catch {
             /* ignore */
           }
         } else if (event.type === "queued_message") {
-          loadMessagesFromDb(sendingForAgentId);
+          void loadMessagesFromDb(sendingForAgentId);
         } else if (event.type === "done") {
           setThinkingElapsed(null);
           // turn 权威收口：若停止在途 → 确认「已停止」（§14.5 后端确认）。
@@ -664,7 +664,7 @@ export function useChatSend(opts: {
           // draft（结构化），下一 turn 的 message_id 重建 draft 自然交接。
           // erroredId 在入口捕获：fetch 往返间 draft 可能已换成新 turn 的。
           const erroredId = streamDraftRef.current?.assistantId;
-          loadMessagesFromDb(sendingForAgentId).then((ok) => {
+          void loadMessagesFromDb(sendingForAgentId).then((ok) => {
             const sessionMsgs =
               (useAppStore.getState().chatSessions[sendingForAgentId] as ChatMessage[] | undefined) ??
               [];
@@ -808,11 +808,11 @@ export function useChatSend(opts: {
         // loadMessagesFromDb 内部会守卫 no-op），改用裸拉取裁决，激活时
         // 顺带刷新会话视图。
         if (activeAgentIdRef.current === agent) {
-          loadMessagesFromDb(agent).then(async (ok) => {
+          void loadMessagesFromDb(agent).then(async (ok) => {
             check(ok && (await persistedInDb()));
           });
         } else {
-          persistedInDb().then(check);
+          void persistedInDb().then(check);
         }
       };
       window.setTimeout(reload, 300);

@@ -6,32 +6,27 @@ import os
 import shutil
 import time
 from pathlib import Path
-from typing import Any, List, TYPE_CHECKING
+from typing import Any, TYPE_CHECKING
 
 import structlog
 
 from .constants import (
     CHECKPOINT_PREFIX,
     GENERATED_FILES,
-    GIT_TIMEOUT,
     GITIGNORE_GENERATED_ENTRIES,
     detect_engine_gitignore_entries,
-    QUARANTINE_DIR,
     TRACKED_WS_DIRS,
     WORKTREE_DIR,
     _RELOCATION_SUFFIXES,
-    _WT_LIST_RE,
     _create_locks,
     _create_locks_guard,
     is_generated_path,
     is_regenerable_path,
     WT_STALE_PATH_RELOCATED,
 )
-from .conflict_markers import _reject_if_markers_landed, scan_conflict_markers
 from .git_cmd import (
     _current_branch,
     _git,
-    _resolve_base_branch,
     git_worktree_add_recorded,
     merge_in_progress,
     unmerged_paths,
@@ -99,24 +94,11 @@ from .git_identity import (
     PLATFORM_NAME,
     agent_identity_args,
 )
-from .merge_support import (
-    _auto_checkpoint_dirty_target,
-    _merge_failure_result,
-    parse_untracked_overwrite,
-    quarantine_untracked_on_target,
-)
-from .naming import _branch_name, _slugify, compute_branch_name
+from .naming import compute_branch_name
 from .paths import (
     _force_clear_path,
     _has_git,
-    _is_bound_worktree_basename,
-    _worktree_binding_under_project,
     _worktree_path,
-)
-from .porcelain import (
-    _porcelain_non_hiveweave_dirty,
-    _porcelain_tracked_dirty,
-    _target_worktree_is_dirty,
 )
 
 log = structlog.get_logger(__name__)
@@ -349,7 +331,7 @@ Gemfile.lock -text
 
         # 把现有项目文件 commit 到 main 分支
         await _git(["add", "-A"], workspace_path)
-        ok, out = await _git(
+        ok, _out = await _git(
             ["commit", "-m", "initial: project files imported by HiveWeave"],
             workspace_path,
         )
@@ -906,7 +888,9 @@ Gemfile.lock -text
                         worktree=worktree_path, error=str(e),
                     )
 
-            asyncio.create_task(_bg())
+            from hiveweave.util.async_tasks import spawn_background_task
+
+            spawn_background_task(_bg(), name="acl-worktree-grant")
         except Exception as e:
             log.warning(
                 "acl_sandbox_worktree_grant_spawn_failed",

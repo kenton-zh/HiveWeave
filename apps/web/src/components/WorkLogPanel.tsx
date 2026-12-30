@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo } from "react";
+import { useState, useEffect, useMemo } from "react";
 import EmptyState from "./EmptyState";
 import { Slide } from "./animate-ui/primitives/effects/slide";
 import { FileText } from "lucide-react";
@@ -152,133 +152,6 @@ function ToolEntry({ entry }: { entry: ActivityEntry }) {
               <span className="text-g-green">result: </span>{result}
             </div>
           )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function ConversationCard({ conv }: { conv: Conversation }) {
-  const [expanded, setExpanded] = useState(conv.isLive);
-  const hasError = conv.events.some((e) => e.type === "error");
-  const toolCount = conv.events.filter((e) => e.type === "tool_use").length;
-
-  // Cross-deltaId merge + LLM cumulative-chunk dedup. See mergeAcrossDeltaIds.
-  const mergedText = useMemo(() => mergeAcrossDeltaIds(conv.events, "text_delta", "text"), [conv.events]);
-  const mergedThinking = useMemo(() => mergeAcrossDeltaIds(conv.events, "thinking_delta", "thinking"), [conv.events]);
-
-  const firstLine = (mergedText || mergedThinking).replace(/\n+/g, " ").trim();
-  const preview = firstLine.length > 120 ? firstLine.slice(0, 120) + "…" : firstLine;
-  const hasThinking = !!mergedThinking;
-  const hasText = !!mergedText;
-
-  const durationMs = conv.endTime - conv.startTime;
-  const durationStr = durationMs > 1000 ? `${(durationMs / 1000).toFixed(1)}s` : "";
-
-  return (
-    <div className="border-b border-g-border/30">
-      {/* Header — always visible */}
-      <div
-        className="flex items-start gap-2 px-4 py-2 cursor-pointer hover:bg-g-bg-soft/70 transition-colors"
-        onClick={() => setExpanded(!expanded)}
-      >
-        {/* Agent name + status dot */}
-        <div className="flex items-center gap-1.5 shrink-0 mt-0.5">
-          <span className={`w-1.5 h-1.5 rounded-full ${conv.isLive ? "bg-g-green-vivid animate-pulse" : hasError ? "bg-g-red-vivid" : "bg-g-fg-3"}`} />
-          <span className="text-[11px] font-medium text-g-fg whitespace-nowrap">{conv.agentName}</span>
-        </div>
-
-        {/* Preview content */}
-        <div className="min-w-0 flex-1">
-          <div className="text-[11px] text-g-fg-3 truncate leading-relaxed">
-            {preview || (conv.isLive ? "正在处理…" : "")}
-          </div>
-        </div>
-
-        {/* Badges */}
-        <div className="flex items-center gap-1 shrink-0 mt-0.5">
-          {hasThinking && <span className="text-[10px] px-1 py-0.5 rounded-gm bg-g-purple-vivid/10 text-g-purple">思考</span>}
-          {toolCount > 0 && <span className="text-[10px] px-1 py-0.5 rounded-gm bg-g-yellow-vivid/10 text-g-yellow">{toolCount}工具</span>}
-          {hasText && <span className="text-[10px] px-1 py-0.5 rounded-gm bg-g-blue-vivid/10 text-g-blue">输出</span>}
-          {durationStr && <span className="text-[10px] text-g-fg-4">{durationStr}</span>}
-        </div>
-
-        <span className="text-[10px] text-g-fg-4 shrink-0 mt-0.5">{formatClock(conv.startTime)}</span>
-        <span className="text-[10px] text-g-fg-4 shrink-0 mt-0.5">{expanded ? "▲" : "▼"}</span>
-      </div>
-
-      {/* Expanded content — full conversation */}
-      {expanded && (
-        <div className="px-4 pb-2 space-y-1.5">
-          {/* Thinking block */}
-          {mergedThinking && (
-            <ThinkingBlock content={mergedThinking} />
-          )}
-
-          {/* Events in order */}
-          {conv.events
-            .filter((e) => e.type === "tool_use" || e.type === "tool_result")
-            .map((e, i) => (
-              <ToolEntry key={`tool-${i}`} entry={e} />
-            ))}
-
-          {/* Text output block */}
-          {mergedText && (
-            <div className="ml-3 border-l border-g-blue-vivid/20 pl-2">
-              <div className="flex items-center gap-1.5">
-                <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-gm bg-g-blue-vivid/10 text-g-blue shrink-0">输出</span>
-              </div>
-              <div className="mt-1 text-[11px] text-g-fg leading-relaxed whitespace-pre-wrap break-words max-h-64 overflow-y-auto">
-                {mergedText}
-              </div>
-            </div>
-          )}
-
-          {/* Error */}
-          {conv.events.filter((e) => e.type === "error").map((e, i) => (
-            <div key={`err-${i}`} className="ml-3 border-l border-g-red-vivid/20 pl-2">
-              <div className="flex items-center gap-1.5">
-                <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-gm bg-g-red-vivid/10 text-g-red shrink-0">错误</span>
-              </div>
-              <div className="mt-1 text-[11px] text-g-red leading-relaxed">
-                {e.errorMessage}
-              </div>
-            </div>
-          ))}
-
-          {/* Done marker */}
-          {!conv.isLive && !hasError && (
-            <div className="flex items-center gap-1.5 ml-3">
-              <span className="text-[10px] px-1.5 py-0.5 rounded-gm bg-g-green-vivid/10 text-g-green">完成</span>
-              <span className="text-[10px] text-g-fg-4">{formatTime(conv.endTime)}</span>
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function ThinkingBlock({ content }: { content: string }) {
-  const [expanded, setExpanded] = useState(false);
-
-  return (
-    <div className="ml-3 border-l border-g-purple-vivid/20 pl-2">
-      <div
-        className="flex items-center gap-1.5 cursor-pointer hover:bg-g-purple-vivid/5 rounded-gm px-1 -mx-1 transition-colors"
-        onClick={() => setExpanded(!expanded)}
-      >
-        <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-gm bg-g-purple-vivid/10 text-g-purple shrink-0">思考</span>
-        {!expanded && (
-          <span className="text-[11px] text-g-fg-3 truncate flex-1">
-            {content.slice(0, 120)}{content.length > 120 ? "…" : ""}
-          </span>
-        )}
-        <span className="text-[10px] text-g-fg-4 shrink-0">{expanded ? "▲" : "▼"}</span>
-      </div>
-      {expanded && (
-        <div className="mt-1 text-[11px] text-g-fg-3 leading-relaxed whitespace-pre-wrap break-words max-h-48 overflow-y-auto bg-g-bg-soft rounded-gm px-2 py-1.5">
-          {content}
         </div>
       )}
     </div>
@@ -555,7 +428,7 @@ function WorkLogPanel({ agentId }: { agentId: string | null }) {
       }
     }
 
-    fetchLogs();
+    void fetchLogs();
   }, [agentId, isOpen]);
 
   if (!agentId) {

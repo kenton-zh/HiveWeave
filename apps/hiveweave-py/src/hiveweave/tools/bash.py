@@ -32,7 +32,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
@@ -41,6 +41,9 @@ from hiveweave.util.subprocess_decode import decode_subprocess_output
 from hiveweave.util.tree_label import cwd_display, tree_tag
 from hiveweave.tools.fact_positions import classify_error_text
 from hiveweave.tools.result import finalize_fact_dict
+
+if TYPE_CHECKING:
+    from hiveweave.services.command_guard import GuardVerdict
 # F5（2026-09-17）：spawn 面事实的**唯一登记点**（决策面 + 加固面 + 执行面）。
 # 上方 `_SHELL_FACT_FLAG_KEYS` 从此派生 —— 新增一种事实只在 policy 登记一次。
 from hiveweave.services.acl_sandbox.policy import (
@@ -241,7 +244,7 @@ _ACCESS_DENIED_RE = re.compile(
     # F1（#18 审计后半，2026-09-16）：**受限沙箱里 EPERM 的主频是文件锁/共享缓存
     # unlink**（仓内 46 分钟税先例）—— 而那类失败的正确处方正是本提示（换 cache
     # 目录 / 换 fresh temp）。此前不认 EPERM ⇒ 那批连锚点提示都拿不到。
-    r"EPERM|operation\s+not\s+permitted)",
+    r"\bEPERM\b|operation\s+not\s+permitted)",
     re.IGNORECASE,
 )
 
@@ -4877,4 +4880,3 @@ async def run_command_tool(params: RunCommandParams, agent_id: str, workspace: s
         streak_hint=_streak_hint,
         fact_flags=_ff or None,
     )
-

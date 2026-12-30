@@ -132,8 +132,6 @@ def _stash_bytes(src: Path, dest: Path) -> int:
         for chunk in iter(lambda: fin.read(256 * 1024), b""):
             fout.write(chunk)
             written += len(chunk)
-    with open(tmp, "rb") as fchk:  # 兜底：按实际长度收尾（防读侧比写侧长）
-        pass
     os.truncate(tmp, written)
     os.replace(tmp, dest)  # 原子落定；此处 ``dest`` 无句柄，故 Windows 也成功
     return written

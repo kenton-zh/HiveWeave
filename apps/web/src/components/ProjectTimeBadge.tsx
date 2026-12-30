@@ -73,7 +73,7 @@ export default function ProjectTimeBadge({ projectId }: Props) {
 
     void poll();
     // 30s resync — keeps drift bounded if the server time changes (e.g. pause/resume)
-    const resyncId = window.setInterval(poll, 30_000);
+    const resyncId = window.setInterval(() => { void poll(); }, 30_000);
     // 1s local tick — pure JS, no HTTP
     const tickId = window.setInterval(() => apply(Math.floor(Date.now() / 1000)), 1000);
 

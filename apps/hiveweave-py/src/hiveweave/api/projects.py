@@ -959,7 +959,9 @@ async def create_project(body: ProjectCreate) -> dict:
                     workspace=str(ws), error=str(e),
                 )
 
-        asyncio.create_task(_bg_acl_grant())
+        from hiveweave.util.async_tasks import spawn_background_task
+
+        spawn_background_task(_bg_acl_grant(), name="acl-project-grant")
     except Exception as e:
         log.warning("acl_sandbox_project_grant_spawn_failed",
                     workspace=str(ws), error=str(e))
@@ -968,8 +970,11 @@ async def create_project(body: ProjectCreate) -> dict:
     # 失败仅告警不阻断创建；gitignore 兜底条目 + 解释器定位由 venv_setup 提供）。
     try:
         from hiveweave.services.venv_setup import ensure_project_venv_async
+        from hiveweave.util.async_tasks import spawn_background_task
 
-        asyncio.create_task(ensure_project_venv_async(str(ws)))
+        spawn_background_task(
+            ensure_project_venv_async(str(ws)), name="project-venv-init"
+        )
     except Exception as e:
         log.warning("project_venv_init_spawn_failed",
                     workspace=str(ws), error=str(e))
@@ -1329,7 +1334,6 @@ async def _do_update_project(project_id: str, body: ProjectUpdate) -> dict:
     meta = await _fetch_project_meta(project_id)
     if meta:
         row_dict.update({k: v for k, v in meta.items() if k != "project_id"})
-    active_id = await _get_active_project_id()
     return {"project": _project_response(row_dict) if updated else {}}
 
 
@@ -1354,7 +1358,6 @@ async def _deferred_cleanup_hiveweave(hw_dir: str, project_id: str) -> None:
     重试策略：每 15 秒一次，持续 5 分钟（共 20 次）。
     """
     import shutil as _shutil
-    import os as _os
     from pathlib import Path as _Path
 
     hw = _Path(hw_dir)
@@ -1557,7 +1560,6 @@ async def delete_project(project_id: str) -> dict:
             import gc
             import shutil
             import stat
-            import time as _time
 
             def _on_error(func, path, exc_info):
                 """强制删除：去除只读属性后重试。重试失败则抛异常（不吞）。"""
@@ -1582,7 +1584,9 @@ async def delete_project(project_id: str) -> dict:
                 except Exception as e:
                     _rmtree_err = str(e)
                     if attempt < 2:
-                        _time.sleep(2.0)  # 延长等待，给 Windows 足够时间释放文件锁
+                        # 延长等待，给 Windows 足够时间释放文件锁（异步端点里
+                        # 阻塞 sleep 会冻住整个 event loop）
+                        await asyncio.sleep(2.0)
                         gc.collect()       # 每次重试前再 GC 一次
                     else:
                         log.warning("delete_hiveweave_dir_failed",
@@ -1630,8 +1634,11 @@ async def delete_project(project_id: str) -> dict:
 
                 # 启动后台延迟清理任务：文件锁会在连接释放后解除
                 # 持续重试 5 分钟，每 15 秒一次
-                asyncio.create_task(
-                    _deferred_cleanup_hiveweave(str(hw_dir), project_id)
+                from hiveweave.util.async_tasks import spawn_background_task
+
+                spawn_background_task(
+                    _deferred_cleanup_hiveweave(str(hw_dir), project_id),
+                    name=f"deferred-cleanup-{project_id[:8]}",
                 )
 
                 return {
@@ -2017,4 +2024,3 @@ async def update_project_goals(project_id: str, body: CharterGoalsUpdate) -> dic
 @router.post("/{project_id}/goals")
 async def update_project_goals_post(project_id: str, body: CharterGoalsUpdate) -> dict:
     return await update_project_goals(project_id, body)
-

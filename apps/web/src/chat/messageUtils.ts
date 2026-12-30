@@ -411,7 +411,7 @@ function normalizeAttachments(raw: unknown): AttachmentRef[] | undefined {
     // 这里纵深兜底）。
     const safeName =
       typeof name === "string" && name.trim()
-        ? name.trim().split(/[\/]/).pop() || "unnamed"
+        ? name.trim().split("/").pop() || "unnamed"
         : "unnamed";
     out.push({
       kind,

@@ -122,7 +122,7 @@ function OrgTree() {
         if (mounted) setRoots([]);
       }
     }
-    fetchTree();
+    void fetchTree();
     return () => {
       mounted = false;
     };
@@ -189,9 +189,9 @@ function OrgTree() {
 
     const jitter = () => 15000 + Math.random() * 2000 - 1000;
 
-    pollComms();
-    const t1 = setTimeout(() => pollPings(), 200);
-    const t2 = setTimeout(() => pollAlarms(), 400);
+    void pollComms();
+    const t1 = setTimeout(() => { void pollPings(); }, 200);
+    const t2 = setTimeout(() => { void pollAlarms(); }, 400);
 
     let commsTimer: ReturnType<typeof setTimeout>;
     let pingsTimer: ReturnType<typeof setTimeout>;
@@ -199,19 +199,19 @@ function OrgTree() {
 
     function scheduleComms() {
       commsTimer = setTimeout(() => {
-        pollComms();
+        void pollComms();
         scheduleComms();
       }, jitter());
     }
     function schedulePings() {
       pingsTimer = setTimeout(() => {
-        pollPings();
+        void pollPings();
         schedulePings();
       }, jitter());
     }
     function scheduleAlarms() {
       alarmsTimer = setTimeout(() => {
-        pollAlarms();
+        void pollAlarms();
         scheduleAlarms();
       }, jitter());
     }

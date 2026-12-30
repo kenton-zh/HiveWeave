@@ -81,9 +81,9 @@ export default function ModelConfigPage({ onClose }: Props) {
   }, []);
 
   useEffect(() => {
-    loadModels();
-    loadTierConfig();
-    loadImageGenConfig();
+    void loadModels();
+    void loadTierConfig();
+    void loadImageGenConfig();
   }, [loadModels, loadTierConfig, loadImageGenConfig]);
 
   const confirmDelete = async () => {
@@ -205,7 +205,7 @@ export default function ModelConfigPage({ onClose }: Props) {
           }
           onSaved={() => {
             setFormMode(null);
-            loadModels();
+            void loadModels();
           }}
           onClose={() => setFormMode(null)}
         />

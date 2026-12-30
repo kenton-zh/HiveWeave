@@ -3,7 +3,6 @@
  * World dimensions, desk layout, role colours, asset descriptors.
  */
 
-import * as PIXI from "pixi.js";
 import type { AgentVisualState, DeskSlot } from "./types";
 
 // ── World ─────────────────────────────────────────────────────────

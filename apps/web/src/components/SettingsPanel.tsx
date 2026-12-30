@@ -78,7 +78,7 @@ export default function SettingsPanel({ onClose }: { onClose: () => void }) {
   };
 
   useEffect(() => {
-    refresh();
+    void refresh();
   }, []);
 
   const toggleUnattended = async (pid: string) => {

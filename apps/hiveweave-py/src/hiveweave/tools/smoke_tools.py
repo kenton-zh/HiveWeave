@@ -80,7 +80,7 @@ async def run_smoke_tool(
         )
 
     result, freeze = await run_service_smoke_clause(
-        clause, workspace_root=workspace, frozen=contract.get("smoke_freeze")
+        clause, workspace_root=workspace, frozen=(contract or {}).get("smoke_freeze")
     )
     # 冻结信息持久化（首次验证时间点），submit 门禁用同一份做防篡改比对
     if freeze:
@@ -108,12 +108,12 @@ async def run_smoke_tool(
 
 
 def _ok(text: str) -> Any:
-    from hiveweave.tools.executor import ToolResult
+    from hiveweave.tools.result import ToolResult
 
     return ToolResult.ok(text)
 
 
 def _err(text: str) -> Any:
-    from hiveweave.tools.executor import ToolResult
+    from hiveweave.tools.result import ToolResult
 
     return ToolResult.err(text)

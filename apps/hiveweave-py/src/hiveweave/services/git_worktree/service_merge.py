@@ -1,31 +1,22 @@
 """GitWorktreeService merge mixin."""
 from __future__ import annotations
 
-import asyncio
 import os
 import re
 import shutil
 import time
 from pathlib import Path
-from typing import Any, List, TYPE_CHECKING
+from typing import Any, TYPE_CHECKING
 
 import structlog
 
 from .constants import (
-    CHECKPOINT_PREFIX,
-    GENERATED_FILES,
-    GIT_TIMEOUT,
-    WORKTREE_DIR,
-    _RELOCATION_SUFFIXES,
-    _WT_LIST_RE,
-    _create_locks,
-    _create_locks_guard,
     WT_HUSK_REPAIR_REFUSED,
     WT_HUSK_REPAIR_REGAINED,
     WT_HUSK_REPAIR_RM_LOCKED,
     WT_HUSK_REPAIR_ADD_FAILED,
 )
-from .conflict_markers import _reject_if_markers_landed, scan_conflict_markers
+from .conflict_markers import _reject_if_markers_landed
 from .git_identity import agent_identity_args
 from .git_cmd import (
     _current_branch,
@@ -38,24 +29,18 @@ from .git_cmd import (
     unmerged_paths,
 )
 from .merge_support import (
-    _auto_checkpoint_dirty_target,
     _merge_failure_result,
     classify_main_dirt,
     parse_untracked_overwrite,
     quarantine_untracked_on_target,
     restore_regenerable_dirt_or_reject,
 )
-from .naming import _branch_name, _slugify, compute_branch_name
+from .naming import _branch_name, compute_branch_name
 from .paths import (
-    _force_clear_path,
     _has_git,
     _is_bound_worktree_basename,
     _worktree_binding_under_project,
     _worktree_path,
-)
-from .porcelain import (
-    _porcelain_non_hiveweave_dirty,
-    _porcelain_tracked_dirty,
 )
 from .reconcile import _try_reattach_worktree
 
@@ -193,6 +178,8 @@ class MergeMixin:
         # Provided by the LifecycleMixin composed into GitWorktreeService.
         # Declared here so mypy can resolve the cross-mixin reference.
         delete: Any
+        reattach_if_detached: Any
+        release_task_branch: Any
 
     async def _resolve_agent_branch(self, workspace_path: str, short_id: str,
                                     task_name: str | None,
@@ -1092,7 +1079,7 @@ class MergeMixin:
             )
             await _publish_merge_landed(
                 workspace_path, short_id, branch=branch, target=target_branch,
-                hash_=await _target_tip_short(workspace_path, target_branch),
+                hash_=await _target_tip_short(workspace_path, target_branch) or "",
             )
             return {
                 "success": True,
@@ -1550,7 +1537,7 @@ async def auto_submit_running_task_after_merge(
         tid = t.get("id")
         if not tid:
             continue
-        evidence = {
+        evidence: dict[str, Any] = {
             "merged_by": merged_by,
             "merge_commit": merge_commit,
             "merged_at": now_ms,

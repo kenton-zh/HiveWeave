@@ -79,7 +79,8 @@ async def _query(project_id: str, sql: str, params: list[Any] | None = None):
     cursor = await conn.execute(sql, params or [])
     rows = await cursor.fetchall()
     cols = [d[0] for d in cursor.description] if cursor.description else []
-    return [dict(zip(cols, r)) for r in rows]
+    # 列数与行值数不一致是 schema/查询坏了；strict 让它在源头炸，不静默截断
+    return [dict(zip(cols, r, strict=True)) for r in rows]
 
 
 async def _execute(project_id: str, sql: str, params: list[Any] | None = None):

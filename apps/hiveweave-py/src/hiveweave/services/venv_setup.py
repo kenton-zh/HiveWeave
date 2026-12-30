@@ -177,6 +177,13 @@ async def install_project_deps_async(
         }
     if not ok_deps:
         return {"ok": True, "exit": 0, "output": "", "reason": "no deps"}
+    if workspace is None:
+        return {
+            "ok": False,
+            "exit": None,
+            "output": "",
+            "reason": "workspace path missing",
+        }
     venv_dir = project_venv_dir(workspace)
     if not _venv_python(venv_dir).exists():
         return {

@@ -189,7 +189,7 @@ export function streamChat(
   } else {
     if (channel) {
       dbg("ws", `channel state=${channel.state}, leaving old channel for ${agentId}`);
-      try { channel.leave(); } catch {}
+      try { channel.leave(); } catch { /* channel already closed */ }
       _agentChannels.delete(agentId);
       _agentJoinPromises.delete(agentId);
     }
@@ -249,7 +249,7 @@ export function pushInsert(
     return;
   }
   if (channel) {
-    try { channel.leave(); } catch {}
+    try { channel.leave(); } catch { /* channel already closed */ }
     _agentChannels.delete(agentId);
     _agentJoinPromises.delete(agentId);
   }
@@ -373,7 +373,7 @@ export function joinAgentChannel(agentId: string): Promise<void> {
   }
 
   if (existing) {
-    try { existing.leave(); } catch {}
+    try { existing.leave(); } catch { /* channel already closed */ }
     _agentChannels.delete(agentId);
     _agentJoinPromises.delete(agentId);
   }
@@ -397,7 +397,7 @@ export function leaveAgentChannel(agentId: string) {
   if (channel) {
     // BUG-034: 不再发送 cancel — 切换 agent 时不应停止后台 agent 的
     // LLM 流。Agent 会继续运行，用户可以随时切回来查看结果。
-    try { channel.leave(); } catch {}
+    try { channel.leave(); } catch { /* channel already closed */ }
     _agentChannels.delete(agentId);
   }
   _agentJoinPromises.delete(agentId);

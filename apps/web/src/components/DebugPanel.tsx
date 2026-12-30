@@ -1,7 +1,7 @@
 import EmptyState from "./EmptyState";
 import { Terminal } from "lucide-react";
 import { useState, useEffect, useRef } from "react";
-import { useAppStore, type DebugLogEntry } from "../store";
+import { useAppStore } from "../store";
 
 const CATEGORY_COLORS: Record<string, string> = {
   api: "text-g-blue",

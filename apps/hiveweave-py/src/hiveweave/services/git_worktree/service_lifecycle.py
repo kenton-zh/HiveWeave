@@ -1,8 +1,6 @@
 """GitWorktreeService lifecycle mixin (rollback / delete / list / info)."""
 from __future__ import annotations
 
-import asyncio
-import os
 import shutil
 import time
 from pathlib import Path
@@ -12,16 +10,10 @@ import structlog
 
 from .constants import (
     CHECKPOINT_PREFIX,
-    GENERATED_FILES,
-    GIT_TIMEOUT,
     QUARANTINE_DIR,
     WORKTREE_DIR,
-    _RELOCATION_SUFFIXES,
     _WT_LIST_RE,
-    _create_locks,
-    _create_locks_guard,
 )
-from .conflict_markers import _reject_if_markers_landed, scan_conflict_markers
 from .git_anchor import clear_gitdir_identity_if_gone, is_anchor_refusal
 from hiveweave.services.acl_sandbox.service import unlock_git_lockdown
 
@@ -44,24 +36,9 @@ def _unlock_git_lockdown(project_root: str) -> None:
 
 
 from .git_cmd import _current_branch, _git, _resolve_base_branch
-from .merge_support import (
-    _auto_checkpoint_dirty_target,
-    _merge_failure_result,
-    parse_untracked_overwrite,
-    quarantine_untracked_on_target,
-)
-from .naming import _branch_name, _slugify, compute_branch_name
+from .naming import _branch_name, compute_branch_name
 from .paths import (
-    _force_clear_path,
     _has_git,
-    _is_bound_worktree_basename,
-    _worktree_binding_under_project,
-    _worktree_path,
-)
-from .porcelain import (
-    _porcelain_non_hiveweave_dirty,
-    _porcelain_tracked_dirty,
-    _target_worktree_is_dirty,
 )
 
 log = structlog.get_logger(__name__)

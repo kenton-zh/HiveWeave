@@ -19,7 +19,6 @@ from __future__ import annotations
 import time
 import uuid
 from pathlib import Path
-from typing import Any
 
 import structlog
 
@@ -84,7 +83,11 @@ async def _notify_authorized_party(
 
         recipient = None
         try:
-            ceo = await OrgService().get_agent_by_role(project_id, "ceo")
+            ceo = (
+                await OrgService().get_agent_by_role(project_id, "ceo")
+                if project_id
+                else None
+            )
             recipient = (ceo or {}).get("id")
         except Exception:
             recipient = None

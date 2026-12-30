@@ -21,6 +21,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from dataclasses import dataclass
@@ -76,7 +77,6 @@ async def _persist(fact: Fact) -> None:
     try:
         from hiveweave.db import meta as meta_db
         from hiveweave.db.project import (
-            execute_by_project,
             get_workspace_write_lock,
             ensure_project_db,
         )

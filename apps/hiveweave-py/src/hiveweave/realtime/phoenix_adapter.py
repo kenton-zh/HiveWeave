@@ -31,15 +31,14 @@ from __future__ import annotations
 import asyncio
 import json
 import secrets
-import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 import structlog
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 
 from hiveweave.config import settings
-from hiveweave.realtime.event_bus import StatusEventBus, status_event_bus
+from hiveweave.realtime.event_bus import status_event_bus
 
 # 展示截断阈值唯一来源（agents/constants.py）——realtime 只依赖常量，
 # 无环（constants 不 import 任何 hiveweave 模块）。

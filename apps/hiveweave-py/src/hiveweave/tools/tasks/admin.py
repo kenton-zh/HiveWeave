@@ -4,12 +4,10 @@ Split from tools/task_tools.py (AI-friendly package layout). Behavior unchanged.
 """
 from __future__ import annotations
 
-import json
 import time
-from typing import Any
 
 import structlog
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 from hiveweave.services import task as _task_svc
 from hiveweave.tools.base import tool

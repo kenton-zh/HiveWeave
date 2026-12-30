@@ -62,7 +62,7 @@ class OFFTURN_STATE(StrEnum):
     SUBAGENT_FAILED = "SUBAGENT_FAILED"
     BASH_DONE = "BASH_DONE"
     BASH_FAILED = "BASH_FAILED"
-    VERIFIER_PASS = "VERIFIER_PASS"
+    VERIFIER_PASS = "VERIFIER_PASS"  # noqa: S105
     VERIFIER_FAIL = "VERIFIER_FAIL"
     VERIFIER_ESCALATED = "VERIFIER_ESCALATED"
 
@@ -183,7 +183,7 @@ async def await_even_if_cancelled(aw: Awaitable[_T]) -> _T:
     task, then restore cancellation so the job still surfaces
     CancelledError to join/reap.
     """
-    task = aw if isinstance(aw, asyncio.Task) else asyncio.create_task(aw)
+    task = aw if isinstance(aw, asyncio.Task) else asyncio.ensure_future(aw)
     current = asyncio.current_task()
     try:
         return await asyncio.shield(task)

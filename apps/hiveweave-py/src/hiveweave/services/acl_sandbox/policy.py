@@ -364,7 +364,7 @@ def resolve_policy(
         boundary_root=root,
         project_root=project,
         write_sids=build_write_sids(
-            root, project, temp_sid_str, extra_paths, venv_sid_str
+            root, project, temp_sid_str, tuple(extra_paths), venv_sid_str
         ),
         temp_dir=temp_dir,
         temp_sid=temp_sid_str,

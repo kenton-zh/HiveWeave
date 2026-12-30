@@ -173,7 +173,6 @@ TOOL_CAPABILITY: dict[str, frozenset[Capability]] = {
     # 无 TOOL_CAPABILITY 映射，CEO 无 bash 硬门被绕过）
     "start_dev_server": frozenset({Capability.BASH_SHELL}),
     "stop_dev_server": frozenset({Capability.BASH_SHELL}),
-    "stop_processes_for_worktree": frozenset({Capability.BASH_SHELL}),
     # E11 python_script 是执行通道：native 路径 create_subprocess_exec 直传
     # argv、不经 command_guard —— 留在映射外即可用
     # `script="subprocess.run(['icacls',...])"` 一行绕过 bash 硬门（42 轮

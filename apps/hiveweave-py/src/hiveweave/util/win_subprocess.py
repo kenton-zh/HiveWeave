@@ -477,7 +477,10 @@ def hidden_run(*args: Any, **kwargs: Any) -> Any:
     guard = _pop_disk_guard(kwargs)
     if guard:
         disk_guard_precheck(kwargs)
-    return subprocess.run(*args, **_with_hidden_startupinfo(kwargs))
+    check = kwargs.pop("check", False)
+    return subprocess.run(
+        *args, check=check, **_with_hidden_startupinfo(kwargs)
+    )
 
 
 def hidden_popen(*args: Any, **kwargs: Any) -> Any:

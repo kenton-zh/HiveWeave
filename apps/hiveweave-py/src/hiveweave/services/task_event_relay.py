@@ -26,8 +26,6 @@ import time
 
 import structlog
 
-from hiveweave.db import meta as meta_db
-from hiveweave.db.project import ensure_project_db
 from hiveweave.services.inbox import InboxService
 
 log = structlog.get_logger(__name__)

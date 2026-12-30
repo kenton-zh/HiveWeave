@@ -1173,7 +1173,11 @@ class GameTimeService:
         breaks = await wait_contract_service.break_wait_cycles(
             project_id,
             resolve_ref,
-            parent_map={a.get("id"): a.get("parent_id") for a in agents if a.get("id")},
+            parent_map={
+                str(a["id"]): str(a["parent_id"])
+                for a in agents
+                if a.get("id") and a.get("parent_id")
+            },
         )
         now_ms = int(time.time() * 1000)
         state = _states.get(project_id)
@@ -1331,7 +1335,12 @@ class GameTimeService:
                     st = _states.get(pid)
                     if st is not None:
                         st.get("armed_wait_ids", set()).discard(wait_id)
-                    asyncio.create_task(self._on_wait_timer(pid, wait_id))
+                    from hiveweave.util.async_tasks import spawn_background_task
+
+                    spawn_background_task(
+                        self._on_wait_timer(pid, wait_id),
+                        name=f"wait-timer-{wait_id[:8]}",
+                    )
                 return _cb
 
             timers.append(loop.call_later(delay, _make_cb(project_id, wid)))
@@ -1411,7 +1420,7 @@ class GameTimeService:
         ts = TaskService()
         tasks = await ts.list_tasks(project_id)
         agents = await OrgService().list_agents(project_id)
-        by_id = {a.get("id"): a for a in agents if a.get("id")}
+        by_id: dict[str, dict] = {str(a["id"]): a for a in agents if a.get("id")}
 
         def _cooled(key: str, window: int) -> bool:
             last = cooldowns.get(key) or 0
@@ -1878,8 +1887,6 @@ class GameTimeService:
                     log.warning("alarm_script_blocked", alarm_id=alarm["id"], reason=reason)
                     # 跳过脚本执行，继续后续 inbox 通知
                 else:
-                    safe_env = filtered_environ()
-
                     # Security: 用 create_subprocess_exec + shlex.split 取代
                     # create_subprocess_shell，避免 shell=True 的 prompt injection
                     # 风险（agent 可控的 script_command 不再经 shell 解释）。
@@ -1901,7 +1908,7 @@ class GameTimeService:
                             alarm_id=alarm["id"],
                         )
                     else:
-                        stdout = stderr = b""
+                        _stdout = stderr = b""
                         rc = None
                         # P1 (spec §5.7)：alarm 收编进 ACL 沙箱（项目根边界）。
                         # 顺带修复现状缺陷：native 路径继承后端 cwd（HiveWeave
@@ -1984,9 +1991,9 @@ class GameTimeService:
                             )
                             sres = routed.result
                             if routed.native:
-                                stdout, stderr, rc = sres
+                                _stdout, stderr, rc = sres
                             else:
-                                stdout = (sres.get("stdout") or "").encode()
+                                _stdout = (sres.get("stdout") or "").encode()
                                 stderr = (sres.get("stderr") or "").encode()
                                 rc = sres.get("exit_code")
                         if rc not in (0, None):
@@ -2200,8 +2207,8 @@ class GameTimeService:
                     from_agent_id="system",
                     to_agent_id=aid,
                     message=(
-                        f"[ACTIVATION] You are now active. "
-                        f"Review your tasks via get_tasks and begin work."
+                        "[ACTIVATION] You are now active. "
+                        "Review your tasks via get_tasks and begin work."
                     ),
                     message_type="task",
                     wake=True,

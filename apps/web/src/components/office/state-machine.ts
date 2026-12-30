@@ -52,7 +52,7 @@ export type TransitionHook = (from: AgentVisualState, to: AgentVisualState) => v
 
 // ── Machine ───────────────────────────────────────────────────────
 
-const PRIORITY: AgentVisualState[] = ["alert", "talking", "working", "idle"];
+const _PRIORITY: AgentVisualState[] = ["alert", "talking", "working", "idle"];
 
 export class AgentStateMachine {
   private _current: AgentVisualState = "idle";

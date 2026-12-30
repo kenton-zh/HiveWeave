@@ -11,9 +11,11 @@
 from __future__ import annotations
 
 import itertools
+import math
 import os
 import time
 import uuid
+from typing import ClassVar
 
 import structlog
 
@@ -57,7 +59,7 @@ def _normalize_price(value) -> float | None:
         v = float(value)
     except (TypeError, ValueError) as e:
         raise InvalidModelConfig(f"价格须为数值（USD/1M tokens），实得 {value!r}") from e
-    if v != v or v in (float("inf"), float("-inf")):
+    if not math.isfinite(v):
         raise InvalidModelConfig(f"价格须为有限数值，实得 {value!r}")
     if v < 0:
         raise InvalidModelConfig(f"价格不可为负（单位 USD/1M tokens），实得 {v}")
@@ -490,7 +492,7 @@ class ModelService:
     VALID_TIERS: tuple[str, ...] = ("management", "qa", "executor", "expert")
     # 蓝图 §2 铁律：验收层（qa）与专家会诊（expert）未单独配置时严格回退到
     # management（强脑），绝不掉到便宜 executor。
-    TIER_FALLBACK: dict[str, str] = {
+    TIER_FALLBACK: ClassVar[dict[str, str]] = {
         "qa": "management",
         "expert": "management",
     }

@@ -17,6 +17,7 @@ import sqlite3
 
 import aiosqlite
 import structlog
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -583,7 +584,6 @@ async def evict_project_db_for_agent(agent_id: str) -> None:
 
 async def close_all() -> None:
     """Close all per-project DB connections (shutdown)."""
-    global _cache, _agent_cache
     for conn in _cache.values():
         try:
             await conn.close()
@@ -668,7 +668,7 @@ async def _get_write_lock(agent_id: str) -> asyncio.Lock:
     所有写操作（execute / execute_transaction）共用同一把锁串行化，
     保证单连接上事务不会被其他协程击穿。
     """
-    conn = await get_project_db_for_agent(agent_id)  # 填充 _agent_cache 映射
+    await get_project_db_for_agent(agent_id)  # 填充 _agent_cache 映射
     ws = _agent_cache.get(agent_id)
     if ws is None:
         # 仅测试/异常路径（真实运行 get_project_db_for_agent 必填充映射）：
@@ -729,7 +729,7 @@ async def execute(
 
 
 async def execute_transaction(
-    agent_id: str, statements: list[tuple[str, list[Any] | None]]
+    agent_id: str, statements: Sequence[tuple[str, Sequence[Any] | None]]
 ) -> None:
     """Execute multiple statements in ONE transaction (BEGIN IMMEDIATE).
 

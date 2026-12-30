@@ -159,8 +159,8 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"scanned={result['scanned']} cleaned_aces={result['cleaned']} "
         f"errors={len(result['errors'])} dry_run={args.dry_run}")
-    for e in result["errors"][:20]:
-        print(f"  err: {e}", file=sys.stderr)
+    for err in result["errors"][:20]:
+        print(f"  err: {err}", file=sys.stderr)
     return 0
 
 

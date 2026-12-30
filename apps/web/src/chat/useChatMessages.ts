@@ -587,7 +587,7 @@ export function useChatMessages(opts: {
         }
       }
     }
-    fetchAgent();
+    void fetchAgent();
     void loadMessagesFromDb(loadForAgentId).then((ok) => {
       agentMsgLoadedRef.current = ok;
     });
