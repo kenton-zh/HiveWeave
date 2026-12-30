@@ -92,6 +92,14 @@ async def _ensure_schema(project_id: str) -> None:
     _migrated.add(key)
 
 
+def _normalize_optional_text(val: object) -> str | None:
+    """Normalize blank/empty strings to None for nullable roster columns."""
+    if val is None:
+        return None
+    text = str(val).strip()
+    return text if text else None
+
+
 class RosterService:
     """Personnel records CRUD — HR manages agent roster.
 
@@ -107,7 +115,7 @@ class RosterService:
         record_id = str(uuid.uuid4())
         now_ms = int(time.time() * 1000)
         position = attrs.get("position", "")
-        department = attrs.get("department", "")
+        department = _normalize_optional_text(attrs.get("department"))
         responsibilities = attrs.get("responsibilities", "")
         status = attrs.get("status", "active")
         hire_date = attrs.get("hire_date", "")
@@ -153,8 +161,13 @@ class RosterService:
         for key in ("position", "department", "responsibilities", "status",
                     "hire_date", "updated_by"):
             if key in attrs and attrs[key] is not None:
+                val = (
+                    _normalize_optional_text(attrs[key])
+                    if key == "department"
+                    else attrs[key]
+                )
                 fields.append(f"{key} = ?")
-                params.append(attrs[key])
+                params.append(val)
         if not fields:
             return False
         now_ms = int(time.time() * 1000)
@@ -202,7 +215,7 @@ class RosterService:
         record_id = str(uuid.uuid4())
         now_ms = int(time.time() * 1000)
         position = attrs.get("position", "")
-        department = attrs.get("department", "")
+        department = _normalize_optional_text(attrs.get("department"))
         responsibilities = attrs.get("responsibilities", "")
         status = attrs.get("status", "active")
         hire_date = attrs.get("hire_date", "")

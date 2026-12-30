@@ -94,9 +94,33 @@ def _content_digest(path: str | Path) -> str:
     """
     try:
         h = hashlib.blake2b(digest_size=8)
+        pending_cr = False
+        is_binary = False
         with open(path, "rb") as fh:
             while chunk := fh.read(_HASH_CHUNK):
-                h.update(chunk)
+                if not is_binary and b"\x00" in chunk:
+                    is_binary = True
+                if is_binary:
+                    if pending_cr:
+                        h.update(b"\r")
+                        pending_cr = False
+                    h.update(chunk)
+                    continue
+                if pending_cr:
+                    if chunk.startswith(b"\n"):
+                        pending_cr = False
+                    else:
+                        h.update(b"\r")
+                        pending_cr = False
+                if chunk.endswith(b"\r"):
+                    pending_cr = True
+                    chunk = chunk[:-1]
+                # P2-3: normalize CRLF -> LF on text files so write_file (LF)
+                # followed by Windows git checkout --ours (CRLF) of identical
+                # text does not false-alarm stale view in apply_patch.
+                h.update(chunk.replace(b"\r\n", b"\n"))
+        if pending_cr:
+            h.update(b"\r")
         return h.hexdigest()
     except OSError:
         return ""

@@ -23,6 +23,10 @@ from typing import Any
 # mid-layer is exactly the moment to check whether layers suffice).
 SPAN_GUIDANCE = 7
 
+# P1-5: Non-blocking leaf guidance for a single-app / SPA coordinator
+# (NEVER a hard headcount cap — DSH explicitly removed maxMembers).
+SINGLE_APP_LEAF_GUIDANCE = 3
+
 _RESERVED_FLOWER_NAMES = frozenset({
     "归零", "知远",
 })
@@ -530,14 +534,224 @@ def min_business_coordinators(
     return None
 
 
+def _is_single_app_coordinator(agent: dict[str, Any]) -> bool:
+    """Identify a coordinator owning a single-app / SPA / console surface.
+
+    Narrow check on explicit console/SPA/single-page role or goal hints so
+    multi-page frontend architects or general backend leads are not flagged.
+    """
+    if not _is_business_coordinator(agent):
+        return False
+    text = f"{agent.get('role') or ''} {agent.get('goal') or ''}".lower()
+    single_app_hints = (
+        "控制台",
+        "单页",
+        "管理后台",
+        "console",
+        "spa",
+        "single-page",
+        "single page",
+        "single-app",
+        "single app",
+        "admin panel",
+    )
+    return any(h in text for h in single_app_hints)
+
+
+def _charter_target_range(
+    charter: dict[str, Any] | None,
+) -> tuple[int | None, int | None]:
+    """Extract optional ``(target_min, target_max)`` headcount from charter.
+
+    Prefers structured fields (``target_min``/``target_max``/``target_headcount``
+    parsed from ``[org-shape] target=7-10`` or ``target=10``), falling back to
+    explicit numeric target declarations in charter text (e.g. ``目标 7–10 人``).
+    """
+    if not isinstance(charter, dict):
+        return None, None
+    t_min_raw = charter.get("target_min")
+    t_max_raw = charter.get("target_max")
+    if t_max_raw is None:
+        t_max_raw = charter.get("target_headcount")
+    try:
+        t_max = int(t_max_raw) if t_max_raw is not None else None
+    except (TypeError, ValueError):
+        t_max = None
+    try:
+        t_min = int(t_min_raw) if t_min_raw is not None else None
+    except (TypeError, ValueError):
+        t_min = None
+    if t_max is not None and t_max > 0:
+        return t_min, t_max
+
+    text = "\n".join(
+        str(charter.get(k) or "") for k in ("project_rules", "content")
+    )
+    if not text.strip():
+        return None, None
+    m_range = re.search(
+        r"(?:全组织|总计|编制|规模|团队)?(?:目标|建议|约)\s*[:：]?\s*"
+        r"(\d{1,2})\s*[-–—~到至]\s*(\d{1,2})\s*人",
+        text,
+    )
+    if m_range:
+        lo, hi = int(m_range.group(1)), int(m_range.group(2))
+        if hi >= lo > 0:
+            return lo, hi
+    m_en = re.search(
+        r"target[_\s-]*headcount\s*[:=]\s*(\d{1,2})(?:\s*[-–—]\s*(\d{1,2}))?",
+        text,
+        re.IGNORECASE,
+    )
+    if m_en:
+        first = int(m_en.group(1))
+        second = int(m_en.group(2)) if m_en.group(2) else first
+        if second >= first > 0:
+            return first, second
+    return None, None
+
+
+def _single_app_leaf_signals(
+    active: list[dict[str, Any]],
+    *,
+    charter: dict[str, Any] | None = None,
+    parent_id: str | None = None,
+) -> list[str]:
+    """Non-blocking signals when a single-app/SPA coordinator exceeds 3 leaves."""
+    faces_is_one = False
+    if isinstance(charter, dict) and charter.get("faces") is not None:
+        try:
+            faces_is_one = int(charter["faces"]) == 1
+        except (TypeError, ValueError):
+            faces_is_one = False
+
+    candidates = [a for a in active if _is_business_coordinator(a)]
+    if parent_id:
+        pid = parent_id.strip()
+        candidates = [
+            a for a in candidates
+            if a.get("id") == pid or a.get("short_id") == pid
+        ]
+
+    notes: list[str] = []
+    for coord in candidates:
+        if not (_is_single_app_coordinator(coord) or faces_is_one):
+            continue
+        cid = str(coord.get("id") or "")
+        direct_leaves = [
+            a
+            for a in active
+            if (a.get("parent_id") or "") == cid
+            and str(a.get("permission_type") or "").strip().lower()
+            == "executor"
+        ]
+        if len(direct_leaves) > SINGLE_APP_LEAF_GUIDANCE:
+            owner = coord.get("name") or coord.get("short_id") or cid
+            notes.append(
+                f"⚠️ ORG SIZING ADVISORY（非阻塞提示，平台不拦、人数无硬上限）："
+                f"单页/控制台负责人 {owner}（{coord.get('role') or 'coordinator'}）"
+                f"辖下已有 {len(direct_leaves)} 名执行者叶子"
+                f"（单应用/SPA 指导值 ≤{SINGLE_APP_LEAF_GUIDANCE}）。"
+                "同一 SPA 过度拆分会放大跨树依赖、启动冲突与缓存切换成本；"
+                "确认每个叶子均对应规格中的独立大模块，否则优先合并相邻模块。"
+            )
+    return notes
+
+
+def org_sizing_advisory(
+    *,
+    agents: list[dict[str, Any]] | None,
+    charter: dict[str, Any] | None = None,
+    parent_id: str | None = None,
+    proposed_delta: int = 0,
+) -> str | None:
+    """P1-5: Non-blocking org sizing reminder (NEVER a hard headcount cap).
+
+    Emits an advisory when either:
+    1. A single-app / SPA coordinator (or single-surface ``faces=1``
+       coordinator) has or proposes ``> SINGLE_APP_LEAF_GUIDANCE`` (3) leaves;
+    2. Total active headcount exceeds the charter's declared target upper bound.
+
+    Fail-open: always returns None on malformed input and never blocks hires.
+    """
+    try:
+        active = _active(agents or [])
+        notes: list[str] = []
+
+        if proposed_delta > 0 and parent_id:
+            # Evaluate single-app leaf count including proposed additions.
+            pid = parent_id.strip()
+            coord = next(
+                (
+                    a for a in active
+                    if _is_business_coordinator(a)
+                    and (a.get("id") == pid or a.get("short_id") == pid)
+                ),
+                None,
+            )
+            faces_is_one = False
+            if isinstance(charter, dict) and charter.get("faces") is not None:
+                try:
+                    faces_is_one = int(charter["faces"]) == 1
+                except (TypeError, ValueError):
+                    faces_is_one = False
+            if coord and (_is_single_app_coordinator(coord) or faces_is_one):
+                cid = str(coord.get("id") or "")
+                cur_leaves = sum(
+                    1
+                    for a in active
+                    if (a.get("parent_id") or "") == cid
+                    and str(a.get("permission_type") or "").strip().lower()
+                    == "executor"
+                )
+                projected = cur_leaves + proposed_delta
+                if projected > SINGLE_APP_LEAF_GUIDANCE:
+                    owner = coord.get("name") or coord.get("short_id") or cid
+                    notes.append(
+                        f"⚠️ ORG SIZING ADVISORY（非阻塞提示，平台不拦、人数无硬上限）："
+                        f"单页/控制台负责人 {owner}（{coord.get('role') or 'coordinator'}）"
+                        f"拟配 {projected} 名执行者叶子"
+                        f"（单应用/SPA 指导值 ≤{SINGLE_APP_LEAF_GUIDANCE}）。"
+                        "同一 SPA 过度拆分会放大跨树依赖与协调税，请确认是否可合并模块。"
+                    )
+        else:
+            notes.extend(
+                _single_app_leaf_signals(
+                    active, charter=charter, parent_id=parent_id
+                )
+            )
+
+        t_min, t_max = _charter_target_range(charter)
+        if t_max is not None:
+            total = len(active) + max(0, int(proposed_delta))
+            if total > t_max:
+                target_label = (
+                    f"{t_min}–{t_max} 人"
+                    if t_min is not None and t_min != t_max
+                    else f"≤{t_max} 人"
+                )
+                notes.append(
+                    f"⚠️ ORG SIZING ADVISORY（非阻塞提示，平台不拦、人数无硬上限）："
+                    f"当前活跃编制 {total} 人已超出章程目标（{target_label}，"
+                    f"超出 +{total - t_max} 人）。请核对新增岗位是否对应规格中的"
+                    "新交付面，并在必要时同步更新 charter 目标说明或合并冗余岗位。"
+                )
+
+        return "\n".join(notes) if notes else None
+    except Exception:
+        return None
+
+
 def org_shape_signals(*, agents: list[dict[str, Any]] | None) -> list[str]:
-    """项目级组织形态异常信号（B3 修法⑤，非阻塞）。
+    """项目级组织形态异常信号（B3 修法⑤ + P1-5，非阻塞）。
 
     实测形态（2026-09-28 报告 §2-B3）：83.3% 项目收敛到「恰 1 个业务
     中层」，其中 24 个项目呈「1 业务中层 + ≥6 叶子」——设计/派活/验收
-    单点化，是里程碑瓶颈的高发形态。返回人类可读信号行（空列表 = 健康）；
-    挂到组织视野回执（check_agent_status 全员视图）供 CEO 里程碑审查时
-    参考。fail-open：输入异常返回空列表，绝不 raise。
+    单点化，是里程碑瓶颈的高发形态。
+    P1-5 补充：单页/控制台（SPA）中层直辖 >3 叶子时发非阻塞提醒（平台不拦）。
+    返回人类可读信号行（空列表 = 健康）；挂到组织视野回执
+    （check_agent_status 全员视图）供 CEO 里程碑审查时参考。
+    fail-open：输入异常返回空列表，绝不 raise。
     """
     try:
         active = _active(agents or [])
@@ -547,18 +761,18 @@ def org_shape_signals(*, agents: list[dict[str, Any]] | None) -> list[str]:
             for a in active
             if str(a.get("permission_type") or "").strip().lower() == "executor"
         ]
+        signals: list[str] = []
         if len(biz) == 1 and len(leaves) >= 6:
             owner = biz[0].get("name") or biz[0].get("short_id") or "?"
-            return [
-                (
-                    f"⚠️ ORG SHAPE SIGNAL（非阻塞）：全项目只有 1 个业务中层"
-                    f"（{owner}）辖下共 {len(leaves)} 个叶子——设计/派活/验收"
-                    f"单点化，是里程碑瓶颈的高发形态。里程碑审查时评估按交付面"
-                    f"加层（hire coordinator + transfer 分组）；确需保持单中层"
-                    f"请在 charter 写明理由（指导值，平台不拦）。"
-                )
-            ]
-        return []
+            signals.append(
+                f"⚠️ ORG SHAPE SIGNAL（非阻塞）：全项目只有 1 个业务中层"
+                f"（{owner}）辖下共 {len(leaves)} 个叶子——设计/派活/验收"
+                f"单点化，是里程碑瓶颈的高发形态。里程碑审查时评估按交付面"
+                f"加层（hire coordinator + transfer 分组）；确需保持单中层"
+                f"请在 charter 写明理由（指导值，平台不拦）。"
+            )
+        signals.extend(_single_app_leaf_signals(active))
+        return signals
     except Exception:
         return []
 
@@ -568,38 +782,37 @@ def charter_shape_advisory(
     charter: dict[str, Any] | None,
     agents: list[dict[str, Any]] | None,
 ) -> str | None:
-    """B3 修法④：faces × 中层数一致性非阻塞校验。禁止拒存，fail-open。
+    """B3 修法④ + P1-5：faces × 中层数 + 编制规模非阻塞校验。禁止拒存，fail-open。
 
-    触发条件（全部满足才提示）：charter 带已解析的 paradigm/faces 字段
-    （services/charter.py read_charter 从 [org-shape] 标记行解析）；
-    faces ≥2；该 paradigm 未声明多中层（min_business_coordinators==1）；
-    现有业务中层数 M < faces。旧 charter（无字段/未知范式）直接返回
-    None——读旧 charter 无字段时跳过校验。
+    1) faces × 中层数一致性：charter 带已解析的 paradigm/faces 字段、faces ≥2、
+       paradigm 未声明多中层（min_business_coordinators==1）、且现有业务中层数 M < faces。
+    2) P1-5 规模提醒：单页/控制台（SPA 或 faces=1）中层叶子 >3，或总活跃人数
+       超出章程目标区间。均为非阻塞提醒，绝不加硬人数上限。
+    旧 charter（无字段/未知范式且无规模超限）返回 None。
     """
     try:
         if not isinstance(charter, dict):
             return None
+        notes: list[str] = []
         paradigm = str(charter.get("paradigm") or "").strip().lower()
-        if paradigm not in CHARTER_PARADIGMS:
-            return None
         faces_raw = charter.get("faces")
-        if faces_raw is None:
-            return None
-        faces = int(faces_raw)
-        if faces <= 1:
-            return None
-        pod_raw = charter.get("pod_count")
-        pod = int(pod_raw) if pod_raw is not None else None
-        if (min_business_coordinators(paradigm, pod) or 1) > 1:
-            return None  # paradigm 本身声明了多中层
-        m = count_business_coordinators(agents or [])
-        if faces <= m:
-            return None
-        return (
-            f"⚠️ CHARTER SHAPE ADVISORY（非阻塞提示）：charter 声明了 {faces} 个"
-            f"独立交付面（paradigm={paradigm}），但当前只有 {m} 个业务中层"
-            f"——若确需一人多面/合并面，请在 charter 写明合并理由；"
-            f"否则按面配置中层（指导值，平台不拦）。"
-        )
+        if paradigm in CHARTER_PARADIGMS and faces_raw is not None:
+            faces = int(faces_raw)
+            if faces > 1:
+                pod_raw = charter.get("pod_count")
+                pod = int(pod_raw) if pod_raw is not None else None
+                if (min_business_coordinators(paradigm, pod) or 1) <= 1:
+                    m = count_business_coordinators(agents or [])
+                    if faces > m:
+                        notes.append(
+                            f"⚠️ CHARTER SHAPE ADVISORY（非阻塞提示）：charter 声明了 "
+                            f"{faces} 个独立交付面（paradigm={paradigm}），但当前只有 "
+                            f"{m} 个业务中层——若确需一人多面/合并面，请在 charter "
+                            "写明合并理由；否则按面配置中层（指导值，平台不拦）。"
+                        )
+        sizing = org_sizing_advisory(agents=agents, charter=charter)
+        if sizing:
+            notes.append(sizing)
+        return "\n".join(notes) if notes else None
     except Exception:
         return None

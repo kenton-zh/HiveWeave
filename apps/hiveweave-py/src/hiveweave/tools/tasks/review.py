@@ -4,8 +4,10 @@ Split from tools/task_tools.py (AI-friendly package layout). Behavior unchanged.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import time
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +27,26 @@ _coerce_to_list = _helpers.coerce_to_list
 from hiveweave.tools.result import ToolResult
 
 log = structlog.get_logger(__name__)
+
+# P1-3b: Per-project asyncio.Lock scoped to the active event loop so concurrent
+# inline approve auto-merges serialize cleanly on MAIN (.git/HEAD.lock).
+_AUTO_MERGE_LOCKS: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, dict[str, asyncio.Lock]
+] = weakref.WeakKeyDictionary()
+
+
+def _get_project_auto_merge_lock(project_id: str) -> asyncio.Lock:
+    """Return the per-project asyncio.Lock for inline approve auto-merge."""
+    loop = asyncio.get_running_loop()
+    per_loop = _AUTO_MERGE_LOCKS.get(loop)
+    if per_loop is None:
+        per_loop = {}
+        _AUTO_MERGE_LOCKS[loop] = per_loop
+    lock = per_loop.get(project_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        per_loop[project_id] = lock
+    return lock
 
 # ── 门禁智能化包任务3：review/submit race 事实位 ─────────────────────
 # 与下方 running 态重读前的 asyncio.sleep(2.5) 同源：等待 2.5s 后重读，
@@ -624,6 +646,7 @@ async def review_task_tool(
 
             # (1) Force worktree context for code tasks — VERIFY stays on MAIN
             # (audit P0-1: do not ensure personal write tree for VERIFY).
+            ensure_error: dict[str, Any] | None = None
             if task.get("assignee_id") and not ts._is_verify_task(task):
                 try:
                     from hiveweave.services.git_worktree import ensure_executor_worktree
@@ -633,13 +656,16 @@ async def review_task_tool(
                         task_id=params.task_id,  # P0 稳定命名 hw/<sid>/t-<taskid8>
                     )
                     if not ensured.get("success"):
+                        ensure_error = ensured
                         log.warning(
                             "review_task_worktree_ensure_failed",
                             task_id=params.task_id,
                             assignee_id=task["assignee_id"],
+                            reason=ensured.get("reason"),
                             error=ensured.get("message"),
                         )
                 except Exception as e:
+                    ensure_error = {"success": False, "message": str(e)}
                     log.warning(
                         "review_task_worktree_ensure_error",
                         task_id=params.task_id,
@@ -651,6 +677,7 @@ async def review_task_tool(
             wt_deny, _wt_meta = await review_worktree_gate(
                 project_id, task, evidence,
                 reviewer_files=params.files_changed,
+                ensure_error=ensure_error,
             )
             if wt_deny:
                 return ToolResult.err(wt_deny)
@@ -1199,15 +1226,16 @@ async def review_task_tool(
                             git_worktree_merge_tool,
                         )
 
-                        merge_res = await git_worktree_merge_tool(
-                            GitWorktreeMergeParams(
-                                branch_name=short,
-                                task_id=params.task_id,
-                            ),
-                            agent_id=agent_id,
-                            workspace=main_ws,
-                            ctx=None,
-                        )
+                        async with _get_project_auto_merge_lock(project_id):
+                            merge_res = await git_worktree_merge_tool(
+                                GitWorktreeMergeParams(
+                                    branch_name=short,
+                                    task_id=params.task_id,
+                                ),
+                                agent_id=agent_id,
+                                workspace=main_ws,
+                                ctx=None,
+                            )
                         if merge_res.success:
                             log.info(
                                 "approve_auto_merge_succeeded",

@@ -12,6 +12,7 @@ import json
 import time
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import structlog
@@ -40,7 +41,13 @@ DEFAULT_USER_INVOLVEMENT = "宏观决策+技术选型"  # medium level (契约 1
 ORG_SHAPE_MARKER_PREFIX = "[org-shape]"
 
 
-def _org_shape_marker(paradigm: Any, faces: Any, pod_count: Any) -> str:
+def _org_shape_marker(
+    paradigm: Any,
+    faces: Any,
+    pod_count: Any,
+    *,
+    target: Any = None,
+) -> str:
     """dict 字段 → 单行 [org-shape] 标记；无可声明字段时返回空串。"""
     parts: list[str] = []
     if paradigm:
@@ -53,6 +60,19 @@ def _org_shape_marker(paradigm: Any, faces: Any, pod_count: Any) -> str:
                 parts.append(f"{label}={int(val)}")
             except (TypeError, ValueError):
                 continue
+    if target is not None:
+        raw_t = str(target).strip()
+        if raw_t:
+            norm_t = raw_t.replace("–", "-").replace("—", "-")
+            if "-" in norm_t:
+                lo_s, _, hi_s = norm_t.partition("-")
+                lo_s, hi_s = lo_s.strip(), hi_s.strip()
+                if lo_s.isdigit() and hi_s.isdigit():
+                    lo, hi = int(lo_s), int(hi_s)
+                    if hi >= lo > 0:
+                        parts.append(f"target={lo}-{hi}")
+            elif norm_t.isdigit() and int(norm_t) > 0:
+                parts.append(f"target={int(norm_t)}")
     if not parts:
         return ""
     return f"{ORG_SHAPE_MARKER_PREFIX} " + " ".join(parts)
@@ -91,6 +111,25 @@ def parse_org_shape(*texts: str | None) -> dict[str, Any]:
                         fields["pod_count"] = int(raw)
                     except ValueError:
                         continue
+                elif key == "target":
+                    norm_t = raw.strip().replace("–", "-").replace("—", "-")
+                    if "-" in norm_t:
+                        lo_s, _, hi_s = norm_t.partition("-")
+                        try:
+                            lo, hi = int(lo_s.strip()), int(hi_s.strip())
+                            if hi >= lo > 0:
+                                fields["target_min"] = lo
+                                fields["target_max"] = hi
+                        except ValueError:
+                            continue
+                    else:
+                        try:
+                            n = int(norm_t)
+                            if n > 0:
+                                fields["target_min"] = n
+                                fields["target_max"] = n
+                        except ValueError:
+                            continue
             if fields:
                 result.update(fields)
     return result
@@ -134,22 +173,38 @@ class CharterService:
             title = content.get("title", "Project Charter")
             body = content.get("content", "")
             status = content.get("status", "active")
-            project_rules = content.get("project_rules", "")
-            paradigm = content.get("paradigm")
+            raw_rules = content.get("project_rules")
+            project_rules: str | None = (
+                str(raw_rules)
+                if raw_rules is not None and str(raw_rules).strip()
+                else None
+            )
+            paradigm = content.get("paradigm") or content.get("org_paradigm")
             faces = content.get("faces")
             pod_count = content.get("pod_count", content.get("pod"))
+            target_spec = content.get("target")
+            if target_spec is None:
+                t_min = content.get("target_min")
+                t_max = content.get("target_max", content.get("target_headcount"))
+                if t_min is not None and t_max is not None:
+                    target_spec = f"{t_min}-{t_max}"
+                elif t_max is not None:
+                    target_spec = str(t_max)
         else:
             title = "Project Charter"
             body = str(content)
             status = "active"
-            project_rules = ""
+            project_rules = None
             paradigm = None
             faces = None
             pod_count = None
+            target_spec = None
 
         # B3 ③：org-shape 声明 → 单行标记追加进 project_rules（不拒存：
         # 字段非法时 _org_shape_marker 自动丢弃该键，charter 照常保存）。
-        shape_marker = _org_shape_marker(paradigm, faces, pod_count)
+        shape_marker = _org_shape_marker(
+            paradigm, faces, pod_count, target=target_spec
+        )
         if shape_marker:
             project_rules = (
                 f"{project_rules}\n{shape_marker}"
@@ -161,6 +216,15 @@ class CharterService:
                 project_id=project_id,
                 marker=shape_marker,
             )
+
+        # P1-5: Resolve effective paradigm (inline [org-shape] in content takes
+        # precedence over project_rules, matching read_charter) so we persist it
+        # into project_meta.org_paradigm instead of leaving it stuck at 'solo'.
+        parsed_shape = parse_org_shape(project_rules, body)
+        effective_paradigm: str | None = None
+        raw_p = parsed_shape.get("paradigm")
+        if isinstance(raw_p, str) and raw_p.strip():
+            effective_paradigm = raw_p.strip().lower()
 
         charter_id = str(uuid.uuid4())
         now = int(time.time() * 1000)
@@ -196,28 +260,67 @@ class CharterService:
         version = _next_charter_version(prev_version)
 
         # DELETE + INSERT 单事务原子写（公共 tx helper 自带写锁 + 异常回滚）
-        try:
-            await execute_transaction_by_project(
-                routed_pid,
-                [
-                    (
-                        "DELETE FROM agent_charters WHERE project_id = ?",
-                        [routed_pid],
-                    ),
-                    (
-                        """INSERT INTO agent_charters
-                           (id, project_id, agent_id, title, content, status,
-                            project_rules, version, created_at, updated_at)
-                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                        [charter_id, routed_pid, agent_id, title, body,
-                         status, project_rules, version, now, now],
-                    ),
-                ],
+        tx_statements: list[tuple[str, list[Any] | None]] = [
+            (
+                "DELETE FROM agent_charters WHERE project_id = ?",
+                [routed_pid],
+            ),
+            (
+                """INSERT INTO agent_charters
+                   (id, project_id, agent_id, title, content, status,
+                    project_rules, version, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                [charter_id, routed_pid, agent_id, title, body,
+                 status, project_rules, version, now, now],
+            ),
+        ]
+        if effective_paradigm:
+            tx_statements.append(
+                (
+                    "UPDATE project_meta SET org_paradigm = ?, updated_at = ? "
+                    "WHERE project_id = ?",
+                    [effective_paradigm, now, routed_pid],
+                )
             )
+        try:
+            await execute_transaction_by_project(routed_pid, tx_statements)
         except Exception as e:
             logger.error("charter.save_failed", project_id=routed_pid,
                          error=str(e))
             raise
+
+        # P1-5 fallback: if a real project DB had no project_meta row yet,
+        # upsert org_paradigm so project_meta reflects the charter paradigm.
+        if (
+            effective_paradigm
+            and Path(workspace, ".hiveweave", "data.db").is_file()
+        ):
+            try:
+                meta_conn = await get_project_db_by_project_id(routed_pid)
+                meta_cur = await meta_conn.execute(
+                    "SELECT org_paradigm FROM project_meta "
+                    "WHERE project_id = ? LIMIT 1",
+                    [routed_pid],
+                )
+                meta_row = await meta_cur.fetchone()
+                await meta_cur.close()
+                if meta_row is None:
+                    await execute_by_project(
+                        routed_pid,
+                        "INSERT INTO project_meta "
+                        "(project_id, description, org_paradigm, delivery_plane, "
+                        "updated_at) VALUES (?, NULL, ?, NULL, ?) "
+                        "ON CONFLICT(project_id) DO UPDATE SET "
+                        "org_paradigm = excluded.org_paradigm, "
+                        "updated_at = excluded.updated_at",
+                        [routed_pid, effective_paradigm, now],
+                    )
+            except Exception as exc:
+                logger.debug(
+                    "charter.sync_org_paradigm_fallback_failed",
+                    project_id=routed_pid,
+                    error=str(exc),
+                )
 
         logger.info("charter.saved", project_id=routed_pid, title=title[:80])
         return charter_id

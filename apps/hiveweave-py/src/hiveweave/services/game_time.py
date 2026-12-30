@@ -862,7 +862,18 @@ class GameTimeService:
 
         Order matches supervisor activate: heal missing executor worktrees
         first, then reconcile orphans (TEST3 — avoid deleting active dirs).
+        P2-1: delivered projects (delivery_state='complete') short-circuit so
+        background heal/reconcile ticks stop churning the DB post-delivery.
         """
+        from hiveweave.services.tasks.obligations import _project_delivered
+
+        if await _project_delivered(project_id):
+            log.debug(
+                "worktree_reconcile_skipped_delivered",
+                project_id=project_id,
+            )
+            return
+
         from hiveweave.services.git_worktree import (
             heal_project_executor_worktrees,
             reconcile_worktrees,
@@ -2318,6 +2329,46 @@ class GameTimeService:
         if system_state.paused():
             return
 
+        # P2-1: 交付完成（delivery_state == 'complete'）立即短路 —— 必须在查
+        # 陈年 inbound_ask / reply_contract_id / 义务之前退出，彻底消除交付后
+        # 看门狗误报与后台 DB 轮询。若交付前有遗留红框则一并清零。
+        from hiveweave.services.tasks.obligations import _project_delivered
+
+        delivered = await _project_delivered(project_id)
+        if delivered:
+            delivered_now_ms = int(time.time() * 1000)
+            delivered_trackers: dict = state.get("silence_trackers") or {}
+            flagged_ids = [
+                aid for aid, tr in delivered_trackers.items()
+                if isinstance(tr, dict) and tr.get("flagged")
+            ]
+            if flagged_ids:
+                from hiveweave.realtime.event_bus import status_event_bus
+
+                for aid in flagged_ids:
+                    delivered_trackers[aid]["flagged"] = False
+                    try:
+                        await status_event_bus.publish_stream_event(aid, {
+                            "type": "agent_health",
+                            "agentId": aid,
+                            "projectId": project_id,
+                            "health": "ok",
+                            "message": "",
+                            "at": delivered_now_ms,
+                        })
+                    except Exception as exc:
+                        log.debug(
+                            "silence_delivered_clear_health_failed",
+                            project_id=project_id,
+                            agent_id=aid,
+                            error=str(exc),
+                        )
+            log.debug(
+                "silence_watchdog_skipped_delivered",
+                project_id=project_id,
+            )
+            return
+
         now_ms = int(time.time() * 1000)
 
         agents_raw = await _query(project_id,
@@ -2327,15 +2378,6 @@ class GameTimeService:
             return
         # aiosqlite.Row has no .get() — coerce once for the rest of this pass
         agents = [dict(a) for a in agents_raw]
-
-        # P0-1（TEST_DSH_93）：交付态**每轮只读一次**（同文件 :975 的
-        # None 哨兵范式）——silence 巡检对每个 idle agent 都要判，
-        # 逐个查 project_meta 是 N 次相同 SELECT。只作 `delivered or` 的
-        # 短路用；不替代 has_open_work（后者内部的条件 6 才是判定源，
-        # 它还负责 ask 查询异常时的 fail-closed）。读失败 ⇒ False。
-        from hiveweave.services.tasks.obligations import _project_delivered
-
-        delivered = await _project_delivered(project_id)
 
         # 豁免 3: processing 中的 agent（复用 supervisor 既有判断）
         from hiveweave.agents.supervisor import agent_manager

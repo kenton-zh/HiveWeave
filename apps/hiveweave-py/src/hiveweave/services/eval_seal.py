@@ -20,6 +20,7 @@ import re
 import shlex
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import structlog
 
@@ -27,18 +28,41 @@ log = structlog.get_logger(__name__)
 
 SEAL_FILENAME = "eval_sealed.json"
 
-SEALED_NET_TOOLS = frozenset({
+SEAL_MODE_FULL = "full"
+SEAL_MODE_PUBLIC_WEB_ONLY = "public_web_only"
+
+# P2-2: Split public internet search/fetch from local browser verification
+# tools so full-stack web projects can block public web access while still
+# running localhost browser checks (`browse` / `browse_main`).
+SEALED_PUBLIC_WEB_TOOLS = frozenset({
     "websearch",
     "webfetch",
+})
+
+SEALED_LOCAL_BROWSER_TOOLS = frozenset({
     "browse",
     "browse_main",
     "game_run_case",
     "game_run_case_main",
 })
 
+# Backward-compatible full-seal union (blocks both public web and browser).
+SEALED_NET_TOOLS = SEALED_PUBLIC_WEB_TOOLS | SEALED_LOCAL_BROWSER_TOOLS
+
 _SEAL_DENY = (
     "Eval sealed: '{tool}' is disabled for a Harbor-comparable trial. "
     "Use instruction.md and local files only — no web search, fetch, or browser."
+)
+
+_PUBLIC_WEB_SEAL_DENY = (
+    "Eval sealed: '{tool}' is disabled (public_web_only) — no public web "
+    "search or fetch allowed. Use instruction.md and local files only "
+    "(local browser verification against localhost remains allowed)."
+)
+
+_BROWSE_EGRESS_DENY = (
+    "Eval sealed: browser access to external host '{host}' is disabled "
+    "(public_web_only). Localhost / loopback URLs remain allowed."
 )
 
 _BASH_DENY = (
@@ -124,31 +148,184 @@ def find_seal_file(start: str | Path | None) -> Path | None:
     return None
 
 
-def is_eval_sealed(start: str | Path | None) -> bool:
-    """True when the project-root seal file says sealed, or is unreadable."""
+def eval_seal_mode(start: str | Path | None) -> str | None:
+    """Return active seal mode: ``'full'``, ``'public_web_only'``, or ``None``.
+
+    - Missing seal file or ``{"sealed": false}`` → ``None`` (unsealed).
+    - Unreadable / invalid JSON / non-dict → fail-closed as ``'full'``.
+    - ``{"sealed": true, "mode": "public_web_only"}`` or
+      ``{"sealed": true, "allow_local_browse": true}`` → ``'public_web_only'``
+      (blocks ``websearch``/``webfetch`` and bash egress, keeps local
+      ``browse``/``browse_main`` usable for full-stack web verification).
+    - Default ``{"sealed": true}`` → ``'full'`` (backward-compatible full seal).
+    """
     path = find_seal_file(start)
     if path is None:
-        return False
+        return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError, UnicodeError):
         log.warning("eval_seal.read_failed_fail_closed", path=str(path))
-        return True
+        return SEAL_MODE_FULL
     if not isinstance(data, dict):
-        return True
-    return bool(data.get("sealed"))
+        return SEAL_MODE_FULL
+    if not data.get("sealed"):
+        return None
+    raw_mode = str(data.get("mode") or "").strip().lower()
+    if raw_mode in ("public_web_only", "no_public_web", "web_project"):
+        return SEAL_MODE_PUBLIC_WEB_ONLY
+    if data.get("allow_local_browse") is True or data.get("allowLocalBrowse") is True:
+        return SEAL_MODE_PUBLIC_WEB_ONLY
+    return SEAL_MODE_FULL
+
+
+def is_eval_sealed(start: str | Path | None) -> bool:
+    """True when the project-root seal file says sealed, or is unreadable."""
+    return eval_seal_mode(start) is not None
 
 
 def is_agent_eval_sealed(agent: dict[str, Any] | None) -> bool:
     return is_eval_sealed(_workspace_hint(agent))
 
 
+def sealed_tools_for_workspace(start: str | Path | None) -> frozenset[str]:
+    """Return the set of tool names denied under the workspace's seal mode."""
+    mode = eval_seal_mode(start)
+    if mode is None:
+        return frozenset()
+    if mode == SEAL_MODE_PUBLIC_WEB_ONLY:
+        return SEALED_PUBLIC_WEB_TOOLS
+    return SEALED_NET_TOOLS
+
+
 def sealed_tool_deny(agent: dict[str, Any], tool_name: str) -> str | None:
     if tool_name not in SEALED_NET_TOOLS:
         return None
-    if not is_agent_eval_sealed(agent):
+    mode = eval_seal_mode(_workspace_hint(agent))
+    if mode is None:
         return None
+    if mode == SEAL_MODE_PUBLIC_WEB_ONLY:
+        if tool_name not in SEALED_PUBLIC_WEB_TOOLS:
+            return None
+        return _PUBLIC_WEB_SEAL_DENY.format(tool=tool_name)
     return _SEAL_DENY.format(tool=tool_name)
+
+
+_BROWSE_NAV_HEADS = frozenset({
+    "goto",
+    "navigate",
+    "open",
+    "pushstate",
+    "connect",
+    "download",
+    "tab",
+})
+
+
+def _external_host_in_url(raw: str, *, allow_bare_host: bool = False) -> str | None:
+    """Return non-loopback hostname if *raw* targets a remote host, else None."""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    lower = text.lower()
+    if lower.startswith(("about:", "data:", "blob:", "javascript:", "file:")):
+        return None
+    if lower.startswith(("http://", "https://", "ws://", "wss://", "ftp://", "//")):
+        parsed = urlsplit(text)
+        host = (parsed.hostname or "").strip()
+        if host and not _host_is_loopback(host):
+            return host
+        return None
+    if allow_bare_host:
+        bare_host = _host_from_url(text)
+        if bare_host and not _host_is_loopback(bare_host):
+            return bare_host
+    return None
+
+
+def sealed_browse_url_deny(agent: dict[str, Any], url: str) -> str | None:
+    """Under ``public_web_only`` seal, allow loopback URLs and deny public hosts."""
+    mode = eval_seal_mode(_workspace_hint(agent))
+    if mode is None:
+        return None
+    if mode == SEAL_MODE_FULL:
+        return _SEAL_DENY.format(tool="browse")
+    host = _external_host_in_url(url, allow_bare_host=True)
+    if host:
+        return _BROWSE_EGRESS_DENY.format(host=host)
+    return None
+
+
+def sealed_browse_argv_deny(
+    workspace_path: str | Path | None, argv: list[str]
+) -> str | None:
+    """Deny external-host browser argv under ``eval_seal`` (full or public_web_only).
+
+    - Unsealed → ``None``.
+    - ``full`` seal → deny all browse invocations (defense-in-depth).
+    - ``public_web_only`` seal → allow localhost/loopback targets and local
+      DOM/screenshot actions; deny any external host on navigation commands
+      (``goto``/``open``/``navigate``/``tab``/``connect``/``download``/``pushstate``,
+      including bare domains and scheme-relative ``//host``) as well as any
+      embedded non-loopback ``http(s)://`` / ``ws(s)://`` URL in argv tokens
+      (e.g. ``eval "fetch('https://github.com/...')"``).
+    """
+    mode = eval_seal_mode(workspace_path)
+    if mode is None:
+        return None
+    if mode == SEAL_MODE_FULL:
+        return _SEAL_DENY.format(tool="browse")
+
+    tokens = [str(t) for t in argv if str(t).strip()]
+    if not tokens:
+        return None
+
+    # Peel optional leading Chromium --args passthrough while still scanning
+    # its value for embedded external URLs below.
+    cmd_tokens = list(tokens)
+    if cmd_tokens and cmd_tokens[0].lower() in ("--args", "_args"):
+        cmd_tokens = cmd_tokens[2:] if len(cmd_tokens) >= 2 else cmd_tokens[1:]
+    head = cmd_tokens[0].lower().replace("-", "_") if cmd_tokens else ""
+    is_nav = head in _BROWSE_NAV_HEADS
+
+    # 1) Direct URL/bare-host inspection on navigation arguments
+    if is_nav:
+        for tok in cmd_tokens[1:]:
+            if tok.startswith("-"):
+                continue
+            host = _external_host_in_url(tok, allow_bare_host=True)
+            if host:
+                return _BROWSE_EGRESS_DENY.format(host=host)
+
+    # 2) Embedded remote URLs anywhere in argv (covers eval/js/batch/--args/etc.)
+    for tok in tokens:
+        host = _external_host_in_url(tok, allow_bare_host=False)
+        if host:
+            return _BROWSE_EGRESS_DENY.format(host=host)
+        for m in re.finditer(r"(?i)(?:https?|wss?|ftp)://[^\s'\"`<>()]+", tok):
+            embedded_host = _external_host_in_url(m.group(0), allow_bare_host=False)
+            if embedded_host:
+                return _BROWSE_EGRESS_DENY.format(host=embedded_host)
+
+    # 3) File-based eval/js scripts: inspect file body for remote URLs too
+    if head in ("js", "eval", "evaluate") and len(cmd_tokens) >= 2 and workspace_path:
+        script_arg = cmd_tokens[1]
+        try:
+            ws = Path(workspace_path)
+            cand = Path(script_arg)
+            if not cand.is_absolute():
+                cand = ws / cand
+            if cand.is_file():
+                body = cand.read_text(encoding="utf-8", errors="replace")[:65536]
+                for m in re.finditer(r"(?i)(?:https?|wss?|ftp)://[^\s'\"`<>()]+", body):
+                    embedded_host = _external_host_in_url(
+                        m.group(0), allow_bare_host=False
+                    )
+                    if embedded_host:
+                        return _BROWSE_EGRESS_DENY.format(host=embedded_host)
+        except OSError as exc:
+            log.debug("eval_seal.browse_script_inspect_failed", error=str(exc))
+    return None
 
 
 def _host_is_loopback(host: str) -> bool:

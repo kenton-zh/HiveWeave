@@ -1529,10 +1529,22 @@ def _contract_snapshot_output(
 async def browse_tool(
     params: BrowseParams, agent_id: str, workspace: str
 ) -> ToolResult:
+    argv = _parse_argv(params)
+    if argv:
+        from hiveweave.services.eval_seal import sealed_browse_argv_deny
+
+        seal_deny = sealed_browse_argv_deny(workspace, argv)
+        if seal_deny:
+            log.warning(
+                "browse.eval_sealed",
+                agent_id=agent_id,
+                argv_preview=" ".join(argv)[:120],
+            )
+            return ToolResult.blocked_err(seal_deny, sealed_by="eval_seal")
+
     if not resolve_browse_bin():
         return ToolResult.err(browse_missing_bin_hint())
 
-    argv = _parse_argv(params)
     if not argv:
         return ToolResult.err(
             'browse requires args or command. Example: '

@@ -21,18 +21,19 @@ log = structlog.get_logger(__name__)
 def agent_gets_write_worktree(agent: dict) -> bool:
     """Whether this agent owns an independent write worktree.
 
-    契约（CEO 抽离 + 中层 builder）：executor 与 builder coordinator
+    契约（CEO 抽离 + 中层 builder + 叶子 QA）：executor、叶子 qa
+    （permission_type="qa"，不含 qa_lead）与 builder coordinator
     （family=coordinator，含 SOURCE_WRITE）拥有独立 worktree；
-    CEO / HR 强制项目根，永不持有写 worktree。
+    CEO / HR / qa_lead 强制项目根，永不持有写 worktree。
     """
-    perm = (agent.get("permission_type") or "").lower()
-    if perm == "executor":
-        return True
-    if perm != "coordinator":
-        return False
     from hiveweave.services.policy import infer_role_family, is_qa_lead_role
 
     if is_qa_lead_role(agent.get("role")):
+        return False
+    perm = (agent.get("permission_type") or "").lower()
+    if perm in ("executor", "qa"):
+        return True
+    if perm != "coordinator":
         return False
     return infer_role_family(agent) == "coordinator"
 
@@ -134,11 +135,14 @@ async def ensure_executor_worktree(
         family = infer_role_family(agent)
         return {
             "success": False,
+            "reason": "worktree_ineligible_role",
+            "role_family": family,
+            "permission_type": perm or "unknown",
             "message": (
                 f"Refusing worktree for {agent.get('short_id')} "
                 f"(role_family={family}, permission_type={perm or 'unknown'}). "
-                "Only executors and builder coordinators get write worktrees — "
-                "CEO/HR work at the project root."
+                "Only executors, leaf QA engineers, and builder coordinators "
+                "get write worktrees — CEO/HR/qa_lead work at the project root."
             ),
         }
 
@@ -162,12 +166,18 @@ async def ensure_executor_worktree(
         ):
             # 幂等: 透出实际检出的分支, 不按入参重算 (P0 幂等脱钩修复)
             actual = await _current_branch(cur)
-            # B7: always clear stale worktree_error when tree is healthy
-            # (do not gate on agent dict — DB may have error agent cache missed).
-            try:
-                await org.update_agent(agent_id, {"worktree_error": None})
-            except Exception:
-                pass
+            # B7 / P2-1: clear stale worktree_error when tree is healthy, but
+            # skip no-op DB writes when worktree_error is already None so the
+            # periodic heal tick does not mutate agents.updated_at forever.
+            if agent.get("worktree_error") is not None:
+                try:
+                    await org.update_agent(agent_id, {"worktree_error": None})
+                except Exception as exc:
+                    log.debug(
+                        "worktree_error_clear_failed",
+                        agent_id=agent_id,
+                        error=str(exc),
+                    )
             return {
                 "success": True,
                 "path": cur,
@@ -423,11 +433,25 @@ async def heal_project_executor_worktrees(project_id: str) -> dict:
     from hiveweave.db import meta as meta_db
     from hiveweave.db import project as project_db
     from hiveweave.services.org import OrgService
+    from hiveweave.services.tasks.obligations import _project_delivered
 
     from .reconcile import (
         _assignee_is_verify_only,
         _assignee_needs_write_worktree,
     )
+
+    if await _project_delivered(project_id):
+        log.debug(
+            "worktree_heal_skipped_delivered",
+            project_id=project_id,
+        )
+        return {
+            "recovered": 0,
+            "failed": 0,
+            "skipped_idle": 0,
+            "skipped": True,
+            "reason": "project_delivered",
+        }
 
     ws = await meta_db.get_project_workspace(project_id)
     if not ws or not (Path(ws) / ".git").exists():
@@ -440,9 +464,10 @@ async def heal_project_executor_worktrees(project_id: str) -> dict:
         return {"recovered": 0, "failed": 0, "skipped": True}
 
     cur = await conn.execute(
-        "SELECT id, name, role, short_id, workspace_path, permission_type "
+        "SELECT id, name, role, short_id, workspace_path, permission_type, "
+        "worktree_error "
         "FROM agents WHERE project_id=? AND status='active' "
-        "AND permission_type IN ('executor', 'coordinator')",
+        "AND permission_type IN ('executor', 'coordinator', 'qa')",
         [project_id],
     )
     agents = await cur.fetchall()

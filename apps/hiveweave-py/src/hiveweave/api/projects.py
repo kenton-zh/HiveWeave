@@ -79,6 +79,8 @@ class ProjectUpdate(BaseModel):
     workspacePath: str | None = None
     description: str | None = None
     operatorName: str | None = None
+    orgPattern: str | None = None
+    orgParadigm: str | None = None
     # P1 (§5.5b①)：外部只读参考目录
     additionalReadDirs: list[str] | None = None
     # P2 (§5.5b②)：附加可写目录
@@ -1075,14 +1077,19 @@ async def create_project(body: ProjectCreate) -> dict:
     # （此前顺序颠倒 → seed 读不到 → 落 schema 默认 'en'，与 hire 路径的 'zh' 分裂）。
     try:
         conn = await project_db.ensure_project_db(str(ws))
+        norm_desc = (
+            body.description
+            if body.description is not None and body.description.strip()
+            else None
+        )
         await conn.execute(
             "INSERT " + ("OR IGNORE " if adopted_project_id else "") +
             "INTO project_meta (project_id, description, org_paradigm, "
             "charter_json, goals_json, language, game_time_accumulated_seconds, "
-            "updated_at) VALUES (?, ?, ?, ?, '[]', ?, 0, ?)",
+            "delivery_plane, updated_at) VALUES (?, ?, ?, ?, '[]', ?, 0, NULL, ?)",
             [
                 project_id,
-                body.description or "",
+                norm_desc,
                 charter.get("orgPattern", "solo"),
                 json.dumps(charter, ensure_ascii=False),
                 body.language or "en",
@@ -1289,13 +1296,19 @@ async def _do_update_project(project_id: str, body: ProjectUpdate) -> dict:
             f"UPDATE projects SET {', '.join(meta_sets)} WHERE id = ?", meta_vals
         )
 
-    # ── Per-project DB fields (description, charter_json) ──
+    # ── Per-project DB fields (description, org_paradigm, charter_json) ──
     proj_sets: list[str] = []
     proj_vals: list = []
     if body.description is not None:
         proj_sets.append("description = ?")
-        proj_vals.append(body.description)
-    if body.operatorName is not None:
+        proj_vals.append(
+            body.description if body.description.strip() else None
+        )
+    new_paradigm = (body.orgPattern or body.orgParadigm or "").strip().lower() or None
+    if new_paradigm is not None:
+        proj_sets.append("org_paradigm = ?")
+        proj_vals.append(new_paradigm)
+    if body.operatorName is not None or new_paradigm is not None:
         # 从 project_meta 读取现有 charter
         meta = await _fetch_project_meta(project_id)
         charter_raw = (meta or {}).get("charter_json")
@@ -1305,7 +1318,10 @@ async def _do_update_project(project_id: str, body: ProjectUpdate) -> dict:
                 charter = json.loads(charter_raw) if isinstance(charter_raw, str) else charter_raw
             except (json.JSONDecodeError, TypeError):
                 charter = {}
-        charter["operatorName"] = body.operatorName
+        if body.operatorName is not None:
+            charter["operatorName"] = body.operatorName
+        if new_paradigm is not None:
+            charter["orgPattern"] = new_paradigm
         proj_sets.append("charter_json = ?")
         proj_vals.append(json.dumps(charter, ensure_ascii=False))
 

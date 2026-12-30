@@ -566,6 +566,7 @@ async def review_worktree_gate(
     evidence: dict[str, Any],
     *,
     reviewer_files: list[Any] | None = None,
+    ensure_error: dict[str, Any] | None = None,
 ) -> tuple[str | None, dict[str, Any]]:
     """Hard gate for approve: code tasks need worktree proof; verify/no-diff do not.
 
@@ -626,23 +627,82 @@ async def review_worktree_gate(
             meta["skipped"] = "ledger_close_cancelled_task"
             return None, meta
         else:
-            ev_archived = False
+            ev_row: dict[str, Any] | None = None
             try:
                 from hiveweave.db import meta as _meta_db
 
-                _row = await _meta_db.get_agent_by_id(str(evidence_agent))
-                ev_archived = (_row or {}).get("status") == "archived"
-            except Exception:
-                ev_archived = False
-            hint = (
-                "该证据签发成员已归档，其工作树已回收。此单请走 "
-                "cancel/reclaim + create_task 重建，或由当前 assignee 的"
-                "工树复核；不要等待工作树自愈。"
-                if ev_archived
-                else "Executor worktrees are created on hire/dispatch — "
-                "re-dispatch or wait for worktree heal, then review that "
-                "tree (not main)."
-            )
+                ev_row = await _meta_db.get_agent_by_id(str(evidence_agent))
+            except Exception as exc:
+                log.debug(
+                    "worktree_review.evidence_agent_lookup_failed",
+                    evidence_agent=evidence_agent,
+                    error=str(exc),
+                )
+            if ev_row is None:
+                try:
+                    ev_row = await OrgService().resolve_agent(str(evidence_agent))
+                except Exception as exc:
+                    log.debug(
+                        "worktree_review.evidence_agent_resolve_failed",
+                        evidence_agent=evidence_agent,
+                        error=str(exc),
+                    )
+            ev_archived = (ev_row or {}).get("status") == "archived"
+
+            ensure_reason = (ensure_error or {}).get("reason")
+            ensure_msg = str((ensure_error or {}).get("message") or "").strip()
+            ensure_skipped = bool((ensure_error or {}).get("skipped"))
+            ineligible = ensure_reason == "worktree_ineligible_role"
+            if not ineligible and ev_row is not None and not ev_archived:
+                from hiveweave.services.git_worktree.ensure import (
+                    agent_gets_write_worktree,
+                )
+
+                ineligible = not agent_gets_write_worktree(ev_row)
+
+            if ev_archived:
+                meta["reason"] = "evidence_agent_archived"
+                hint = (
+                    "该证据签发成员已归档，其工作树已回收。此单请走 "
+                    "cancel/reclaim + create_task 重建，或由当前 assignee 的"
+                    "工树复核；不要等待工作树自愈。"
+                )
+            elif ineligible:
+                meta["reason"] = "worktree_ineligible_role"
+                if ensure_msg:
+                    meta["ensureError"] = ensure_msg
+                role_label = (ev_row or {}).get("role") or "unknown"
+                perm_label = (ev_row or {}).get("permission_type") or "unknown"
+                detail = (
+                    f" Cause: {ensure_msg}"
+                    if ensure_msg
+                    else f" Cause: role={role_label}, permission_type={perm_label} "
+                    "is pinned to the project root (MAIN) and is not eligible "
+                    "for an isolated write worktree."
+                )
+                hint = (
+                    f"[worktree_ineligible_role]{detail} "
+                    "Do NOT re-dispatch or wait for worktree heal — this role "
+                    "will never receive a worktree. Remedy: for no-code / "
+                    "verification work, resubmit with noCodeChange=true or use "
+                    "a VERIFY task / run_verifier; for code changes, "
+                    "reassign_task to a writer-eligible agent (executor, leaf "
+                    "qa, or builder coordinator)."
+                )
+            elif ensure_msg and not ensure_skipped:
+                meta["reason"] = str(ensure_reason or "worktree_ensure_failed")
+                meta["ensureError"] = ensure_msg
+                hint = (
+                    f"[worktree_ensure_failed] Worktree provisioning failed: "
+                    f"{ensure_msg}. Resolve the underlying worktree/git error "
+                    "before retrying approve (do not blindly re-dispatch)."
+                )
+            else:
+                hint = (
+                    "Executor worktrees are created on hire/dispatch — "
+                    "re-dispatch or wait for worktree heal, then review that "
+                    "tree (not main)."
+                )
             return (
                 "Approve blocked: implementer/assignee has no worktree path. "
                 + hint
