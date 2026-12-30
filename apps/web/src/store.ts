@@ -57,7 +57,6 @@ export interface AgentActiveModelInfo {
   modelName: string;
   modelId: string;
   source: string; // "tier_resolved" | "failover"
-  failedModel?: string;
   at: number;
 }
 
@@ -187,7 +186,6 @@ export interface ToastItem {
   id: string;
   message: string;
   type: ToastType;
-  createdAt: number;
 }
 
 export interface ActivityEntry {
@@ -505,7 +503,6 @@ export const useAppStore = create<AppState>((set, get) => ({
           modelName: String(ev.modelName),
           modelId: String(ev.modelId ?? ""),
           source: String(ev.source ?? "tier_resolved"),
-          failedModel: ev.failedModel ? String(ev.failedModel) : undefined,
           at: Date.now(),
         });
       }
@@ -600,7 +597,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   toasts: [],
   showToast: (message, type = "info") => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const toast: ToastItem = { id, message, type, createdAt: Date.now() };
+    const toast: ToastItem = { id, message, type };
     set({ toasts: [...get().toasts, toast] });
     // Auto-dismiss TTL + exit animation are owned by ToastContainer (store stays pure).
   },

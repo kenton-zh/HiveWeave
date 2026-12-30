@@ -274,7 +274,6 @@ export class OfficeScene {
       }
       // 1:1 复刻模式：背景图已把标题/装饰/氛围全部画进去，
       // 不再叠加程序化画的 "HiveWeave Office" 横幅、LIVE 徽标、76px 顶部色带。
-      // this._drawHud(this.layers.ui);
       this._drawAmbient(this.layers.ui);
 
       // Fit to host
@@ -711,61 +710,5 @@ export class OfficeScene {
       }
     }
     floor.addChild(bg);
-  }
-
-  // ── Private: HUD ──────────────────────────────────────────────
-
-  private _drawHud(ui: PIXI.Container): void {
-    const bar = new PIXI.Graphics();
-    bar.rect(0, 0, WORLD_W, 76);
-    bar.fill(0xdbeafe);
-    // Top sheen strip for a subtle gradient feel
-    bar.rect(0, 0, WORLD_W, 26);
-    bar.fill({ color: 0xeff6ff, alpha: 0.9 });
-    // Bottom accent line
-    bar.rect(0, 72, WORLD_W, 4);
-    bar.fill(0x2563eb);
-    ui.addChild(bar);
-
-    const title = new PIXI.Text({
-      text: "HiveWeave Office",
-      style: {
-        fontFamily: "monospace",
-        fontSize: 26,
-        fill: 0x24124f,
-        fontWeight: "700",
-      },
-    });
-    title.x = 38;
-    title.y = 22;
-    ui.addChild(title);
-
-    // Accent underline beneath the title
-    const underline = new PIXI.Graphics();
-    underline.roundRect(38, 54, 96, 4, 2);
-    underline.fill(0x2563eb);
-    ui.addChild(underline);
-
-    // Right-side live chip
-    const chip = new PIXI.Graphics();
-    chip.roundRect(WORLD_W - 132, 22, 96, 30, 15);
-    chip.fill({ color: 0xffffff, alpha: 0.75 });
-    chip.stroke({ width: 2, color: 0x2563eb });
-    chip.circle(WORLD_W - 112, 37, 5);
-    chip.fill(0x22c55e);
-    ui.addChild(chip);
-
-    const chipText = new PIXI.Text({
-      text: "LIVE",
-      style: {
-        fontFamily: "monospace",
-        fontSize: 15,
-        fill: 0x1d4ed8,
-        fontWeight: "700",
-      },
-    });
-    chipText.x = WORLD_W - 100;
-    chipText.y = 29;
-    ui.addChild(chipText);
   }
 }

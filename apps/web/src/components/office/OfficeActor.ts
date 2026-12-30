@@ -11,7 +11,7 @@
  */
 
 import * as PIXI from "pixi.js";
-import type { OfficeAgent, AgentVisualState } from "./types";
+import type { OfficeAgent } from "./types";
 import { AgentStateMachine, shouldWalk, stateAlpha } from "./state-machine";
 import type { StateInput } from "./state-machine";
 import {
@@ -215,7 +215,6 @@ export class OfficeActor {
   private _lastSel = false;
   /** alert 进入时的 start timestamp，-1 表示未在脉冲 */
   private _pulseStart = -1;
-  private bubbleTex: PIXI.Texture | null;
 
   constructor(
     agent: OfficeAgent,
@@ -226,7 +225,6 @@ export class OfficeActor {
     bubbleTex: PIXI.Texture | null,
   ) {
     this.agent = agent;
-    this.bubbleTex = bubbleTex;
     this.animSeqs = animSeqs;
     this.label = this._buildLabel(agent.name, agent.role);
     this.bubble = this._buildBubble(bubbleTex);
@@ -522,11 +520,6 @@ export class OfficeActor {
         this.bubbleDots.fill(0x1d4ed8);
       }
     }
-  }
-
-  /** Current visual state (read-only). */
-  get visualState(): AgentVisualState {
-    return this.fsm.current;
   }
 
   // ── Private ───────────────────────────────────────────────────

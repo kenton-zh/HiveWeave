@@ -134,40 +134,13 @@
   }
 }
 
-/* ── Focus ring (brand indigo) ── */
-@layer utilities {
-  .focus-g {
-    @apply outline-none ring-2 ring-g-blue/40 ring-offset-2 ring-offset-g-bg;
-  }
-}
-
 /* ── Components ── */
 @layer components {
-  .gm-card {
-    @apply bg-g-bg border border-g-border rounded-gmLg shadow-gm-sm transition-shadow duration-200;
-  }
-
-  .gm-btn-primary {
-    @apply bg-g-blue text-white px-4 py-2 rounded-gm font-medium text-sm
-           hover:bg-indigo-700 hover:shadow-gm-md transition-all duration-150 shadow-gm-sm
-           active:scale-[0.97] active:shadow-gm-sm;
-  }
-
-  .gm-btn-secondary {
-    @apply bg-g-bg text-g-fg-2 px-4 py-2 rounded-gm font-medium text-sm
-           hover:bg-g-bg-soft hover:text-g-fg transition-all duration-150 border border-g-border
-           shadow-gm-sm active:scale-[0.98];
-  }
-
   .gm-input {
     @apply w-full px-3 py-2 text-sm bg-g-bg border border-g-border rounded-gm
            text-g-fg placeholder-g-fg-4
            focus:outline-none focus:border-g-blue focus:ring-2 focus:ring-g-blue/20
            transition-all duration-150;
-  }
-
-  .gm-badge {
-    @apply inline-flex items-center text-[10px] font-medium px-2 py-0.5 rounded-full;
   }
 
   /* Segmented tab control — container + item + active item */
@@ -191,10 +164,6 @@
   }
   .hw-segment-item-active {
     @apply bg-white text-g-fg font-medium shadow-gm-sm border border-g-border/70;
-  }
-
-  .section-header {
-    @apply px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-g-fg-3 border-b border-g-border bg-g-bg-soft;
   }
 
   /* Org-tree node card hover elevation (state styles are inline in the component)
@@ -269,14 +238,6 @@
 
 /* ── Utilities ── */
 @layer utilities {
-  .hover-lift {
-    @apply transition-all duration-200;
-  }
-  .hover-lift:hover {
-    box-shadow: 0 2px 4px -1px rgba(23, 25, 35, 0.06), 0 6px 14px -3px rgba(23, 25, 35, 0.1);
-    transform: translateY(-1px);
-  }
-
   /* Tabular numerals for metrics */
   .num {
     font-variant-numeric: tabular-nums;

@@ -182,12 +182,6 @@ export function notifyRunEnded(agentId: string, runId?: string | null): void {
   confirmStopped(agentId);
 }
 
-/** 外部权威信号（如 store.processingAgents 回读）声明该 agent 已不在运行。 */
-export function isStopPending(agentId: string): boolean {
-  const phase = useStopStore.getState().states[agentId]?.phase;
-  return phase === "stopping" || phase === "uncertain";
-}
-
 /** React 订阅：该 agent 的停止阶段（原始选择器返回 string，引用稳定）。 */
 export function useStopPhase(agentId: string | null): StopPhase {
   return useStopStore((s) => (agentId ? s.states[agentId]?.phase ?? "none" : "none"));

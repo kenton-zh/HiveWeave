@@ -25,16 +25,6 @@ export const THINKING_OPTIONS = [
   { value: THINKING_QWEN, label: "enable_thinking（Qwen）" },
 ] as const;
 
-export const THINKING_OPTIONS_EN = [
-  { value: THINKING_AUTO, label: "Auto (from protocol)" },
-  { value: THINKING_OPENAI_EFFORT, label: "reasoning_effort (Chat Completions)" },
-  { value: THINKING_RESPONSES, label: "reasoning.effort (Responses)" },
-  { value: THINKING_DEEPSEEK, label: "thinking.type (DeepSeek)" },
-  { value: THINKING_ANTHROPIC, label: "thinking.budget (Anthropic)" },
-  { value: THINKING_GEMINI, label: "thinkingConfig (Gemini)" },
-  { value: THINKING_QWEN, label: "enable_thinking (Qwen)" },
-] as const;
-
 const EFFORT_LABELS: Record<string, { label: string; labelEn: string }> = {
   none: { label: "无", labelEn: "None" },
   minimal: { label: "最低", labelEn: "Minimal" },
@@ -109,10 +99,4 @@ export function coerceEffort(
   if (offered.has(e)) return e;
   if (offered.has("high")) return "high";
   return options[0]?.value || "high";
-}
-
-export function thinkingFormatLabel(value?: string | null): string {
-  const v = normalizeThinkingFormat(value);
-  const hit = THINKING_OPTIONS.find((o) => o.value === v);
-  return hit?.label ?? "自动（跟协议）";
 }

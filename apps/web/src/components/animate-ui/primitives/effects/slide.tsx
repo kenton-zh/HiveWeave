@@ -67,38 +67,8 @@ function Slide({
   );
 }
 
-type SlideListProps = Omit<SlideProps, 'children'> & {
-  children: React.ReactElement | React.ReactElement[];
-  holdDelay?: number;
-};
-
-function Slides({
-  children,
-  delay = 0,
-  holdDelay = 0,
-  ...props
-}: SlideListProps) {
-  const array = React.Children.toArray(children) as React.ReactElement[];
-
-  return (
-    <>
-      {array.map((child, index) => (
-        <Slide
-          key={child.key ?? index}
-          delay={delay + index * holdDelay}
-          {...props}
-        >
-          {child}
-        </Slide>
-      ))}
-    </>
-  );
-}
-
 export {
   Slide,
-  Slides,
   type SlideProps,
-  type SlideListProps,
   type SlideDirection,
 };

@@ -112,14 +112,3 @@ export interface TeamActivityUnchanged {
   max_event_ts: number;
   window?: { since: number; until: number };
 }
-
-/** lobby:status 上的 task_event 失效信号（v4 §4.1 载荷）。 */
-export interface TaskEventSignal {
-  type: "task_event";
-  kind?: string;
-  project_id: string;
-  task_id: string;
-  event_type?: string;
-  to_status?: string | null;
-  ts?: number;
-}

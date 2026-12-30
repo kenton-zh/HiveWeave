@@ -52,9 +52,3 @@ export function protocolLabel(value?: string | null): string {
   const hit = PROTOCOL_OPTIONS.find((o) => o.value === v);
   return hit?.label ?? "Chat Completions";
 }
-
-export function normalizeProtocol(value?: string | null): string {
-  if (value === "openai") return PROTOCOL_CHAT;
-  if (PROTOCOL_OPTIONS.some((o) => o.value === value)) return value as string;
-  return PROTOCOL_CHAT;
-}

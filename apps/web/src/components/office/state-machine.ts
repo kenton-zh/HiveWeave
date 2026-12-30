@@ -52,8 +52,6 @@ export type TransitionHook = (from: AgentVisualState, to: AgentVisualState) => v
 
 // ── Machine ───────────────────────────────────────────────────────
 
-const _PRIORITY: AgentVisualState[] = ["alert", "talking", "working", "idle"];
-
 export class AgentStateMachine {
   private _current: AgentVisualState = "idle";
   private _previous: AgentVisualState = "idle";
@@ -62,11 +60,6 @@ export class AgentStateMachine {
   /** Current visual state (read-only). */
   get current(): AgentVisualState {
     return this._current;
-  }
-
-  /** Previous visual state — useful for transition animations. */
-  get previous(): AgentVisualState {
-    return this._previous;
   }
 
   /** Register a callback invoked on every state transition. */
@@ -90,15 +83,6 @@ export class AgentStateMachine {
       visual: this._current,
       showBubble: input.talking || input.ping,
     };
-  }
-
-  /** Force-reset to idle (e.g. agent removed from scene). */
-  reset(): void {
-    if (this._current !== "idle") {
-      this._previous = this._current;
-      this._current = "idle";
-      this.onTransition?.(this._previous, "idle");
-    }
   }
 
   // ── private ─────────────────────────────────────────────────

@@ -1,4 +1,4 @@
-import { dbg, getApiKey, getBaseUrl, setApiKey, initApiKeyFromStorage } from "./shared";
+import { dbg, getApiKey, getBaseUrl, setApiKey } from "./shared";
 import type {
   TaskTimelineResponse,
   TeamActivityResponse,
@@ -6,7 +6,7 @@ import type {
   TaskSummary,
 } from "../components/timeline/types";
 
-export { setApiKey, initApiKeyFromStorage };
+export { setApiKey };
 
 const BASE = getBaseUrl();
 
@@ -244,44 +244,9 @@ export async function updateAgent(id: string, data: any) {
   });
 }
 
-export async function deleteAgent(id: string, actorAgentId?: string) {
-  const q = actorAgentId
-    ? `?actorAgentId=${encodeURIComponent(actorAgentId)}`
-    : "";
-  return fetchJSON(`${BASE}/org/agents/${id}${q}`, { method: "DELETE" });
-}
-
 // ---------------------------------------------------------------------------
-// Inbox
+// Chat
 // ---------------------------------------------------------------------------
-
-export async function getInbox(agentId: string) {
-  return fetchJSON(`${BASE}/chat/inbox/${agentId}`);
-}
-
-export async function sendInboxMessage(payload: {
-  fromAgentId: string;
-  toAgentId: string;
-  type?: string;
-  content: string;
-  subject?: string;
-  priority?: string;
-  metadata?: Record<string, any>;
-}) {
-  return fetchJSON(`${BASE}/chat/inbox`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-}
-
-// ---------------------------------------------------------------------------
-// Chat history
-// ---------------------------------------------------------------------------
-
-export async function getChatHistory(agentId: string) {
-  return fetchJSON(`${BASE}/chat/history/${agentId}`);
-}
 
 export async function markMessagesRead(ids: string[], agentId?: string) {
   return fetchJSON(`${BASE}/chat/mark-read`, {
@@ -289,22 +254,6 @@ export async function markMessagesRead(ids: string[], agentId?: string) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ids, agentId: agentId || ids[0] || "" }),
   });
-}
-
-// ---------------------------------------------------------------------------
-// System pause/resume
-// ---------------------------------------------------------------------------
-
-export async function pauseSystem() {
-  return fetchJSON(`${BASE}/chat/pause`, { method: "POST" });
-}
-
-export async function resumeSystem() {
-  return fetchJSON(`${BASE}/chat/resume`, { method: "POST" });
-}
-
-export async function getPausedState() {
-  return fetchJSON(`${BASE}/chat/paused`);
 }
 
 // ---------------------------------------------------------------------------
@@ -325,10 +274,6 @@ export async function restartFrontend() {
 
 export async function getSettings() {
   return fetchJSON(`${BASE}/settings`);
-}
-
-export async function getSetting(key: string) {
-  return fetchJSON(`${BASE}/settings/${key}`);
 }
 
 export async function upsertSetting(key: string, value: string) {
@@ -400,19 +345,6 @@ export async function removeMcpServer(name: string) {
   });
 }
 
-/** 列出某 MCP 服务器的工具；离线/连接失败时后端返回 503（throw）。 */
-export async function getMcpServerTools(name: string) {
-  return fetchJSON(`${BASE}/mcp/servers/${encodeURIComponent(name)}/tools`);
-}
-
-/** agent 已绑定的 MCP 服务器名列表。 */
-export async function getAgentMcp(agentId: string): Promise<string[]> {
-  const data = await fetchJSON<{ servers: string[] }>(
-    `${BASE}/mcp/agents/${encodeURIComponent(agentId)}`,
-  );
-  return data?.servers ?? [];
-}
-
 export async function bindAgentMcp(agentId: string, server: string) {
   return fetchJSON(`${BASE}/mcp/agents/${encodeURIComponent(agentId)}/bind`, {
     method: "POST",
@@ -427,30 +359,6 @@ export async function unbindAgentMcp(agentId: string, server: string) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ server }),
   });
-}
-
-// ---------------------------------------------------------------------------
-// Models
-// ---------------------------------------------------------------------------
-
-export async function getLlmModels() {
-  return fetchJSON(`${BASE}/llm-models`);
-}
-
-// ---------------------------------------------------------------------------
-// Templates
-// ---------------------------------------------------------------------------
-
-export async function getAgentTemplates() {
-  return fetchJSON(`${BASE}/agent-templates`);
-}
-
-// ---------------------------------------------------------------------------
-// Health
-// ---------------------------------------------------------------------------
-
-export async function getHealth() {
-  return fetchJSON(`${BASE}/health`);
 }
 
 // ---------------------------------------------------------------------------
@@ -599,37 +507,17 @@ export async function respondToApproval(
   });
 }
 
+// ---------------------------------------------------------------------------
+// Permission rules
+// ---------------------------------------------------------------------------
+
 /** Get effective permission rules for an agent. */
-export async function getAgentPermissions(agentId: string) {
+export async function getPermissionRules(agentId: string) {
   return fetchJSON(`${BASE}/permissions/rules/${agentId}`);
 }
 
-/** Update permission rules for an agent. */
-export async function updateAgentPermissions(agentId: string, rules: {
-  permissionMode?: "readonly" | "readwrite" | "full" | "custom";
-  allowedTools?: string[];
-  deniedTools?: string[];
-  askTools?: string[];
-  mcpServers?: string[];
-  boundSkills?: string[];
-}) {
-  return fetchJSON(`${BASE}/permissions/rules/${agentId}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(rules),
-  });
-}
-
 // ---------------------------------------------------------------------------
-// Permission rules (alias for getAgentPermissions)
-// ---------------------------------------------------------------------------
-
-export async function getPermissionRules(agentId: string) {
-  return getAgentPermissions(agentId);
-}
-
-// ---------------------------------------------------------------------------
-// Chat messages (alias for getChatHistory)
+// Chat messages
 // ---------------------------------------------------------------------------
 
 export async function getChatMessages(agentId: string, opts?: { limit?: number; offset?: number }) {
@@ -641,7 +529,7 @@ export async function getChatMessages(agentId: string, opts?: { limit?: number; 
 }
 
 // ---------------------------------------------------------------------------
-// LLM Models (alias for getLlmModels)
+// LLM Models
 // ---------------------------------------------------------------------------
 
 export interface LlmModel {
@@ -782,8 +670,6 @@ export async function detectCapabilities(payload: {
 // ---------------------------------------------------------------------------
 // Model Tier Configuration (management / qa / executor / expert primary+backup)
 // ---------------------------------------------------------------------------
-
-export type ModelTier = "management" | "qa" | "executor" | "expert";
 
 export interface TierConfig {
   managementPrimary: string | null;
@@ -942,21 +828,6 @@ export async function getCommunications(opts?: { projectId?: string; limit?: num
   return data?.communications ?? (Array.isArray(data) ? data : []);
 }
 
-export async function sendCommunication(payload: {
-  fromAgentId?: string;
-  toAgentId: string;
-  type: string;
-  content: string;
-  subject?: string;
-  metadata?: Record<string, any>;
-}) {
-  return fetchJSON(`${BASE}/communications`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-}
-
 // ---------------------------------------------------------------------------
 // User Pings
 // ---------------------------------------------------------------------------
@@ -984,14 +855,6 @@ export async function getUserPings(opts?: { projectId?: string; unreadOnly?: boo
   return data?.pings ?? [];
 }
 
-// projectId 是定位 per-project DB 的锚点 —— 不传会被后端 422 拒（见
-// communications.py::mark_ping_read；此前 FE 从不传 ⇒ 标记已读从未可用）。
-// 无既有调用方 ⇒ 直接设为必选参钉死契约。
-export async function markPingRead(id: string, projectId: string) {
-  const qs = `?projectId=${encodeURIComponent(projectId)}`;
-  return fetchJSON(`${BASE}/user-pings/${id}/read${qs}`, { method: "POST" });
-}
-
 // ---------------------------------------------------------------------------
 // Alarms
 // ---------------------------------------------------------------------------
@@ -1014,18 +877,6 @@ export async function getProjectAlarms(projectId: string, opts?: { includeFired?
   return fetchJSON(`${BASE}/projects/${projectId}/alarms${qs ? "?" + qs : ""}`);
 }
 
-export async function scheduleAlarm(projectId: string, alarm: { fromAgentId?: string; toAgentId: string; purpose: string; fireAtGameSeconds: number }) {
-  return fetchJSON(`${BASE}/projects/${projectId}/alarms`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(alarm),
-  });
-}
-
-export async function cancelAlarm(projectId: string, alarmId: string) {
-  return fetchJSON(`${BASE}/projects/${projectId}/alarms/${alarmId}`, { method: "DELETE" });
-}
-
 // ---------------------------------------------------------------------------
 // Todos
 // ---------------------------------------------------------------------------
@@ -1043,14 +894,6 @@ export interface AgentTodos {
 
 export async function getAgentTodos(agentId: string): Promise<AgentTodos> {
   return fetchJSON(`${BASE}/chat/todos/${agentId}`);
-}
-
-export async function executeTodoWrite(agentId: string, todos: AgentTodos["todos"]) {
-  return fetchJSON(`${BASE}/chat/todos/${agentId}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ todos }),
-  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1298,17 +1141,6 @@ export interface TokenUsageEntry {
   duration_ms: number;
 }
 
-/** 单 agent 汇总口径。 */
-export interface TokenUsageSummary {
-  llm_calls: number;
-  input_tokens: number;
-  output_tokens: number;
-  cache_read_tokens: number;
-  cache_creation_tokens: number;
-  total_tokens: number;
-  duration_ms: number;
-}
-
 /** 按天然日分组的汇总行。 */
 export interface TokenDailyEntry {
   day: string;
@@ -1349,11 +1181,4 @@ export async function getProjectTokenDaily(
   return fetchJSON(
     `${BASE}/projects/${projectId}/token-usage/daily?days=${days}`,
   );
-}
-
-/** 平台级跨项目聚合（按 agent）。 */
-export async function getPlatformTokenUsage(): Promise<{
-  entries: Array<TokenUsageEntry & { project_id: string; project_name?: string }>;
-}> {
-  return fetchJSON(`${BASE}/token-usage/platform`);
 }

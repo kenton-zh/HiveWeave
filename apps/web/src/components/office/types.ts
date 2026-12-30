@@ -24,8 +24,6 @@
  * sprite/texture API so that a future spritesheet pipeline can drop in.
  */
 
-import type * as PIXI from "pixi.js";
-
 // ── Agent Identity (mirrors backend agent shape) ──────────────────
 
 export interface OfficeAgent {
@@ -44,15 +42,6 @@ export type AgentVisualState =
   | "walking"      // Moving between desk ↔ common area
   | "talking"      // Gathered in common area, speech bubble visible
   | "alert";       // User ping notification, bubble + pulse
-
-export interface AgentStateSnapshot {
-  visual: AgentVisualState;
-  targetX: number;
-  targetY: number;
-  selected: boolean;
-  showBubble: boolean;
-  roleColor: number;
-}
 
 // ── Desk Assignment ───────────────────────────────────────────────
 
@@ -73,30 +62,6 @@ export const SCENE_LAYERS = [
   "actors",      // Agent characters (sorted by y for depth)
   "ui",          // HUD overlay
 ] as const;
-
-export type SceneLayer = (typeof SCENE_LAYERS)[number];
-
-// ── Asset Manifest ────────────────────────────────────────────────
-
-/** Procedural asset descriptor — describes a shape to be drawn with Graphics. */
-export interface ProcAsset {
-  id: string;
-  layer: SceneLayer;
-  /** Draw this asset onto the given Graphics object at (0,0). Caller handles positioning & zIndex. */
-  draw: (g: PIXI.Graphics) => void;
-  /** Optional: anchor offset so the asset positions correctly relative to its (x,y). */
-  anchorX?: number;
-  anchorY?: number;
-}
-
-/** Top-level manifest enumerating every static asset in the scene. */
-export interface AssetManifest {
-  version: 1;
-  desks: DeskSlot[];
-  furniture: ProcAsset[];
-  environment: ProcAsset[];
-  hud: ProcAsset[];
-}
 
 // ── Scene Snapshot (React → PixiJS bridge) ────────────────────────
 
@@ -121,27 +86,3 @@ export interface OfficeInteraction {
 }
 
 export type OfficeInteractionHandler = (event: OfficeInteraction) => void;
-
-// ── Spritesheet Manifest (future) ─────────────────────────────────
-
-/**
- * When the project moves to raster sprites, each entry maps a logical
- * asset id → spritesheet frame coordinates.
- */
-export interface SpriteFrame {
-  textureId: string;
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-  anchorX?: number;
-  anchorY?: number;
-}
-
-export interface SpriteManifest {
-  textureUrl: string;
-  frames: Record<string, SpriteFrame>;
-}
-
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-const _ASSET_MANIFEST_VERSION = 1 as const;

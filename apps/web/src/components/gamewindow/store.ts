@@ -37,7 +37,6 @@ export type GameWindowKind =
 export interface GameWindowPayload {
   agentId?: string;
   taskId?: string;
-  projectId?: string;
 }
 
 export interface GameWindowGeometry {

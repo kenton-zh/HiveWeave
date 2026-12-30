@@ -494,10 +494,6 @@ export function getDirectedAgentId(msg: ChatMessage, agentParentId?: string | nu
   return null;
 }
 
-export function isInjectedContext(msg: ChatMessage): boolean {
-  return msg.isContext === true;
-}
-
 /** Strip live-stream flags before writing the per-agent chat cache. */
 export function sanitizeMessagesForCache(messages: ChatMessage[]): ChatMessage[] {
   return messages

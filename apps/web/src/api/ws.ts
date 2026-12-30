@@ -570,6 +570,3 @@ let _lobbyChannel: Channel | null = null;
 export function getJoinedLobbyChannel(): Channel | null {
   return _lobbyChannel;
 }
-
-// Re-export the Channel for advanced usage
-export { Channel };

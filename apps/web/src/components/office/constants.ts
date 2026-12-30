@@ -9,8 +9,6 @@ import type { AgentVisualState, DeskSlot } from "./types";
 
 export const WORLD_W = 1280;
 export const WORLD_H = 720;  // 16:9 对齐 3840×2160 gpt-image-2 官方 4K 背景图（缩 33.3%）
-export const TILE_W = 64;
-export const TILE_H = 32;
 
 // ── Desk Layout ───────────────────────────────────────────────────
 
@@ -115,8 +113,6 @@ export const DEFAULT_ROLE_COLOR = 0x64748b; // slate
 
 /** Walk speed factor (units per tick * delta) */
 export const WALK_SPEED = 0.16;
-/** Bob amplitude in pixels */
-export const BOB_AMPLITUDE = 1.4;
 /** Bob frequency (radians per tick) */
 export const BOB_FREQ = 0.14;
 
@@ -158,39 +154,6 @@ const HR_ROLE_RE = /^(hr|human_?resources?|人事|人力资源)$/i;
 
 export function isHrRole(role: string | null | undefined): boolean {
   return !!role && HR_ROLE_RE.test(role.trim());
-}
-
-/**
- * HR 是否坐前台。
- *
- * 用户 2026-09-23 钦定：**硬绑 —— HR 永远坐前台，每个项目都是**。
- *
- * 但纯硬绑有一个**静默失败场景**：项目没招 HR / HR 被 dismiss 时，
- * 前台会空着且无任何报错。故本函数带 `allowFallback`：
- * 无 HR 时由 `fallbackAgent`（调用方传 0 号角色）补位，保证柜台不空。
- * ⚠ fallback 只在**确实没有 HR** 时启用；一旦存在 HR，HR 一定在前台。
- */
-export function isFrontDeskAgent(
-  agent: { role?: string | null },
-  roster: readonly { role?: string | null }[],
-): boolean {
-  const hasHr = roster.some((a) => isHrRole(a.role));
-  if (hasHr) return isHrRole(agent.role);
-  return false;   // 无 HR ⇒ 无人坐前台（由调用方决定是否启用 0 号兜底）
-}
-
-/** 前台落座位（含 sheet 锚点语义校正，与 seatPosFor 同口径） */
-export function frontDeskSeat(sheetUrl: string) {
-  return seatPosFor(sheetUrl, FRONDESK_SLOT, "A");
-}
-
-// ── Isometric Projection ──────────────────────────────────────────
-
-export function isoToScreen(tx: number, ty: number) {
-  return {
-    x: WORLD_W / 2 + (tx - ty) * (TILE_W / 2),
-    y: 128 + (tx + ty) * (TILE_H / 2),
-  };
 }
 
 // ── Raster Assets (public/office-assets) ──────────────────────────
@@ -243,21 +206,6 @@ export const ASSET_URLS = {
   /** 前台招牌「净牌」——柜台蓝牌已抹去原 KAIROSOFT 文字，供运行时按项目名
    *  逐列弯曲绘制（弧面参数见 FRONT_SIGN）。2026-09-23 从同一素材派生。 */
   OFFICE_FRONTDESK_SIGN: "/office-assets/office-frontdesk-sign-clean.png",
-  /** 拆分中间产物：原 `front` 片去掉内嵌黑椅（木柜面前脸 + 蓝牌 + 接地阴影）。
-   *  ⚠ 运行时**不渲染**——保留是为了让 `split_chair_piece.py` 的「两片 alpha 之和
-   *  == 原 front」自检可复跑，以及将来要回退到双片结构时有对照件。
-   *
-   *  ⚠⚠ 但它**仍在 `ASSET_LOAD_LIST` 里**（该表 = `Object.values(ASSET_URLS)`，
-   *  在 `OfficeScene.mount` 统一预载）—— 而 `apps/web/vite.config.ts` 已把
-   *  `*-nofurniture.png` 列入 `ARTIFACT_PATTERNS` ⇒ **生产构建下这个 URL 会被
-   *  预载并 404**（dev 下 200）。功能上确认无害：预载走
-   *  `Assets.load(...).catch(() => null)`，且 `_drawFurnitureSprites` 的 pieces
-   *  数组从不含它。但这是 dev/prod 的**行为分叉**，别在它上面叠新逻辑。
-   *  收口二选一（**未做**，2026-09-24 审计记）：① 从 `ASSET_URLS` 摘出，路径写进
-   *  本注释、文件搬去 `assets/art/office/working/`；② 反过来从 `ARTIFACT_PATTERNS`
-   *  撤掉这条、承认它随包发（54 KB）。**别只做一半。** */
-  OFFICE_FRONTDESK_FRONT_NOFURNITURE:
-    "/office-assets/office-frontdesk-front-nofurniture.png",
   /** 紫衣女孩动画表 v2（2026-09-08：MiniMax H3 本地视频生成抽帧，4×2 = 8 帧全
    *  身坐姿 96×96：帧 0-3 打字循环、帧 4-7 坐姿呼吸。侧视朝右（与 v1/dev 同向，
    *  B 位引擎翻转后朝左对桌；生成帧原始朝左，已整体镜像）。内容底 y=84 =
@@ -727,8 +675,6 @@ export const AGENT_PROC_ANIM = {
   walking: { bobHz: 8, bobAmp: 2.0, leanAmp: 0.06 },
 } as const;
 
-export type AgentAnimKind = keyof typeof AGENT_PROC_ANIM;
-
 /** role → spritesheet URL（与 resolveDeskRole 三池对齐） */
 export function roleSheetUrl(role: string): string {
   const kind = resolveDeskRole(role);
@@ -738,42 +684,6 @@ export function roleSheetUrl(role: string): string {
   if (kind === "review") return ASSET_URLS.AGENT_DEV;
   return ASSET_URLS.AGENT_DEV;
 }
-
-// ── Asset Inventory ───────────────────────────────────────────────
-
-/**
- * Procedural asset IDs — every visible element in the scene.
- * In the future each ID maps to a SpriteFrame in a spritesheet manifest.
- */
-export const ASSET_IDS = {
-  // Environment
-  FLOOR_BG:       "floor_bg",
-  BACK_WALL:      "back_wall",
-  SIDE_WALL:      "side_wall",
-  WINDOW:         "window",
-  WINDOW_SIDE:    "window_side",
-  ISO_TILE_LIGHT: "iso_tile_light",
-  ISO_TILE_DARK:  "iso_tile_dark",
-
-  // Furniture
-  DESK:         "desk",
-  WHITEBOARD:   "whiteboard",
-  PLANT:        "plant",
-  VENDING:      "vending",
-  SOFA:         "sofa",
-  MEETING_TABLE:"meeting_table",
-
-  // HUD
-  HUD_BAR:      "hud_bar",
-  HUD_TITLE:    "hud_title",
-
-  // Agent (procedural body parts)
-  AGENT_BODY:   "agent_body",
-  AGENT_FACE:   "agent_face",
-  AGENT_BUBBLE: "agent_bubble",
-} as const;
-
-export type AssetId = (typeof ASSET_IDS)[keyof typeof ASSET_IDS];
 
 // ── Max Visible Agents ────────────────────────────────────────────
 

@@ -17,15 +17,16 @@
  *
  * 用法: node scripts/analyze-frames.mjs
  */
+import path from "node:path";
 import { Jimp } from "jimp";
 
 const FOOT_ANCHOR_Y = 0.875;
 
-/** 待分析的 sheet 配置（与 constants.ts 的 SHEET_LAYOUTS / *_ANIM_SEQS 对应） */
+/** 待分析的 sheet 配置（路径相对本脚本目录，与 constants.ts 的 SHEET_LAYOUTS / *_ANIM_SEQS 对应） */
 const SHEETS = [
   {
     label: "dev 女孩（满帧动画表）",
-    path: "public/office-assets/agent-dev-sheet.png",
+    path: "../public/office-assets/agent-dev-sheet.png",
     cols: 8, rows: 4, fw: 64, fh: 96,
     seqs: {
       idle: [0, 1], walking: [2, 3, 4, 5], working: [8, 9], talking: [14, 15],
@@ -35,7 +36,7 @@ const SHEETS = [
   },
   {
     label: "紫衣女孩（4 帧打字表）",
-    path: "public/office-assets/agent-purple-typing-sheet.png",
+    path: "../../../assets/art/office/source/agent-purple-typing-sheet.png",
     cols: 2, rows: 2, fw: 96, fh: 96,
     seqs: { idle: [0, 1, 2, 3], working: [0, 1, 2, 3], sitting: [0, 1, 2, 3] },
   },
@@ -64,7 +65,7 @@ function bbox(img, fx, fy, fw, fh) {
 const report = {};
 
 for (const cfg of SHEETS) {
-  const img = await Jimp.read(cfg.path);
+  const img = await Jimp.read(path.resolve(import.meta.dirname, cfg.path));
   const anchor = Math.round(cfg.fh * FOOT_ANCHOR_Y); // 锚点线在帧内的 y
   const frames = [];
   for (let i = 0; i < cfg.cols * cfg.rows; i++) {
