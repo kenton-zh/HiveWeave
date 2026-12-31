@@ -178,6 +178,7 @@ PROJECT_DB_TABLES = [
         -- （权威定义见 services/delivery_plane.py::DELIVERY_PLANES）。
         -- 视觉门（ui_browser_e2e / code_audit_visual）遇非 web 平面降档。
         delivery_plane TEXT DEFAULT '',
+        workspace_mode TEXT NOT NULL DEFAULT 'isolated',
         -- fixplan #8 交付状态位（权威写者 = tools/misc_tools.py::
         -- mark_delivery_complete_tool，唯一；message_user 只读）。
         -- ⚠ **刻意不带 DEFAULT**：语义是「NULL = 未标记（未知）」，
@@ -194,6 +195,7 @@ PROJECT_DB_TABLES = [
     """,
     # fixplan §6 #12：存量库补 delivery_plane（懒迁移；正典已含该列，新库不跑）。
     """ALTER TABLE project_meta ADD COLUMN delivery_plane TEXT DEFAULT ''""",
+    """ALTER TABLE project_meta ADD COLUMN workspace_mode TEXT NOT NULL DEFAULT 'isolated'""",
     # fixplan #8：存量库补交付状态位三列。⚠ 与 delivery_plane 不同，
     # **绝不带 DEFAULT**（NULL = 未标记，见上方建表注释）。
     """ALTER TABLE project_meta ADD COLUMN delivery_state TEXT""",
@@ -305,6 +307,16 @@ PROJECT_DB_TABLES = [
     )
     """,
     """
+    CREATE TABLE IF NOT EXISTS acceptance_defaults (
+        owner_id TEXT NOT NULL,
+        policy_id TEXT NOT NULL,
+        author_id TEXT NOT NULL,
+        rules TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner_id, policy_id)
+    )
+    """,
+    """
     CREATE TABLE IF NOT EXISTS tasks (
         id TEXT PRIMARY KEY,
         project_id TEXT NOT NULL,
@@ -322,6 +334,10 @@ PROJECT_DB_TABLES = [
         evidence TEXT,
         expected_modules TEXT,
         contract_json TEXT,
+        acceptance_rules TEXT,
+        acceptance_result TEXT,
+        workspace_mode TEXT NOT NULL DEFAULT 'isolated',
+        workspace_revision INTEGER NOT NULL DEFAULT 0,
         blocked_reason TEXT,
         source TEXT DEFAULT 'agent',
         retry_count INTEGER DEFAULT 0,
@@ -360,6 +376,38 @@ PROJECT_DB_TABLES = [
         -- 标题判据的病灶：改标题即可翻转验收门与串行锁（#11）。
         kind TEXT,
         owner_parked INTEGER DEFAULT 0
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS workspace_file_versions (
+        version INTEGER PRIMARY KEY,
+        task_id TEXT NOT NULL,
+        author_id TEXT NOT NULL,
+        mode TEXT NOT NULL,
+        path TEXT NOT NULL,
+        file_key TEXT NOT NULL,
+        previous_sha256 TEXT,
+        sha256 TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS workspace_file_task_idx
+    ON workspace_file_versions(task_id, file_key)
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS workspace_file_key_idx
+    ON workspace_file_versions(file_key)
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS workspace_handoffs (
+        source_id TEXT NOT NULL,
+        path TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        recipient_id TEXT NOT NULL,
+        issuer_id TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        PRIMARY KEY (source_id, path, target_id, recipient_id)
     )
     """,
     """

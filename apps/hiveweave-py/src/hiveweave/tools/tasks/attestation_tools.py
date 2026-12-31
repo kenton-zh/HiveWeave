@@ -241,6 +241,24 @@ async def attest_doc_review_tool(
         except ValueError as e:
             return ToolResult.err(str(e))
 
+    if norm_task_id:
+        from hiveweave.services.task import TaskService
+        from hiveweave.services.tasks.workspace_runtime import managed
+
+        task = await TaskService().get_task(project_id, norm_task_id)
+        if task and managed(task):
+            from hiveweave.services.tasks.workspace_files import evidence_path, workspace_root
+            if task.get("assignee_id") != agent_id or not root:
+                return ToolResult.err("Attest files from your own assigned workspace.")
+            try:
+                ws_kind = task["workspace_mode"]
+                check_ws = workspace_root(root, task)
+                commit = branch = None
+                files = [{**entry, "path": evidence_path(check_ws, task, entry.get("path") or "")}
+                         for entry in files]
+            except (ValueError, OSError) as exc:
+                return ToolResult.err(str(exc))
+
     try:
         att_id, report = await create_doc_review(
             project_id,
@@ -265,7 +283,7 @@ async def attest_doc_review_tool(
         )
     else:
         extra = (
-            f" source=main commit={(commit or '')[:12] or '?'}."
+            f" source={ws_kind} commit={(commit or '')[:12] or '?'}."
         )
     bound = f" task_id={norm_task_id}" if norm_task_id else ""
     return ToolResult.ok(

@@ -60,6 +60,7 @@ normalize 尾）⇒ 可能诱发**副作用双发**（见 :func:`finalize_tool_r
 from __future__ import annotations
 
 import hashlib
+import ntpath
 import os
 import re
 from typing import Literal, NamedTuple
@@ -463,6 +464,20 @@ def is_sandbox_spawn_block(text: str, exit_code: object) -> bool:
     return False
 
 
+def _is_windows_named_pipe(path: str) -> bool:
+    r"""检查 Win32 对象命名空间，不按程序名或命令中是否有竖线推测。
+
+    UNC 卷必须是 \\主机\pipe，且给了管道名。普通目录 D:\pipe 仍走路径边界。
+    只用于失败回执，不参与授权、重试或验收。
+    """
+    drive, tail = ntpath.splitdrive(ntpath.normcase(path))
+    return (
+        drive.startswith("\\\\")
+        and drive.endswith("\\pipe")
+        and bool(tail.strip("\\"))
+    )
+
+
 def classify_denied_by(
     stderr: str,
     exit_code: object,
@@ -496,6 +511,9 @@ def classify_denied_by(
     #   盘符根下的一切都会被判 out（审计 A5）。
     sides: set[str] = set()
     for raw in paths:
+        if _is_windows_named_pipe(raw):
+            sides.add("pipe")
+            continue
         pn = _norm_path(raw)
         # ⚠ 相对路径无从比边界（审计 A1①：`'src\a.txt'` 曾被判 outside）⇒ 计入 "?"
         if not root or not os.path.isabs(raw):
@@ -505,6 +523,9 @@ def classify_denied_by(
         else:
             sides.add("out")
 
+    # 多种对象同时被拒，没有证据指向唯一成因，保持 unknown_acl。
+    if sides == {"pipe"}:
+        return "named_pipe"
     if sides == {"out"}:
         return "outside_boundary"
     if sides == {"in"}:

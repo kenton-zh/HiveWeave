@@ -42,6 +42,7 @@ class TransitionsMixin:
     """_transition / _transition_multi."""
 
     if TYPE_CHECKING:
+        get_task: Any
         _clear_task_wait_contracts: Any
         _durable_wake_stmts: Any
         _pending_task_waiters: Any
@@ -49,6 +50,8 @@ class TransitionsMixin:
 
     async def _transition(self, project_id: str, task_id: str, target: str,
                           *, actor_id: str | None = None,
+                          submission_evidence: dict | None = None,
+                          submission_reviewer_id: str | None = None,
                           reason_code: str | None = None,
                           detail: str | None = None) -> None:
         """Validate and execute a status transition.
@@ -66,14 +69,45 @@ class TransitionsMixin:
         """
         await _ensure_schema(project_id)
         rows = await _query(project_id,
-            "SELECT status FROM tasks WHERE id = ?", [task_id])
+            "SELECT status, assignee_id, creator_id, reviewer_id, workspace_mode, "
+            "(acceptance_rules IS NOT NULL OR workspace_mode<>'isolated') AS has_rules "
+            "FROM tasks WHERE id = ?", [task_id])
         if not rows:
             raise ValueError(f"Task not found: {task_id}")
         current = rows[0]["status"]
         if target not in _TRANSITIONS.get(current, set()):
             raise ValueError(_illegal_transition_error(current, target))
+        acceptance = None
+        if target == "closed" and rows[0]["has_rules"]:
+            checked = await self.get_task(project_id, task_id)
+            last = (checked or {}).get("acceptance_result") or {}
+            if last.get("stage") != "approve" or not last.get("ok"):
+                raise ValueError("Frozen rules require an accepted submission and approval before close.")
+        if target in ("submitted", "approved") and rows[0]["has_rules"]:
+            from .acceptance_gate import enforce
+            from .acceptance_rules import encode
+            task = await self.get_task(project_id, task_id)
+            if not task or task["status"] != current:
+                raise ValueError("Task changed before acceptance")
+            approval = target == "approved"
+            if not approval and (submission_evidence is None or actor_id != task.get("assignee_id")):
+                raise ValueError("Use submit_task with evidence for the current assignee.")
+            acceptance = await enforce(
+                self, project_id, task,
+                (task.get("evidence") if approval else submission_evidence) or {},
+                "approve" if approval else "submit", actor_id,
+            )
         now_ms = int(time.time() * 1000)
         payload_obj: dict = {}
+        if target in {"submitted", "approved", "reviewing", "rework", "closed", "running"}:
+            payload_obj.update({k: rows[0][k] for k in ("assignee_id", "creator_id", "reviewer_id", "workspace_mode")
+                                if k in rows[0].keys()})
+            if target == "submitted" and submission_reviewer_id:
+                payload_obj["reviewer_id"] = submission_reviewer_id
+            elif target in {"reviewing", "approved"} and actor_id:
+                payload_obj["reviewer_id"] = actor_id
+        if acceptance:
+            payload_obj["acceptance"] = acceptance
         if reason_code:
             payload_obj["reason_code"] = str(reason_code)[:80]
         if detail:
@@ -159,6 +193,40 @@ class TransitionsMixin:
                  [target, now_ms, task_id]),
                 (event_sql, event_params),
             ]
+            settling_merge = target == "closed" and reason_code == "merged"
+            if settling_merge:
+                # An auto-merge, a retry and the orphan sweep can race. Only one
+                # still-approved parent without an open VERIFY can be settled.
+                from .verify import VERIFY_KIND
+
+                stmts[0] = (
+                    "UPDATE tasks SET status=?, updated_at=? "
+                    "WHERE id=? AND status='approved' AND is_archived=0 "
+                    "AND NOT EXISTS (SELECT 1 FROM tasks WHERE parent_task_id=? "
+                    "AND kind=? AND is_archived=0 AND status<>'closed')",
+                    [target, now_ms, task_id, task_id, VERIFY_KIND],
+                )
+            if target == "rework":
+                stmts[0] = (
+                    "UPDATE tasks SET status=?, updated_at=?, acceptance_result=NULL WHERE id=?",
+                    [target, now_ms, task_id],
+                )
+            if acceptance:
+                stmts[0] = (
+                    "UPDATE tasks SET status=?, updated_at=?, acceptance_result=? "
+                    "WHERE id=? AND status=? AND assignee_id IS ? AND acceptance_rules IS ? AND workspace_mode=? "
+                    "AND workspace_revision=? AND acceptance_result IS ?",
+                    [target, now_ms, encode(acceptance), task_id, current,
+                     task.get("assignee_id"), encode(task["acceptance_rules"]) if task.get("acceptance_rules") else None,
+                     task["workspace_mode"], task["workspace_revision"],
+                     encode(task["acceptance_result"]) if task.get("acceptance_result") else None],
+                )
+                if target == "submitted":
+                    stmts.append((
+                        "UPDATE tasks SET evidence=?, submitted_at=?, reviewer_id=COALESCE(?,reviewer_id) "
+                        "WHERE id=?",
+                        [json.dumps(submission_evidence), now_ms, submission_reviewer_id, task_id],
+                    ))
             if wait_clear is not None:
                 stmts.append(wait_clear)
             # 新-①：唤醒行并入**同一次提交**（否则崩在「提交后、trigger 前」= 等待
@@ -170,7 +238,10 @@ class TransitionsMixin:
                     to_status=target, from_status=current,
                 )
             )
-            await _execute_tx(project_id, stmts)
+            if acceptance or settling_merge:
+                await _execute_tx(project_id, stmts, require_first_match=True)
+            else:
+                await _execute_tx(project_id, stmts)
         await publish_task_event(
             project_id, task_id, f"task.{target}", target, event_ts
         )
@@ -205,7 +276,7 @@ class TransitionsMixin:
         """
         await _ensure_schema(project_id)
         rows = await _query(project_id,
-            "SELECT status FROM tasks WHERE id = ?", [task_id])
+            "SELECT status, assignee_id, creator_id, reviewer_id, workspace_mode FROM tasks WHERE id = ?", [task_id])
         if not rows:
             raise ValueError(f"Task not found: {task_id}")
         current = rows[0]["status"]
@@ -215,10 +286,19 @@ class TransitionsMixin:
             if target not in _TRANSITIONS.get(state, set()):
                 raise ValueError(_illegal_transition_error(state, target))
             state = target
+        if {"submitted", "approved", "closed"}.intersection(targets):
+            task = await self.get_task(project_id, task_id)
+            from .workspace_runtime import requires_receipt
+            if requires_receipt(task):
+                raise ValueError("Submit and approve separately to evaluate acceptance rules.")
         # Single UPDATE to final state — atomic, no intermediate visible
         now_ms = int(time.time() * 1000)
         final = targets[-1]
         payload_obj: dict = {}
+        if "rework" in targets:
+            payload_obj.update({k: rows[0][k] for k in ("assignee_id", "creator_id", "reviewer_id", "workspace_mode")
+                                if k in rows[0].keys()})
+            payload_obj["via"] = "rework"
         if reason_code:
             payload_obj["reason_code"] = str(reason_code)[:80]
         if detail:
@@ -250,6 +330,11 @@ class TransitionsMixin:
              [final, now_ms, task_id]),
             (event_sql, event_params),
         ]
+        if "rework" in targets:
+            multi_stmts[0] = (
+                "UPDATE tasks SET status=?, updated_at=?, acceptance_result=NULL WHERE id=?",
+                [final, now_ms, task_id],
+            )
         if wait_clear is not None:
             multi_stmts.append(wait_clear)
         # 新-①：同上（multi 路径的 waiters 同样要 durable 唤醒）。

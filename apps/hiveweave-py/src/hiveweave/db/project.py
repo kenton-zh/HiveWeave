@@ -687,14 +687,14 @@ def is_sqlite_lock_error(exc: BaseException) -> bool:
 
 async def _execute_write_with_retry(
     conn: aiosqlite.Connection, sql: str, params: list[Any] | None = None
-) -> None:
+) -> int:
     """Single-statement write with 2 extra retries on SQLite lock/busy."""
     last: BaseException | None = None
     for attempt in range(3):
         try:
-            await conn.execute(sql, params or [])
+            cursor = await conn.execute(sql, params or [])
             await conn.commit()
-            return
+            return cursor.rowcount
         except sqlite3.OperationalError as e:
             last = e
             try:
@@ -710,8 +710,8 @@ async def _execute_write_with_retry(
             except Exception:
                 pass
             raise
-    if last is not None:
-        raise last
+    assert last is not None
+    raise last
 
 
 async def execute(
@@ -767,7 +767,7 @@ async def execute_transaction(
 
 async def execute_by_project(
     project_id: str, sql: str, params: list[Any] | None = None
-) -> None:
+) -> int:
     """单语句写：per-workspace 写锁 + try/rollback/re-raise（同 execute()）。
 
     project_id → workspace 经 meta_db.get_project_workspace 解析
@@ -780,7 +780,7 @@ async def execute_by_project(
     lock = await get_workspace_write_lock(ws)
     async with lock:
         conn = await ensure_project_db(ws)
-        await _execute_write_with_retry(conn, sql, params)
+        return await _execute_write_with_retry(conn, sql, params)
 
 
 async def execute_transaction_by_project(

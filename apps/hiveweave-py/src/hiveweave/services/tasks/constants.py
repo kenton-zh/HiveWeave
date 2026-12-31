@@ -40,6 +40,10 @@ _MISSING_COLUMNS = [
     ("reviewer_id", "TEXT"),
     # Slice-driven work mode P0: declarative acceptance contract
     ("contract_json", "TEXT"),
+    ("acceptance_rules", "TEXT"),
+    ("acceptance_result", "TEXT"),
+    ("workspace_mode", "TEXT NOT NULL DEFAULT 'isolated'"),
+    ("workspace_revision", "INTEGER NOT NULL DEFAULT 0"),
     # TEST21 M2: first-running locks implementer; reassign must not break evidence
     ("implementer_id", "TEXT"),
     ("implementer_worktree", "TEXT"),

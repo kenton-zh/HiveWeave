@@ -140,6 +140,13 @@ def build_confined_command(command: str) -> str:
     return quote_windows_argv(build_confined_argv(command))
 
 
+NAMED_PIPE_REMEDY = (
+    "Windows 命名管道访问被拒。外层 shell 已运行，管道中的程序可能还没启动，"
+    "无法据此判断测试结果。先核对前序操作的副作用，再单独执行失败的程序，"
+    "去掉输出管道（如 | Select-Object），直接查看退出码和输出。"
+)
+
+
 NODE_TEST_ACL_REMEDY = (
     "Windows ACL sandbox blocks piped child-process spawns in `node --test`. "
     "Re-run in single-process mode: "

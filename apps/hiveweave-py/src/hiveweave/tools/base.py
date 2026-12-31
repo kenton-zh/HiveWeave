@@ -251,11 +251,12 @@ def _llm_prop_name(field_name: str, field_info) -> str:
 
 def _json_type_from_py(annotation: Any) -> str:
     """Map Python type annotations to JSON Schema type strings."""
+    import types
     import typing
 
     # Unwrap Optional / Union
     origin = typing.get_origin(annotation)
-    if origin is typing.Union:
+    if origin in (typing.Union, types.UnionType):
         args = [a for a in typing.get_args(annotation) if a is not type(None)]
         if len(args) == 1:
             annotation = args[0]

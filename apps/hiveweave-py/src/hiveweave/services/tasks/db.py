@@ -54,7 +54,7 @@ async def _execute(project_id: str, sql: str, params: list | None = None) -> Non
 
 
 async def _execute_tx(
-    project_id: str, statements: list[tuple[str, list]]
+    project_id: str, statements: list[tuple[str, list]], *, require_first_match: bool = False,
 ) -> None:
     """Execute multiple SQL statements in a single transaction.
 
@@ -71,14 +71,18 @@ async def _execute_tx(
         conn = await ensure_project_db(workspace)
         try:
             await conn.execute("BEGIN IMMEDIATE")
-            for sql, params in statements:
-                await conn.execute(sql, params)
+            for pos, (sql, params) in enumerate(statements):
+                cur = await conn.execute(sql, params)
+                if require_first_match and pos == 0 and cur.rowcount != 1:
+                    raise ValueError("Task changed during acceptance. Refresh the task and retry.")
             await conn.commit()
-        except Exception:
+        except Exception as exc:
             try:
                 await conn.rollback()
             except Exception:
                 pass
+            if isinstance(exc, sqlite3.IntegrityError) and exc.sqlite_errorcode == sqlite3.SQLITE_CONSTRAINT_TRIGGER:
+                raise ValueError(str(exc)) from exc
             raise
 
 
@@ -136,6 +140,9 @@ async def _ensure_schema(project_id: str) -> None:
             pending = True
             log.warning("verify_kind_backfill_failed", error=str(exc)[:200])
     if not pending:
+        from .workspace_runtime import workspace_triggers
+        for ddl in workspace_triggers():
+            await _execute(project_id, ddl)
         _migrated.add(key)
 
 

@@ -32,6 +32,7 @@ import structlog
 from hiveweave.config import settings
 from hiveweave.services.acl_sandbox import telemetry, temppatch
 from hiveweave.services.acl_sandbox.errors import SandboxUnavailableError
+from hiveweave.services.acl_sandbox.integration import NAMED_PIPE_REMEDY
 from hiveweave.services.acl_sandbox.grant import (
     CACHE_MASK,
     FILE_ALL_ACCESS,
@@ -76,6 +77,7 @@ _HINT_EVERY_N_ROUNDS = 3
 # **就在提示自己印出的授权树之内**（全部落在 `.hiveweave\reports|worktrees`
 # 这类平台 PROTECTED 面）⇒ agent 被告知"越界、去申请豁免"，而申请毫无用处。
 _HINT_BY_DENIED_BY: dict[str, str] = {
+    "named_pipe": NAMED_PIPE_REMEDY,
     "outside_boundary": (
         "写入被沙箱拒绝：目标在授权树（{boundary}）之外。"
         "git 元数据/缓存目录已授权；确需其他位置用 message_user 申请豁免。"

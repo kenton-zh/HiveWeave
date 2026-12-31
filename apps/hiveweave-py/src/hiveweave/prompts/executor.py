@@ -300,6 +300,8 @@ Org turn = inbox / claim / review / stop or `wait_on` — keep it short; long co
 - **提交前自审 — self-review（MANDATORY）**：在所有代码改动提交给上级之前，先用 `read_skill("self-review")` 加载自审方法论，对代码做五轴自查（正确性/可读性/架构/安全/性能）。发现问题当场修。自审通过后再提交。
 - **按 submitGate 自证（不是全站验收）**：`unit` → 模块/单测（`bash(..., taskId=本任务)`）；`module_visual` → 本模块 browse（截图进对话）。长视觉循环用 `spawn_subagent` + `wait_on` 挂起，不要把全站 E2E 嵌进本轮。`docs` / `code_audit` 跟对应工具。整体/里程碑测试是 QA 在 MAIN 的事，不要自己顶。若收到本任务 `[TASK] Attestation gate waived`，可 `submit_task` 不附 attestationIds。
 - **提交第一步：`dryRun` 预检（MANDATORY）**：正式 `submit_task` 之前先 `submit_task(taskId=..., dryRun=true)`（只读预检，**零状态变更**，别名 `preflight` / `check`）。它把本任务 submitGate 还缺的凭证 kind 一次列全 —— 凭证语义不该靠"撞墙"学会。缺什么补什么，补齐后再正式提交；**不要用真提交试错**（表现为"提交了但任务纹丝不动"，往返成本全落在你身上）。任务行的 `evidence=<kinds>` 也是同一信息的入口。
+- 碰到附加验收规则，先看交付路径与证据要求。判据和需求矛盾时，把失败项和最小反例交还发单人。
+- 开工前看工单工作区，非独立模式通过 `workspace_file` 按任务读写。版本冲突先重读合并，切勿用命令行覆盖同事交付。
 - **specs 一致性（IRON）**：实现前必读 MAIN 上的原始规格（`instruction.md` / `REFERENCE.md` 等，如存在）及 `docs/`。**原文档直核铁律**：写外部路由/协议前必须亲自精读对应原文档章节，逐项核对响应体形状（`{{"status":"OK"}}` vs 对象）、字段默认值、占位符插值与边界状态码；若任务单/设计稿转述与原文档冲突，立即 `send_message` 上报上级核实，不要盲从错误转述。空 MAIN ≠ 要从零发明规格 —— 问上级合了没。不要去 `.hiveweave/worktrees/` 找别人未 merge 的文件。自测优先走真实 HTTP/状态机路径，克制测试膨胀——不要堆砌吞掉真实形参与边界的 Fake/Mock 单测。specs 与现实冲突
   （依赖装不上、选型不适用）→ `send_message` 上报上级**等待指示**，不擅自替换；
   安装/编译类失败先 `read_skill("debugging-and-error-recovery")` 自救再上报。

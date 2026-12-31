@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from hiveweave.config import submit_audit_gate_enabled
 from hiveweave.services import task as _task_svc
+from hiveweave.services.tasks.workspace_policy import WORKSPACE_MODE_SCHEMA
 from hiveweave.services.param_shapes import coerce_list_param
 from hiveweave.tools.base import tool
 from hiveweave.tools import helpers as _helpers
@@ -64,6 +65,13 @@ class CreateTaskParams(BaseModel):
         alias="assigneeId",
         description="Assignee agent ID, name, or short_id (optional).",
         json_schema_extra={"aliases": ["assigneeId", "assignee_id", "assignee"]},
+    )
+    workspace_mode: str | None = Field(
+        default=None, alias="workspaceMode", json_schema_extra=WORKSPACE_MODE_SCHEMA,
+    )
+    acceptance_rules: dict[str, Any] | None = Field(
+        default=None, alias="acceptanceRules",
+        json_schema_extra={"aliases": ["acceptance_rules"]},
     )
     acceptance_criteria: list[Any] | None = Field(
         default=None,
@@ -225,36 +233,25 @@ async def create_task_tool(
             # CODE AUDIT POLICY: 写码 assignee 创建即钉审计门禁（幂等，
             # create→dispatch 双钉无害；无 worktree 能力（CEO/HR）不钉）
             try:
+                from hiveweave.db.project import ProjectDbError
                 from hiveweave.services.code_audit import append_code_audit_notice
                 from hiveweave.services.git_worktree import agent_gets_write_worktree
                 from hiveweave.services.org import OrgService
+                from hiveweave.services.tasks.workspace_policy import get_default
 
                 assignee_agent = await OrgService().resolve_agent(assignee_id)
-                if assignee_agent and agent_gets_write_worktree(assignee_agent):
-                    description = append_code_audit_notice(description)
+                if (assignee_agent and agent_gets_write_worktree(assignee_agent)
+                        and not params.milestone_verify):
+                    try:
+                        notice_mode = params.workspace_mode or await get_default(project_id)
+                    except ProjectDbError:
+                        # Only the advisory text falls back. The order itself must resolve the policy.
+                        notice_mode = "isolated"
+                    if notice_mode == "isolated":
+                        description = append_code_audit_notice(description)
             except Exception as e:
                 log.warning(
                     "create_task_audit_notice_failed",
-                    assignee_id=assignee_id,
-                    error=str(e),
-                )
-            # builder coordinator / executor assignee 须真正 ensure 成功；
-            # 失败只降级为告警日志（任务照建），但绝不静默 pass。
-            try:
-                from hiveweave.services.git_worktree import ensure_executor_worktree
-
-                ensured = await ensure_executor_worktree(
-                    project_id, assignee_id, task_name=params.title
-                )
-                if not ensured.get("success"):
-                    log.warning(
-                        "create_task_worktree_ensure_failed",
-                        assignee_id=assignee_id,
-                        error=ensured.get("message"),
-                    )
-            except Exception as e:
-                log.warning(
-                    "create_task_worktree_ensure_error",
                     assignee_id=assignee_id,
                     error=str(e),
                 )
@@ -388,6 +385,8 @@ async def create_task_tool(
             priority=params.priority,
             due_at=params.due_at,
             acceptance_criteria=params.acceptance_criteria,
+            acceptance_rules=params.acceptance_rules,
+            workspace_mode=params.workspace_mode,
             parent_task_id=params.parent_task_id,
             depends_on=params.depends_on,
             expected_modules=params.expected_modules,
@@ -421,6 +420,28 @@ async def create_task_tool(
                     " approve/close the task later."
                 )
         task = await ts.get_task(project_id, task_id)
+        if (assignee_id and task and task.get("assignee_id") == assignee_id
+                and not params.milestone_verify and task.get("workspace_mode", "isolated") == "isolated"):
+            # builder coordinator / executor assignee 须真正 ensure 成功；
+            # 失败只降级为告警日志（任务照建），但绝不静默 pass。
+            try:
+                from hiveweave.services.git_worktree import ensure_executor_worktree
+
+                ensured = await ensure_executor_worktree(
+                    project_id, assignee_id, task_name=params.title
+                )
+                if not ensured.get("success"):
+                    log.warning(
+                        "create_task_worktree_ensure_failed",
+                        assignee_id=assignee_id,
+                        error=ensured.get("message"),
+                    )
+            except Exception as e:
+                log.warning(
+                    "create_task_worktree_ensure_error",
+                    assignee_id=assignee_id,
+                    error=str(e),
+                )
         st = (task or {}).get("status") or "created"
         if st == "blocked":
             note = (
@@ -438,7 +459,7 @@ async def create_task_tool(
         deps_note = ""
         _cj = params.contract_json if isinstance(params.contract_json, dict) else {}
         _deps = _cj.get("deps")
-        if isinstance(_deps, list) and _deps:
+        if isinstance(_deps, list) and _deps and task and task.get("workspace_mode") == "isolated":
             try:
                 from hiveweave.db import meta as _meta_db
                 from hiveweave.services.venv_setup import (
@@ -472,10 +493,12 @@ async def create_task_tool(
             except Exception as qa_err:  # noqa: BLE001 — fail-open
                 log.debug("qa_depth_advisory_failed", error=str(qa_err))
         plane_note = f" ⚠ {_plane_reason}" if _plane_reason else ""
+        workspace_mode = (task or {}).get("workspace_mode", "isolated")
         return ToolResult.ok(
-            f"Task created (id={task_id}, {note}): {title}"
+            f"Task created (id={task_id}, {note}, workspaceMode={workspace_mode}): {title}"
             f"{force_note}{deps_note}{dod_hint}{empty_criteria_note}{qa_note}{plane_note}",
             task_id=task_id,
+            workspace_mode=workspace_mode,
             status=st,
         )
     except Exception as e:

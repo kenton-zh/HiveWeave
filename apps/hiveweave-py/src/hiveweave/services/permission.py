@@ -44,7 +44,7 @@ _BASE_TOOLS = frozenset({
     "git_worktree_list", "git_worktree_status",
     "get_tasks",
     "claim_task", "update_task_status", "submit_task", "update_progress",
-    "attest_doc_review",
+    "attest_doc_review", "workspace_file",
     "look_at_image",
 })
 
@@ -65,7 +65,7 @@ CEO_TOOLS = _BASE_TOOLS | frozenset({
     # MAIN 位的 bash_main/pwsh_main 对 CEO 是默认工作位——它没有 worktree）
     "bash", "bash_main", "pwsh", "pwsh_main",
     "browse", "browse_main",
-    "create_task", "dispatch_task", "review_task",
+    "create_task", "dispatch_task", "review_task", "manage_acceptance", "manage_workspace_policy",
     "cancel_task", "unclaim_task", "reassign_task", "remove_task_dependency",
     "waive_attestation",
     "waive_merge",
@@ -94,7 +94,7 @@ COORDINATOR_BUILDER_TOOLS = _BASE_TOOLS | frozenset({
     "write_file",
     "bind_skill", "unbind_skill",
     "bind_mcp", "unbind_mcp", "list_available_mcp",
-    "create_task", "dispatch_task", "review_task",
+    "create_task", "dispatch_task", "review_task", "manage_acceptance", "manage_workspace_policy",
     # 台账出口：废弃/释放误绑任务 + 摘除错边 + 豁免 attestation（policy 已映射 DISPATCH/REVIEW）
     "cancel_task", "unclaim_task", "reassign_task", "remove_task_dependency",
     "waive_attestation",
@@ -180,7 +180,7 @@ ALL_TOOLS = READWRITE_TOOLS | COORDINATOR_BUILDER_TOOLS | HR_TOOLS | frozenset({
     "run_command",
     "mark_delivery_complete",  # #8：与 CEO_TOOLS 同步（full mode）
     "git_worktree_create", "git_worktree_merge", "git_worktree_remove",
-    "create_task", "dispatch_task", "review_task",
+    "create_task", "dispatch_task", "review_task", "manage_acceptance", "manage_workspace_policy",
     "hire_agent", "dismiss_agent", "transfer_agent",
     "save_charter", "update_goals",
     "message_user",
@@ -189,7 +189,7 @@ ALL_TOOLS = READWRITE_TOOLS | COORDINATOR_BUILDER_TOOLS | HR_TOOLS | frozenset({
 # 工具本体（task_tools）无角色守卫；executor 滥用由两层拦截：
 # policy 硬能力门（DISPATCH/REVIEW，executor 族不具备）+ 此集合 deny。
 COORDINATOR_ONLY_TOOLS = frozenset({
-    "create_task", "dispatch_task", "review_task",
+    "create_task", "dispatch_task", "review_task", "manage_acceptance", "manage_workspace_policy",
     "cancel_task", "unclaim_task", "reassign_task", "remove_task_dependency",
     "waive_attestation",
     "waive_merge",
@@ -238,6 +238,11 @@ class PermissionService:
             )
             return "deny", hard
 
+        from .tasks.workspace_runtime import workspace_denial
+
+        denial = await workspace_denial(agent, tool_name)
+        if denial:
+            return "deny", denial
         mode = agent.get("permission_mode") or "readonly"
         denied = self._parse_list(agent.get("denied_tools"))
         ask = self._parse_list(agent.get("ask_tools"))

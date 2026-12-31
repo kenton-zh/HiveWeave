@@ -552,12 +552,12 @@ function MessageBubbleInner({
             )}
             <span>
               {msg.deliveryBadge.state === "complete"
-                ? `交付状态：已核验完成${
+                ? `发送时已核验完成${
                     msg.deliveryBadge.deliveredAt
                       ? `（${msg.deliveryBadge.deliveredAt}）`
                       : ""
                   }`
-                : `交付状态：未标记完工${
+                : `发送时尚未标记完工${
                     (msg.deliveryBadge.blockers || []).length > 0
                       ? `（${(msg.deliveryBadge.blockers || []).length} 项待收口）`
                       : ""

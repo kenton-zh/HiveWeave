@@ -579,6 +579,10 @@ async def review_worktree_gate(
     """
     from hiveweave.services.task import TaskService
 
+    from hiveweave.services.tasks.workspace_runtime import managed
+
+    if managed(task):
+        return None, {"workspaceMode": task["workspace_mode"]}
     assignee = task.get("assignee_id")
     # TEST21 M2: evidence follows implementer worktree, not current assignee
     evidence_agent = task.get("implementer_id") or assignee
@@ -1244,6 +1248,19 @@ async def check_evidence_verifiable(
     elif evidence_agent:
         worktree = await agent_worktree_path(str(evidence_agent))
     roots = _resolve_evidence_roots(project_root, worktree)
+
+    from hiveweave.services.tasks.workspace_runtime import managed
+
+    if managed(task):
+        from hiveweave.services.tasks.workspace_files import evidence_path, workspace_root
+        if not project_root:
+            return "Workspace unavailable for review."
+        try:
+            folder = workspace_root(project_root, task)
+            claimed = [evidence_path(folder, task, p) for p in claimed]
+            roots = _resolve_evidence_roots(folder, None)
+        except (ValueError, OSError) as exc:
+            return f"Cannot verify workspace evidence: {exc}"
 
     missing_claimed = [
         p for p in claimed if not _path_exists_under(roots, p)

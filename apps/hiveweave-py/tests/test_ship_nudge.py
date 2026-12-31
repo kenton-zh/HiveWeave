@@ -1,4 +1,4 @@
-"""CEO [SHIP READY] nudge after VERIFY / last-task close."""
+"""CEO [SHIP READY] nudge after positive legacy VERIFY evidence."""
 
 from __future__ import annotations
 
@@ -92,6 +92,7 @@ async def test_verify_close_sends_and_triggers():
                 # #11：VERIFY 判定读 kind。漏了它这条会走"无 VERIFY ⇒ 扫账本"
                 # 那条路（本用例 fake_query 恰好返回空 ⇒ 照样绿）= 假绿。
                 "kind": "verify",
+                "evidence": {"verdict": "PASS"},
             },
         )
 
@@ -160,7 +161,9 @@ async def test_deduped_ship_ready_does_not_retrigger():
     ):
         await maybe_nudge_ceo_ship_ready(
             "proj-1",
-            {"id": "v1", "parent_task_id": "p1", "title": "VERIFY: x"},
+            {"id": "v1", "parent_task_id": "p1", "kind": "verify",
+             "evidence": {"verdict": "PASS"}},
         )
 
+    send.assert_awaited_once()
     trigger.assert_not_awaited()

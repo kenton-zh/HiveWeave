@@ -122,6 +122,8 @@ def test_sqlite_lock_error_matches_clone_timeout_wording():
 
 @pytest.mark.asyncio
 async def test_execute_write_retries_then_succeeds():
+    from types import SimpleNamespace
+
     class FakeConn:
         def __init__(self) -> None:
             self.n = 0
@@ -130,6 +132,7 @@ async def test_execute_write_retries_then_succeeds():
             self.n += 1
             if self.n < 3:
                 raise sqlite3.OperationalError("database is locked")
+            return SimpleNamespace(rowcount=1)
 
         async def commit(self):
             return None
@@ -138,7 +141,7 @@ async def test_execute_write_retries_then_succeeds():
             return None
 
     conn = FakeConn()
-    await _execute_write_with_retry(conn, "UPDATE t SET x=1", [])
+    assert await _execute_write_with_retry(conn, "UPDATE t SET x=1", []) == 1
     assert conn.n == 3
 
 

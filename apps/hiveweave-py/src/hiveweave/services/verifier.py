@@ -240,7 +240,7 @@ async def get_latest_session(project_id: str) -> dict[str, Any] | None:
     rows = await project_db.query_by_project(
         project_id,
         "SELECT * FROM verifier_sessions "
-        "WHERE project_id = ? ORDER BY created_at DESC LIMIT 1",
+        "WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
         [project_id],
     )
     return _hydrate_row(rows[0]) if rows else None
@@ -431,18 +431,21 @@ async def finalize_session(
     session = await get_session(project_id, session_id)
     if not session:
         return None
+    if session["status"] in TERMINAL_VERIFIER_STATUSES:
+        return session
     now_ms = int(time.time() * 1000)
     history = list(session.get("history") or [])
     if extra_history:
         history.append({"round": int(session.get("round_num") or 0), **extra_history, "at": now_ms})
-    await project_db.execute_by_project(
+    changed = await project_db.execute_by_project(
         project_id,
         "UPDATE verifier_sessions SET "
         "status = ?, verdict = ?, verdict_summary = ?, "
         "attestation_ids_json = ?, verified_commit_sha = ?, "
         "active_author_id = NULL, active_bounce_json = NULL, "
         "bounce_deadline_at = NULL, history_json = ?, "
-        "updated_at = ?, completed_at = ? WHERE id = ?",
+        "updated_at = ?, completed_at = ? WHERE id = ? AND project_id = ? "
+        "AND status IN ('verifying','waiting_author','merging')",
         [
             status,
             verdict,
@@ -453,9 +456,13 @@ async def finalize_session(
             now_ms,
             now_ms,
             session_id,
+            project_id,
         ],
     )
     updated = await get_session(project_id, session_id)
+    # Only the writer that settled this session may announce its result.
+    if changed == 0 or not updated:
+        return updated
     # P1-3 (mattermost-clone_03): 终态广播到 fact_bus（best-effort、非阻塞），
     # 让所有等待 verifier.completed:<session_id> 的非调用方（如前端 Lead）立即被唤醒。
     # 上游参照：DSH JobRegistry settled 事件 / opencode Bus.publish。
@@ -484,7 +491,15 @@ async def finalize_session(
             status=status,
             error=str(exc),
         )
+    try:
+        from .tasks.ship_nudge import on_verifier_terminal
+
+        await on_verifier_terminal(project_id, updated)
+    except Exception as exc:
+        log.warning("verifier_terminal_notify_failed", project_id=project_id,
+                    session_id=session_id, error=str(exc))
     return updated
+
 
 async def get_main_head_sha(main_ws: str) -> str | None:
     """通过信任锚 _git 读取 MAIN 当前 HEAD SHA。"""

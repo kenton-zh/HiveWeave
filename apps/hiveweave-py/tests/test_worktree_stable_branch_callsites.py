@@ -115,6 +115,11 @@ class TestDispatchPassesTaskId:
             patch.object(
                 TaskService, "create_task", AsyncMock(return_value=TASK_ID)
             ),
+            # Dispatch uses the frozen order to choose its workspace before provisioning.
+            patch.object(
+                TaskService, "get_task",
+                AsyncMock(return_value={"id": TASK_ID, "workspace_mode": "isolated"}),
+            ),
             patch.object(TaskService, "update_task", update_mock),
             patch.object(
                 OrgService, "resolve_agent",

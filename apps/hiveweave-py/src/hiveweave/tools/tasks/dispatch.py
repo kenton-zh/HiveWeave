@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from hiveweave.config import submit_audit_gate_enabled
 from hiveweave.services import task as _task_svc
+from hiveweave.services.tasks.workspace_policy import WORKSPACE_MODE_SCHEMA
 from hiveweave.tools.base import tool
 from hiveweave.tools import helpers as _helpers
 
@@ -187,6 +188,13 @@ class DispatchTaskParams(BaseModel):
         ),
         json_schema_extra={"aliases": ["dependsOn", "depends_on"]},
     )
+    workspace_mode: str | None = Field(
+        default=None, alias="workspaceMode", json_schema_extra=WORKSPACE_MODE_SCHEMA,
+    )
+    acceptance_rules: dict[str, Any] | None = Field(
+        default=None, alias="acceptanceRules",
+        json_schema_extra={"aliases": ["acceptance_rules"]},
+    )
     acceptance_criteria: list[Any] | None = Field(
         default=None,
         alias="acceptanceCriteria",
@@ -271,6 +279,16 @@ async def dispatch_task_tool(
         )
 
     from hiveweave.services.dispatch import DispatchService
+    if params.task_id and params.workspace_mode is not None:
+        return ToolResult.err("Existing task workspace is frozen. Omit workspaceMode.")
+    if params.acceptance_rules is not None:
+        from hiveweave.services.tasks.acceptance_rules import validate_rules
+        if params.task_id:
+            return ToolResult.err("Existing task rules are frozen. Omit acceptanceRules.")
+        try:
+            validate_rules(params.acceptance_rules)
+        except ValueError as exc:
+            return ToolResult.err(str(exc))
     from hiveweave.services.org_span import (
         validate_ceo_dispatch_target,
         validate_dispatch_span,
@@ -295,6 +313,7 @@ async def dispatch_task_tool(
         (getattr(params, "kind", None) or "").strip().lower() == VERIFY_KIND
         or getattr(params, "milestone_verify", False)
     )
+    _existing_t = None
     if not _is_verify_dispatch and params.task_id:
         try:
             _existing_t = await _task_svc.TaskService().get_task(
@@ -609,6 +628,12 @@ async def dispatch_task_tool(
             except (OSError, ValueError):
                 _iso_wt = False
             if _iso_wt:
+                from hiveweave.services.tasks.workspace_policy import get_default
+
+                mode = ((_existing_t or {}).get("workspace_mode", "isolated") if params.task_id
+                        else params.workspace_mode or await get_default(project_id))
+                _iso_wt = mode == "isolated"
+            if _iso_wt:
                 from hiveweave.services.dispatch_facts import find_uncommitted_docs
 
                 dirty_docs = find_uncommitted_docs(main_ws)
@@ -665,22 +690,27 @@ async def dispatch_task_tool(
     except Exception as e:  # noqa: BLE001 — 快照失败不阻塞派单
         log.debug("dispatch_auto_facts_failed", error=str(e))
 
-    result = await ds.dispatch_task(
-        project_id=project_id,
-        from_agent_id=agent_id,
-        to_agent_id=resolved_id,
-        description=dispatch_description,
-        expect_report=params.expect_report,
-        existing_task_id=params.task_id,
-        policy_id=policy_id,
-        title=title,
-        source=source,
-        kind=kind,
-        depends_on=params.depends_on,
-        parent_task_id=params.parent_task_id,
-        acceptance_criteria=params.acceptance_criteria,
-        tags=_dispatch_tags or None,
-    )
+    try:
+        result = await ds.dispatch_task(
+            project_id=project_id,
+            from_agent_id=agent_id,
+            to_agent_id=resolved_id,
+            description=dispatch_description,
+            expect_report=params.expect_report,
+            existing_task_id=params.task_id,
+            policy_id=policy_id,
+            title=title,
+            source=source,
+            kind=kind,
+            depends_on=params.depends_on,
+            parent_task_id=params.parent_task_id,
+            acceptance_criteria=params.acceptance_criteria,
+            acceptance_rules=params.acceptance_rules,
+            workspace_mode=params.workspace_mode,
+            tags=_dispatch_tags or None,
+        )
+    except ValueError as exc:
+        return ToolResult.err(str(exc))
     if result.get("success"):
         # TEST_DSH_70 P0-3：空清单 VERIFY 的显式批准事实落 task_events 审计
         # （approve/close 侧以此放行）。⚠ 用 milestone_verify 判定（kind 是
@@ -715,6 +745,8 @@ async def dispatch_task_tool(
             f"Task dispatched to {result.get('to_agent_id', resolved_id)} "
             f"(task_id={result.get('task_id', '')})"
         )
+        workspace_mode = result.get("workspace_mode", "isolated")
+        output += f" workspaceMode={workspace_mode}."
         wt_sid = result.get("worktree_short_id")
         if wt_sid:
             output += f" worktree={wt_sid}."
@@ -791,6 +823,6 @@ async def dispatch_task_tool(
             log.debug("dispatch_expectations_echo_failed", error=str(e))
         if plane_reason:
             output += f"\n\n⚠ {plane_reason}"
-        return ToolResult.ok(output + force_note, task_id=result.get("task_id"))
+        return ToolResult.ok(output + force_note, task_id=result.get("task_id"), workspace_mode=workspace_mode)
     return ToolResult.err(result.get("message", "Dispatch failed"))
 

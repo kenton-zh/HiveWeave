@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import AliasChoices, BaseModel, Field
 import structlog
 
 from hiveweave.services import dispatch as dispatch_svc
@@ -43,6 +43,12 @@ class TaskCreate(BaseModel):
     priority: int = 2
     dueAt: int | None = None
     acceptanceCriteria: list[dict] | None = None
+    acceptanceRules: dict[str, Any] | None = Field(
+        default=None, validation_alias=AliasChoices("acceptanceRules", "acceptance_rules")
+    )
+    workspaceMode: str | None = Field(
+        default=None, validation_alias=AliasChoices("workspaceMode", "workspace_mode")
+    )
     parentTaskId: str | None = None
     dependsOn: list[str] | None = None
     expectedModules: list[str] | None = None
@@ -211,6 +217,8 @@ async def create_task(project_id: str, body: TaskCreate) -> dict:
             priority=body.priority,
             due_at=body.dueAt,
             acceptance_criteria=body.acceptanceCriteria,
+            acceptance_rules=body.acceptanceRules,
+            workspace_mode=body.workspaceMode,
             parent_task_id=body.parentTaskId,
             depends_on=body.dependsOn,
             expected_modules=body.expectedModules,
@@ -433,6 +441,8 @@ async def review_task(project_id: str, task_id: str, body: TaskReview) -> dict:
     actor = await _org.resolve_agent(actor_id)
     if actor is None:
         raise HTTPException(status_code=404, detail=f"Actor not found: {actor_id}")
+    if actor.get("project_id", project_id) != project_id or not actor.get("id"):
+        raise HTTPException(status_code=403, detail="Reviewer must belong to this project.")
     hard = policy_service.hard_check(actor, "review_task", {})
     if hard:
         raise HTTPException(status_code=403, detail=hard)
@@ -453,7 +463,7 @@ async def review_task(project_id: str, task_id: str, body: TaskReview) -> dict:
             if not isinstance(evidence, dict):
                 evidence = {}
             await _gate_attestation_for_task(project_id, task, evidence)
-            if task.get("assignee_id"):
+            if task.get("assignee_id") and task.get("workspace_mode", "isolated") == "isolated":
                 try:
                     from hiveweave.services.git_worktree import ensure_executor_worktree
 
@@ -489,6 +499,7 @@ async def review_task(project_id: str, task_id: str, body: TaskReview) -> dict:
                 )
         await _tasks.review_task(
             project_id, task_id, body.decision, body.feedback,
+            reviewer_id=actor["id"],
             prescription_kind=body.prescriptionKind,
         )
     except ValueError as e:

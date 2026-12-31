@@ -279,6 +279,7 @@ async def test_attest_doc_review_normalizes_and_echoes_full_id(tmp_path):
     ):
         Org.return_value.get_agent = AsyncMock(return_value={})
         TS.return_value.require_task_id = AsyncMock(return_value=FULL_UUID)
+        TS.return_value.get_task = AsyncMock(return_value=None)
         result = await attest_doc_review_tool(
             AttestDocReviewParams(
                 task_id=DASHED_SLICE, files=[{"path": "a.md"}],

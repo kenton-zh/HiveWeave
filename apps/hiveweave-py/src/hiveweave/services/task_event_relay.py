@@ -171,8 +171,8 @@ class TaskEventRelay:
         # 41+08 双跑 P0-1（duty 模型）：task.blocked 是**职责信号**而非 FYI——
         # 创建者（reviewer/上级）是唯一能改派/解封/取消的人，必须被唤醒
         # （41 实测：VERIFY blocked 后 192min 死寂，creator 的 [TASK BLOCKED]
-        # 以 wake=0 躺在收件箱里无人看见）。其余事件维持 FYI。
-        wake_flag = event_type == "task.blocked"
+        # 以 wake=0 躺在收件箱里无人看见）。交接通知也要唤醒等材料的接收人。
+        wake_flag = event_type in ("task.blocked", "task.workspace_handoff")
         # I10 批9：completionDelivery 移植（DSH tool-jobs index.ts:59-64
         # 默认 'wakeup'）——收件人是「当前唯一可推进者」时该投递升级为
         # 唤醒（判据纯状态，带短 TTL 缓存，一批事件只算一次）。s3-clone_13
@@ -199,7 +199,9 @@ class TaskEventRelay:
                     from_agent_id="system",
                     to_agent_id=recipient_id,
                     message=message,
-                    message_type="task_event",
+                    # Watcher and trigger discard task_event as FYI even with
+                    # wake=1. A handoff gives its recipient a concrete read action.
+                    message_type="task" if event_type == "task.workspace_handoff" else "task_event",
                     priority="normal",
                     task_id=task_id,
                     idempotency_key=idem_key,
@@ -278,6 +280,13 @@ class TaskEventRelay:
             # Creator may need to unblock (deps / waiting contracts)
             if creator:
                 recipients.append(creator)
+        elif event_type == "task.workspace_handoff":
+            from .tasks.workspace_handoff import incoming_handoffs, read_request
+
+            if assignee and assignee == payload.get("to_assignee") and creator == actor_id:
+                request = read_request(payload["source_id"], task_id, payload["path"])
+                if request in await incoming_handoffs(project_id, task_id, assignee, version=payload["version"]):
+                    recipients.append(assignee)
         elif event_type == "task.merged":
             # T4.4: MERGE_LANDED 回执 —— assignee（工作已落地，别再核验
             # 主分支状态）+ creator（等待闭环）。
@@ -352,6 +361,13 @@ class TaskEventRelay:
         """
         title = (title or payload.get("title") or "")[:80]
         short_id = task_id[:8]
+        if event_type == "task.workspace_handoff":
+            from .tasks.workspace_handoff import read_request
+
+            request = read_request(payload["source_id"], task_id, payload["path"])
+            return "[WORKSPACE HANDOFF] 上游文件已授权，调用 workspace_file 读取\n" + json.dumps(
+                request, ensure_ascii=False, separators=(",", ":")
+            )
 
         messages = {
             "task.submitted": f"[TASK SUBMITTED] {title} ({short_id}) is ready for review.",

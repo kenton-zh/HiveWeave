@@ -112,14 +112,15 @@ async def test_assignee_needs_write_worktree_excludes_verify(tmp_path: Path):
         CREATE TABLE agents (
             id TEXT PRIMARY KEY, short_id TEXT, status TEXT
         );
-        CREATE TABLE tasks (
-            id TEXT PRIMARY KEY, assignee_id TEXT, status TEXT,
-            title TEXT, tags TEXT, kind TEXT, is_archived INTEGER DEFAULT 0
-        );
+            CREATE TABLE tasks (
+                id TEXT PRIMARY KEY, assignee_id TEXT, status TEXT,
+                title TEXT, tags TEXT, kind TEXT, is_archived INTEGER DEFAULT 0,
+                workspace_mode TEXT NOT NULL DEFAULT 'isolated'
+            );
         INSERT INTO agents VALUES ('a1', 'A003', 'active');
         -- #11：VERIFY 判定读 kind，标题只是展示（这里列结构与生产一致）
-        INSERT INTO tasks VALUES (
-            'v1', 'a1', 'running', 'VERIFY: parent', '["verify"]', 'verify', 0
+        INSERT INTO tasks (id, assignee_id, status, title, tags, kind, is_archived, workspace_mode) VALUES (
+            'v1', 'a1', 'running', 'VERIFY: parent', '["verify"]', 'verify', 0, 'isolated'
         );
         """
     )

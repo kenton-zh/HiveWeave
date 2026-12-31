@@ -532,6 +532,7 @@ async def _assignee_needs_write_worktree(
             f"SELECT t.kind FROM tasks t "
             f"JOIN agents a ON a.id = t.assignee_id "
             f"WHERE a.short_id = ? AND COALESCE(t.is_archived, 0) = 0 "
+            f"AND t.workspace_mode='isolated' "
             f"AND t.status IN ({placeholders})",
             [short_id, *list(_IN_FLIGHT_AFTER_MERGE_STATUSES)],
         )

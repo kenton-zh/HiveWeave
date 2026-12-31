@@ -22,6 +22,7 @@
 
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 
 import pytest
@@ -29,7 +30,6 @@ import pytest
 from hiveweave.tools.bash import (
     _maybe_append_node_isolation_hint,
     _maybe_append_spawn_eperm_hint,
-    _maybe_append_test_anchor_hint,
     _maybe_append_test_hints,
 )
 
@@ -193,21 +193,24 @@ def test_node_isolation_hint_does_not_fire_on_ordinary_failure():
 
 
 def test_hint_chain_has_exactly_one_entry_and_both_sites_use_it():
-    """★ **链只能有一份**：两个错误出口都必须走 `_maybe_append_test_hints`。
-
-    为什么单独钉：原先两个调用点各自直接调 `_maybe_append_test_anchor_hint`；
-    加第三条提示时若在两边各加一行，就又长成"每处各列一份清单"（本仓在事实位
-    白名单上栽过两次）。⇒ 断计数。
-    """
+    """两个错误出口必须经过同一条提示链，不能在任一出口另加一份。"""
     src = (
         Path(__file__).resolve().parents[1] / "src" / "hiveweave" / "tools" / "bash.py"
     ).read_text(encoding="utf-8")
-    assert src.count("= _maybe_append_test_hints(command, error_msg)") == 2, (
-        "提示链的调用点不是 2 处（execute_bash / run_command 的错误出口）"
-    )
-    assert src.count("= _maybe_append_test_anchor_hint(command, error_msg)") == 0, (
-        "有人绕过链直接调老提示函数了"
-    )
+    tree = ast.parse(src)
+
+    def callers(name):
+        return sorted(
+            fn.name for fn in tree.body
+            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+            for call in ast.walk(fn)
+            if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+            and call.func.id == name
+        )
+
+    assert callers("_command_failure_result") == ["execute_bash", "execute_run_command"]
+    assert callers("_maybe_append_test_hints") == ["_command_failure_result"]
+    assert callers("_maybe_append_test_anchor_hint") == ["_maybe_append_test_hints"]
 
 
 # ── F1 / F3 / F5（#18 审计处置，2026-09-16）──────────────────────

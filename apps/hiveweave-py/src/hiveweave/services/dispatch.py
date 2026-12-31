@@ -183,8 +183,10 @@ class DispatchService:
                             depends_on: list[str] | None = None,
                             parent_task_id: str | None = None,
                             acceptance_criteria: list | None = None,
+                            acceptance_rules: dict | None = None,
                             tags: list[str] | None = None,
-                            kind: str | None = None) -> dict:
+                            kind: str | None = None,
+                            workspace_mode: str | None = None) -> dict:
         """Coordinator dispatches a task to a subordinate.
 
         1. Create a Task Ledger entry via :class:`TaskService` — obtains
@@ -218,6 +220,10 @@ class DispatchService:
         from hiveweave.services.tasks.verify import VERIFY_KIND, is_verify_task
 
         _is_verify_dispatch = (kind or "").strip().lower() == VERIFY_KIND
+        if existing_task_id and workspace_mode is not None:
+            return {"success": False, "message": "Existing task workspace is frozen. Omit workspaceMode."}
+        if existing_task_id and acceptance_rules is not None:
+            return {"success": False, "message": "Existing task rules are frozen. Omit acceptanceRules."}
         if not _is_verify_dispatch and existing_task_id:
             try:
                 from hiveweave.services.task import TaskService
@@ -343,6 +349,8 @@ class DispatchService:
                 depends_on=depends_on,
                 parent_task_id=parent_task_id,
                 acceptance_criteria=acceptance_criteria,
+                acceptance_rules=acceptance_rules,
+                workspace_mode=workspace_mode,
                 tags=tags,
                 # #11：VERIFY 的种类由**创建方**决定（平台路径传 'verify'）。
                 # 复用既有任务（existing_task_id）时不覆盖那行的 kind。
@@ -364,20 +372,19 @@ class DispatchService:
             ws = await meta_db.get_project_workspace(project_id) or ""
             assignee = await OrgService().resolve_agent(to_agent_id)
             # Resolve task early so VERIFY skips write-worktree ensure (P0-1)
-            task_row_early = None
-            try:
-                task_row_early = await self.task_service.get_task(
-                    project_id, task_id
-                )
-            except Exception:
-                task_row_early = None
+            task_row_early = await self.task_service.get_task(project_id, task_id)
             from hiveweave.services.task import TaskService as _TS
 
             is_verify_dispatch = bool(
                 task_row_early and _TS._is_verify_task(task_row_early)
             )
-            if (
+            if task_row_early and task_row_early.get("workspace_mode", "isolated") != "isolated":
+                from hiveweave.services.tasks.policy import format_submit_expectations
+
+                description_out += "\n\n" + format_submit_expectations(task_row_early, include_rules=False)
+            elif (
                 assignee
+                and task_row_early
                 and agent_gets_write_worktree(assignee)
                 and not is_verify_dispatch
             ):
@@ -452,7 +459,9 @@ class DispatchService:
                     )
 
                     _trow = await self.task_service.get_task(project_id, task_id)
-                    if _trow and not _trow.get("contract_json"):
+                    if (_trow and not _trow.get("contract_json") and not (
+                        _trow.get("acceptance_rules") and _trow.get("policy_id") == "docs_only"
+                    )):
                         await self.task_service._persist_contract_json(
                             project_id, task_id, build_default_contract(task_id)
                         )
@@ -473,7 +482,7 @@ class DispatchService:
                     _trow2 = await self.task_service.get_task(
                         project_id, task_id
                     )
-                    block = format_submit_expectations(_trow2)
+                    block = format_submit_expectations(_trow2, include_rules=False)
                     if block and block not in description_out:
                         description_out += f"\n\n{block}"
                         # 回写账本：dispatch 自动认领的 assignee 不会再调
@@ -488,6 +497,11 @@ class DispatchService:
                         task_id=task_id,
                         error=str(e),
                     )
+            elif not task_row_early and assignee and agent_gets_write_worktree(assignee):
+                # No workspace binding to act on. Keep only the advisory notice.
+                from hiveweave.services.code_audit import append_code_audit_notice
+
+                description_out = append_code_audit_notice(description_out)
             elif assignee and not agent_gets_write_worktree(assignee):
                 log.warning(
                     "dispatch_to_non_writer",
@@ -563,6 +577,10 @@ class DispatchService:
         is_blocked = task_after is None or (
             (task_after or {}).get("status") == "blocked"
         )
+        if task_after and task_after.get("acceptance_rules"):
+            from hiveweave.services.tasks.acceptance_rules import describe
+
+            description_out += "\n\n" + describe(task_after["acceptance_rules"], task_id)
         await self.inbox.send_message(
             from_agent_id, to_agent_id, description_out,
             message_type="task",
@@ -636,6 +654,7 @@ class DispatchService:
             "worktree_path": wt_meta.get("path"),
             "worktree_short_id": wt_meta.get("short_id"),
             "blocked": is_blocked,
+            "workspace_mode": (task_after or {}).get("workspace_mode", "isolated"),
             "parent_task_id": parent_task_id
             or (task_after or {}).get("parent_task_id"),
         }

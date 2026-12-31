@@ -86,8 +86,8 @@ export const MEETING_ACTIVE_STATUSES = new Set([
 interface AppState {
   selectedAgentId: string | null;
   setSelectedAgent: (id: string | null) => void;
-  activeView: "tree" | "office" | "timeline" | "token";
-  setActiveView: (view: "tree" | "office" | "timeline" | "token") => void;
+  activeView: "tree" | "flow" | "office" | "timeline" | "token";
+  setActiveView: (view: "tree" | "flow" | "office" | "timeline" | "token") => void;
   rightPanelTab: "chat" | "agent" | "logs" | "goals" | "monitor" | "task" | "debug";
   setRightPanelTab: (tab: "chat" | "agent" | "logs" | "goals" | "monitor" | "task" | "debug") => void;
   // Timeline — 团队活动可视化（v4）

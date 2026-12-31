@@ -35,6 +35,7 @@ const GoalsPanel = lazyRetry(() => import("./components/GoalsPanel"));
 const QuestionDialog = lazyRetry(() => import("./components/QuestionDialog"));
 const NewProjectDialog = lazyRetry(() => import("./components/NewProjectDialog"));
 const TimelineView = lazyRetry(() => import("./components/timeline/TimelineView"));
+const WorkFlowView = lazyRetry(() => import("./components/flow/WorkFlowView"));
 const TaskTimelinePanel = lazyRetry(() => import("./components/timeline/TaskTimelinePanel"));
 import { useAppStore } from "./store";
 import { getProjects, createProject, deleteProject, leaveAgentChannel, subscribeAgentStatus, getSettings, updateSettings, initApiKeyFromStorage, restartBackend, restartFrontend, updateProject, getSocket } from "./api";
@@ -92,7 +93,7 @@ function App() {
   /** 左栏视图切换 —— 走 View Transitions（same-document-transitions）。
    *  flushSync 保证 startViewTransition 快照前 DOM 已更新；不支持该 API 的浏览器直接 setState。 */
   const switchView = useCallback(
-    (view: "tree" | "office" | "timeline" | "token") => {
+    (view: "tree" | "flow" | "office" | "timeline" | "token") => {
       const apply = () => setActiveView(view);
       if (typeof document.startViewTransition !== "function") {
         apply();
@@ -1160,6 +1161,15 @@ function App() {
                 </SegmentItem>
               )}
               <SegmentItem
+                id="hw-left-tab-flow"
+                ariaControls="hw-left-tabpanel"
+                active={activeView === "flow"}
+                pillId="hw-seg-left"
+                onClick={() => switchView("flow")}
+              >
+                流转
+              </SegmentItem>
+              <SegmentItem
                 id="hw-left-tab-timeline"
                 ariaControls="hw-left-tabpanel"
                 active={activeView === "timeline"}
@@ -1204,6 +1214,12 @@ function App() {
             <div key={activeView} className="hw-tab-in hw-vt-view h-full">
               {leftPanel === "tree" ? (
                 <OrgTree />
+              ) : leftPanel === "flow" ? (
+                <ErrorBoundary label="任务流转">
+                  <Suspense fallback={<SkeletonList rows={6} />}>
+                    <WorkFlowView projectId={selectedProjectId} key={selectedProjectId} />
+                  </Suspense>
+                </ErrorBoundary>
               ) : leftPanel === "timeline" ? (
                 <ErrorBoundary label="时间线">
                   <Suspense fallback={<SkeletonList rows={6} />}>

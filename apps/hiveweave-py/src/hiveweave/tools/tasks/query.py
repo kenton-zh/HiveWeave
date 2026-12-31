@@ -521,9 +521,26 @@ async def get_tasks_tool(
                 f"- [{t.get('status', '?')}] {t.get('title', '?')} "
                 f"(id={tk}, "
                 f"progress={t.get('progress', 0)}%, "
-                f"assignee={t.get('assignee_id') or 'unassigned'})"
+                f"assignee={t.get('assignee_id') or 'unassigned'}, "
+                f"workspaceMode={t.get('workspace_mode', 'isolated')})"
                 + (f" evidence={_ev}" if _ev else "")
             )
+            if wanted and t.get("workspace_mode", "isolated") != "isolated":
+                from hiveweave.services.tasks.workspace_policy import describe_workspace
+
+                lines.append(describe_workspace(t["workspace_mode"], tk))
+            if wanted and t.get("assignee_id") == agent_id and t.get("status") in ("claimed", "running"):
+                from hiveweave.services.tasks.acceptance_rules import encode
+                from hiveweave.services.tasks.workspace_handoff import incoming_handoffs
+
+                if calls := await incoming_handoffs(project_id, tk, agent_id):
+                    t["workspaceHandoffs"] = calls
+                    lines.append("上游已授权文件，逐项调用 workspace_file " + encode(calls))
+            if t.get("acceptance_rules"):
+                from hiveweave.services.tasks.acceptance_rules import describe, encode
+                lines.append(describe(t["acceptance_rules"], tk, full=bool(wanted)))
+                if wanted and t.get("acceptance_result"):
+                    lines.append("最近验收结果 " + encode(t["acceptance_result"]))
             if t.get("verify_in_flight"):
                 _blk = str(t.get("verify_in_flight_id") or "")[:8]
                 lines.append(

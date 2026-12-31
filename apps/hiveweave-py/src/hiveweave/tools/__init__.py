@@ -59,6 +59,9 @@ import hiveweave.tools.job_tools  # noqa: F401 — registers job_kill
 import hiveweave.tools.code_audit  # noqa: F401 — registers request_code_audit
 import hiveweave.tools.python_script  # noqa: F401 — registers python_script (E11)
 import hiveweave.tools.smoke_tools  # noqa: F401 — registers run_smoke (交付级冒烟预跑通道)
+import hiveweave.tools.acceptance_tools  # noqa: F401
+import hiveweave.tools.workspace_policy_tools  # noqa: F401
+import hiveweave.tools.workspace_files  # noqa: F401
 import hiveweave.tools.meeting_tools  # noqa: F401 — registers start_team_meeting/speak_in_meeting/continue/conclude
 import hiveweave.tools.expert  # noqa: F401 — registers consult_expert (P4 expert tier escalation)
 import hiveweave.tools.verifier_tools  # noqa: F401 — registers run_verifier / reply_verifier (MAIN ephemeral verifier)

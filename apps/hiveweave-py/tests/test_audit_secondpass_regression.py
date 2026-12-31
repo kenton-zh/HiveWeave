@@ -174,6 +174,10 @@ async def test_create_task_normalizes_depends_on():
     c.resolve_task_id = AsyncMock(return_value=FULL_UUID)
     deps = [SHORT_PREFIX, "unresolvable-ref"]
     with patch(
+        "hiveweave.services.tasks.workspace_policy.get_default", new=AsyncMock(return_value="isolated")
+    ), patch(
+        "hiveweave.services.tasks.acceptance_profiles.defaults", new=AsyncMock(return_value=[])
+    ), patch(
         "hiveweave.services.tasks.crud._ensure_schema", new=AsyncMock()
     ), patch(
         "hiveweave.services.tasks.crud._execute", new=AsyncMock()
@@ -236,10 +240,12 @@ async def test_reply_to_short_prefix_resolved_to_full_contract():
     ]
     assert len(inserts) == 1
     sql, params = inserts[0]
-    # Column order: (…, reply_contract_id, reply_to) → last param is reply_to.
     # The ask is downgraded to notify (reply chain ends) but its reply_to is
     # normalized to the full UUID — the gate's exact IN match then hits.
-    assert params[-1] == contract
+    # Do not assume reply_to is the last placeholder: more inbox columns may
+    # be appended by future migrations.
+    columns = [c.strip() for c in sql.split("(", 1)[1].split(")", 1)[0].split(",")]
+    assert params[columns.index("reply_to")] == contract
     # Downgrade contract (P0-5's doom-loop fix): no expect_report, no new
     # contract id, message_type no longer "ask".
     assert params[6] == "notify"

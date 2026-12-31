@@ -807,6 +807,11 @@ async def lifespan(app: FastAPI):
                                 error=str(exc),
                             )
                         continue  # Worktree is fine
+                    from hiveweave.services.tasks.workspace_policy import should_provision_worktree
+                    if not cur_ws and not await should_provision_worktree(
+                        p["id"], root=ws, short_id=short_id,
+                    ):
+                        continue
                     # Recreate
                     role = a["role"] or "developer"
                     result = await gwt.create(

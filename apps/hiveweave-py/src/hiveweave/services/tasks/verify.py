@@ -200,6 +200,7 @@ class VerifyMixin:
         archive_task: Any
         _COLUMNS: Any
         _row: Any
+        _task_skips_merge_gate: Any
 
     async def mark_verifying(
         self,
@@ -643,6 +644,21 @@ class VerifyMixin:
                 )
                 to_verifying += 1
             else:
+                # Age is not a delivery fact. An interrupted merge must pass
+                # the same receipt + Git + clean-tree checks as a live retry.
+                evidence = task.get("evidence") or {}
+                if (task.get("workspace_mode") == "isolated" and isinstance(evidence, dict)
+                        and any(evidence.get(key) for key in (
+                            "files_changed", "filesChanged", "merge_commit", "merged_by",
+                        )) and not self._task_skips_merge_gate(task)):
+                    from .merge_settlement import settle_receipted_merge
+
+                    try:
+                        if await settle_receipted_merge(self, project_id, task):
+                            to_closed += 1
+                    except Exception as exc:
+                        log.warning("orphan_merge_settlement_failed", task_id=tid, error=str(exc))
+                    continue
                 # Ledger hygiene — no VERIFY child means orphan approved;
                 # skip merge gate (no worktree/merge fact expected).
                 await self.close_task(

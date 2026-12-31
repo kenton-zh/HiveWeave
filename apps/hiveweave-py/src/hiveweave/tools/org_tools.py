@@ -540,10 +540,11 @@ async def hire_agent_tool(
         worktree_path = ""
         worktree_error = ""
         from hiveweave.services.git_worktree import agent_gets_write_worktree
+        from hiveweave.services.tasks.workspace_policy import should_provision_worktree
 
-        if agent_gets_write_worktree(
-            {"permission_type": perm_type, "role": role}
-        ):
+        writer = agent_gets_write_worktree({"permission_type": perm_type, "role": role})
+        deferred = writer and not await should_provision_worktree(project_id)
+        if writer and not deferred:
             try:
                 from hiveweave.services.git_worktree import GitWorktreeService
 
@@ -708,6 +709,8 @@ async def hire_agent_tool(
 
         if worktree_path:
             wt_info = f"  Worktree: {worktree_path}\n"
+        elif deferred:
+            wt_info = "  Worktree: deferred until an isolated order. Use workspace_file on managed orders.\n"
         elif worktree_error:
             wt_info = (
                 f"  Worktree: creation failed ({worktree_error})\n"

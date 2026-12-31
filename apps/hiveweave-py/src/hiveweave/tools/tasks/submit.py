@@ -1001,7 +1001,9 @@ async def _submit_preflight(
         for t in (tags if isinstance(tags, list) else [])
         if t
     }
-    skip_delivery_gate = policy_id in ("docs_only", "explore") or bool(
+    from hiveweave.services.tasks.workspace_runtime import managed
+
+    skip_delivery_gate = managed(task) or policy_id in ("docs_only", "explore") or bool(
         tag_l & {"docs_only", "docs", "explore", "no-code", "no_code"}
     )
     if not skip_delivery_gate:
@@ -1220,7 +1222,7 @@ async def _submit_preflight(
             project_main_workspace as _pmw2,
         )
 
-        _wt = await _cwt(agent_id)
+        _wt = None if managed(task) else await _cwt(agent_id)
         if _wt:
             # 冲突预演要信任锚的项目根（本块作用域里 _sub_ws 不存在 —— 那是上面
             # 另一个 try 块里的局部名；加关键字参数务必连调用链一起 grep）
@@ -1522,10 +1524,23 @@ async def submit_task_tool(
 
     # ── dry-run：只读预检，列出全部缺失项，零写操作 ──
     if getattr(params, "dry_run", False):
+        extra = {}
+        from hiveweave.services.tasks.workspace_runtime import requires_receipt
+        if requires_receipt(task):
+            from hiveweave.services.tasks.acceptance_gate import assess, failure_text
+            preview = await assess(ts, project_id, task, preflight["evidence"], "preview")
+            extra["acceptance"] = preview
+            if not preview["ok"]:
+                preflight["ok"] = False
+                preflight["issues"].append({
+                    "code": "acceptance_rules",
+                    "message": failure_text(preview),
+                    "remedy": "修复未通过项后再预检。环境或规则错误请交发单人处理。",
+                })
         if preflight["ok"]:
-            _dr_note = ""
+            _dr_note = ("\n仍需独立评审。" if extra.get("acceptance", {}).get("status") == "PENDING_REVIEW" else "")
             if preflight.get("impossible"):
-                _dr_note = (
+                _dr_note += (
                     "\n[attestation_impossible] 本任务的 code_audit 凭证物理"
                     "无法签发（reason=tool_limited，worktree 相对基准无 diff）"
                     "——门禁已自行消化该 kind，无需人工豁免；提交时会落一条"
@@ -1535,6 +1550,7 @@ async def submit_task_tool(
                 "submit_task dry-run: 所有前置条件已满足，可以提交。" + _dr_note,
                 dry_run=True,
                 missing=[],
+                **extra,
                 impossible=preflight.get("impossible") or None,
             )
         return ToolResult.ok(
@@ -1542,6 +1558,7 @@ async def submit_task_tool(
             + "\n".join(_fmt_issue_line(i) for i in preflight["issues"]),
             dry_run=True,
             missing=preflight["issues"],
+            **extra,
         )
 
     # ── 聚合：一次列出全部缺失前置条件（不再第一个失败就停）──
@@ -1685,7 +1702,8 @@ async def submit_task_tool(
     #   同指纹 + 裸重提（双发/手滑）⇒ 幂等 ok 早退（A-3，防抖不动）；
     #   指纹不同 ⇒ 不在此早退，透传 ts.submit_task 走服务层「证据更新」
     #     路径（状态保持 submitted + reviewer 收 RESUBMITTED 通知）。
-    if ((task.get("status") or "").lower() == "submitted"):
+    from hiveweave.services.tasks.workspace_runtime import requires_receipt
+    if (task.get("status") or "").lower() == "submitted" and not requires_receipt(task):
         # 状态可能在本轮 preflight 期间被 reviewer 改动（rework ⇒ running），
         # 重读一次再判；非 submitted 态交回正常转移路径处理。
         task_now = await ts.get_task(project_id, task_id) or task

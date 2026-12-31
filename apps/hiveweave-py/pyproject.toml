@@ -20,6 +20,7 @@ dependencies = [
     # ACL 沙箱依赖（§10.2）：pywin32 仅 Windows 有 wheel —— 平台 marker 防
     # Linux/macOS `uv sync` 拉取失败（代码层 try/except 已跨平台）。
     "pywin32>=312; sys_platform == 'win32'",
+    "pillow>=11.3",
 ]
 
 [project.optional-dependencies]

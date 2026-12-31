@@ -232,7 +232,7 @@ async def test_completion_with_rewrite_flushes_db_prune():
 
 def test_store_prune_placeholder_semantics_unchanged():
     """阈值改动不动裁剪语义：候选超出保护窗即占位符化。"""
-    assert ConversationStore._PRUNE_PROTECTED_TOOLS == set()
+    assert not hasattr(ConversationStore, "_PRUNE_PROTECTED_TOOLS")
     # PRUNE_PROTECT_TOKENS 仍与 streamer 保护窗一致（40k）
     from hiveweave.conversation.token_utils import PRUNE_PROTECT_TOKENS
 

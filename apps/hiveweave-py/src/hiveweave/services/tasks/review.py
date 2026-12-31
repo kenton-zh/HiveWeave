@@ -48,6 +48,7 @@ class ReviewMixin:
     """start_review / review_task."""
 
     if TYPE_CHECKING:
+        _check_slice_contract: Any
         require_task_id: Any
         _transition: Any
         get_task: Any
@@ -172,6 +173,8 @@ class ReviewMixin:
 
             _review_task = await self.get_task(project_id, task_id)
             await assert_verify_criteria_or_approval(project_id, _review_task)
+            if ((_review_task or {}).get("contract_json") or {}).get("acceptance"):
+                await self._check_slice_contract(project_id, task_id, _review_task, {}, approval=True)
             await self._transition(project_id, task_id, "approved",
                                    actor_id=reviewer_id,
                                    detail=((feedback or "").strip()[:500]

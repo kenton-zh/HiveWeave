@@ -68,7 +68,9 @@ class CloseMixin:
         task_id = await self.require_task_id(project_id, task_id)
 
         task = await self.get_task(project_id, task_id)
-        if task and not self._is_verify_task(task) and not skip_merge_gate:
+        from .workspace_runtime import managed
+
+        if task and not managed(task) and not self._is_verify_task(task) and not skip_merge_gate:
             await self._enforce_merge_on_close(project_id, task)
         # TEST_DSH_70 P0-3：VERIFY 关单前查 criteria —— 空清单 = coverage 门
         # 失去适用对象 = 合规绕过终验；须非空或有 allowEmptyCriteria 批准事实。

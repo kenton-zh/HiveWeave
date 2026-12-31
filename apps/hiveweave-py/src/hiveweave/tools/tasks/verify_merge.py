@@ -159,13 +159,18 @@ async def _stamp_merge_fact_on_parent_tasks(
     回执内容：commit hash + 涉及文件 + 目标分支。
     """
 
-    from hiveweave.services.task import _execute
-    from hiveweave.services.tasks.db import insert_task_event
+    from hiveweave.services.tasks.db import (
+        _execute_tx, build_task_event_insert, publish_task_event,
+    )
+    from hiveweave.services.tasks.merge_settlement import current_merge_receipt
 
     now_ms = int(time.time() * 1000)
     for t in tasks:
         tid = t.get("id")
-        if not tid:
+        if not tid or not merge_commit:
+            continue
+        if t.get("status") in ("approved", "verifying") and await current_merge_receipt(project_id, t):
+            # The next task may reuse the branch and change the very same file.
             continue
         ev = t.get("evidence") or {}
         if isinstance(ev, str):
@@ -177,8 +182,7 @@ async def _stamp_merge_fact_on_parent_tasks(
             ev = {}
         ev = dict(ev)
         ev["merged_by"] = merged_by
-        if merge_commit:
-            ev["merge_commit"] = str(merge_commit)
+        ev["merge_commit"] = str(merge_commit)
         ev["merged_at"] = now_ms
         # Issue #5 / s3-clone_01: scope-aware VERIFY baseline reads
         # parent evidence.files_changed. If submit left it empty, stamp
@@ -192,36 +196,41 @@ async def _stamp_merge_fact_on_parent_tasks(
                 )
 
                 ev["files_changed"] = normalize_files_changed(list(merged_files))
-        t["evidence"] = ev
-        await _execute(
-            project_id,
-            "UPDATE tasks SET evidence = ?, updated_at = ? WHERE id = ?",
-            [json.dumps(ev), now_ms, tid],
+        event, event_ts, _ = build_task_event_insert(
+            project_id, str(tid), "task.merged", None, None,
+            actor_id=str(merged_by) if merged_by else None,
+            payload={
+                "merge_commit": str(merge_commit),
+                "files": list(merged_files or [])[:20],
+                "files_total": len(merged_files or []),
+                "target_branch": str(target_branch or "main"),
+            },
+            now_ms=now_ms,
         )
-        # T4.4: 事件 + lobby publish（relay 依 event_type 转 inbox）。
-        try:
-            await insert_task_event(
-                project_id,
-                str(tid),
-                "task.merged",
-                from_status=None,
-                to_status=None,
-                actor_id=str(merged_by) if merged_by else None,
-                payload={
-                    "merge_commit": str(merge_commit or ""),
-                    "files": list(merged_files or [])[:20],
-                    "files_total": len(merged_files or []),
-                    "target_branch": str(target_branch or "main"),
-                },
-                now_ms=now_ms,
-            )
-        except Exception as e:
-            log.warning(
-                "task_merged_event_failed",
-                project_id=project_id,
-                task_id=str(tid)[:12],
-                error=str(e),
-            )
+        await _execute_tx(project_id, [
+            ("UPDATE tasks SET evidence=?, updated_at=? "
+             "WHERE id=? AND status=? AND updated_at=? AND is_archived=0",
+             [json.dumps(ev), now_ms, tid, t["status"], t["updated_at"]]),
+            event,
+        ], require_first_match=True)
+        t.update(evidence=ev, updated_at=now_ms)
+        await publish_task_event(project_id, str(tid), "task.merged", None, event_ts)
+
+
+async def replay_branch_receipts(project_id: str, short_id: str) -> list[str]:
+    """An ID-less retry must not synthesize a task receipt from a branch name."""
+    from hiveweave.services.tasks.merge_settlement import settle_receipted_merge
+
+    agent_id = await resolve_agent_id_by_short_id(project_id, short_id)
+    if not agent_id:
+        return []
+    ts = _task_svc.TaskService()
+    rows = await ts.list_tasks(project_id, assignee_id=agent_id, status="approved")
+    closed = []
+    for task in rows:
+        if await settle_receipted_merge(ts, project_id, task):
+            closed.append(task["id"])
+    return closed
 
 
 async def nudge_verify_tasks_after_merge(
@@ -230,6 +239,7 @@ async def nudge_verify_tasks_after_merge(
     *,
     merged_short_id: str | None = None,
     merged_agent_id: str | None = None,
+    merged_task_id: str | None = None,
     merged_branch: str | None = None,
     merged_files: list[str] | None = None,
     merge_commit: str | None = None,
@@ -241,7 +251,10 @@ async def nudge_verify_tasks_after_merge(
     milestone QA task (``milestoneVerify=true``). Existing VERIFY rows that
     belong to this merge scope may still be nudged (serial lock).
     """
-    from hiveweave.services.worktree_review import select_tasks_for_merged_work
+    from hiveweave.services.tasks.merge_settlement import settle_receipted_merge
+    from hiveweave.services.worktree_review import (
+        normalize_files_changed, select_tasks_for_merged_work,
+    )
 
     ts = _task_svc.TaskService()
     agent_id = merged_agent_id
@@ -256,12 +269,29 @@ async def nudge_verify_tasks_after_merge(
     if agent_id:
         try:
             all_tasks = await ts.list_tasks(project_id)
+            if merged_task_id:
+                all_tasks = [t for t in all_tasks if t.get("id") == merged_task_id]
             selected = select_tasks_for_merged_work(
                 all_tasks,
                 assignee_id=agent_id,
                 merged_files=merged_files,
                 statuses=("approved", "verifying"),
             )
+            # The broad assignee fallback is useful for nudges. It must not
+            # confer a receipt on a task whose declared files never landed.
+            if merge_commit:
+                landed = set(normalize_files_changed(merged_files))
+                covered = []
+                for candidate in selected:
+                    evidence = candidate.get("evidence") or {}
+                    if not isinstance(evidence, dict) or not landed:
+                        continue
+                    claimed = evidence.get("files_changed") or evidence.get("filesChanged")
+                    if not claimed and merged_task_id:
+                        covered.append(candidate)
+                    elif isinstance(claimed, list) and landed.intersection(normalize_files_changed(claimed)):
+                        covered.append(candidate)
+                selected = covered
             parent_ids = {t["id"] for t in selected if t.get("id")}
             if selected:
                 try:
@@ -299,7 +329,7 @@ async def nudge_verify_tasks_after_merge(
         if t.get("status") not in ("created", "claimed"):
             continue
         # Only VERIFY children of parents covered by this merge
-        if parent_ids:
+        if parent_ids or merged_task_id or merge_commit:
             if t.get("parent_task_id") not in parent_ids:
                 continue
         elif agent_id:
@@ -329,13 +359,14 @@ async def nudge_verify_tasks_after_merge(
             and c.get("status") not in ("closed", "approved")
             for c in tasks
         )
-        if not has_verify_child:
-            continue
         try:
-            await ts.mark_verifying(project_id, tid, reason_code="merged")
+            if has_verify_child:
+                await ts.mark_verifying(project_id, tid, reason_code="merged")
+            else:
+                await settle_receipted_merge(ts, project_id, t)
         except Exception as e:
             log.warning(
-                "merge_parent_mark_verifying_failed",
+                "merge_parent_settlement_failed",
                 task_id=tid,
                 error=str(e),
             )

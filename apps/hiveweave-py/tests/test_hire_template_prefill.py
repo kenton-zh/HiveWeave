@@ -81,6 +81,17 @@ def _params(**kw) -> HireAgentParams:
 
 
 @pytest.mark.asyncio
+async def test_hire_defers_workspace_for_managed_project(_hire_env):
+    ctx = _make_ctx(None)
+    with patch("hiveweave.services.tasks.workspace_policy.get_default", AsyncMock(return_value="shared")) as policy, \
+         patch("hiveweave.services.git_worktree.GitWorktreeService.create", AsyncMock()) as provision:
+        result = await hire_agent_tool(_params(permission_type="coordinator", role="制作统筹"), "hr-uuid", "/ws", ctx)
+        assert result.success, result.error
+        policy.assert_awaited_once_with("proj-1")
+        provision.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_template_prefills_empty_slots(_hire_env):
     ctx = _make_ctx(dict(_TEMPLATE))
     result = await hire_agent_tool(

@@ -125,6 +125,7 @@ apps/web/frontend-e2e-test.mjs
 
 # Cross-platform AI project memory (local only; do not push)
 AI_MEMORY.local.md
+AI_MEMORY/
 *.local.md
 
 # AI-agent instruction / tool docs (local working guidance, not project source)

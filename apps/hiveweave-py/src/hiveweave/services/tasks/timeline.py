@@ -55,7 +55,11 @@ _EVENT_TITLES: dict[str, str] = {
     "task.verifying": "开始验证",
     "task.verify_rehang": "验证重置",
     "task.reassigned": "改派",
+    "task.acceptance_updated": "重新提交验收",
+    "task.rules_revised": "修订验收规则",
     "handoff.created": "交接",
+    "task.workspace_handoff": "文件交接",
+    "task.merged": "合入主分支",
     "inbox.message": "消息",
     "work_log": "工作日志",
 }
@@ -174,7 +178,7 @@ class TimelineService:
                     "creator_id, reviewer_id, priority, progress, tags, "
                     "parent_task_id, blocked_reason, wait_kind, is_archived, "
                     "created_at, claimed_at, submitted_at, closed_at, "
-                    "updated_at, archived_at "
+                    "updated_at, archived_at, acceptance_rules, acceptance_result, workspace_mode "
                     "FROM tasks WHERE id = ?",
                     [task_id],
                 )
@@ -184,6 +188,9 @@ class TimelineService:
                         "max_event_ts": 0, "truncated": False,
                     }
                 task = dict(task_row)
+                for field in ("acceptance_rules", "acceptance_result"):
+                    if task.get(field):
+                        task[field] = _parse_payload(task[field])
 
                 # 四路查询，同一读事务内
                 te_rows = await self._task_events.get_task_history(
@@ -286,7 +293,7 @@ class TimelineService:
             title = _EVENT_TITLES.get(event_type, event_type)
             # 打回在事件流里是 reviewing→running（_transition_multi 原子一行），
             # 靠 reason_code 识别（v4 §二.2）
-            if event_type == "task.running" and reason_code == "review_rework":
+            if event_type == "task.running" and (payload.get("via") == "rework" or reason_code == "review_rework"):
                 title = "评审打回"
             if event_type == "task.archived" and d.get("to_status") == "cancelled":
                 title = "归档取消"
@@ -419,6 +426,43 @@ class TimelineService:
 
     # ── 端点 2：团队活动段 ──────────────────────────────────
 
+    def _recent_team_events(
+        self, tasks: list[dict], rows: list[dict], since: int,
+    ) -> list[dict]:
+        """Keep event-time identities. A later reassignment cannot redirect an older animation."""
+        by_id = {t["id"]: t for t in tasks}
+        participants: dict[str, dict] = {}
+        out = []
+        for index, row in enumerate(rows):
+            tid = row["task_id"]
+            payload = _parse_payload(row.get("payload"))
+            state = participants.setdefault(tid, {})
+            for key in ("creator_id", "reviewer_id", "assignee_id"):
+                if key in payload:
+                    state[key] = payload[key]
+            if row["event_type"] == "task.claimed" and "assignee_id" not in payload:
+                state["assignee_id"] = row.get("actor_id")
+            elif row["event_type"] == "task.reassigned":
+                state["assignee_id"] = payload.get("to_assignee")
+            elif row["event_type"] == "task.created" and row.get("from_status") == "claimed":
+                state["assignee_id"] = None
+            if index < len(rows) - 100 or (row.get("created_at") or 0) < since:
+                continue
+            task = by_id[tid]
+            event = self._events_from_task_events(tid, [{**row, "payload": payload}])[0]
+            event.pop("_src", None)
+            status = _parse_payload(payload.get("acceptance")).get("status")
+            event.update(
+                task_title=task.get("title") or "",
+                workspace_mode=payload.get("workspace_mode", task["workspace_mode"]),
+                acceptance_status=status,
+                detail={**state, "acceptance_status": status},
+            )
+            if payload.get("via") == "rework":
+                event["detail"]["via"] = "rework"
+            out.append(event)
+        return out
+
     async def get_team_activity(
         self,
         project_id: str,
@@ -477,7 +521,9 @@ class TimelineService:
                     conn,
                     "SELECT id, title, status, assignee_id, creator_id, "
                     "reviewer_id, created_at, claimed_at, closed_at, "
-                    "updated_at, archived_at, is_archived "
+                    "updated_at, archived_at, is_archived, workspace_mode, "
+                    "CASE WHEN json_valid(acceptance_result) THEN "
+                    "json_extract(acceptance_result, '$.status') END AS acceptance_status "
                     "FROM tasks WHERE created_at <= ? "
                     "AND (status NOT IN ('closed', 'cancelled') "
                     "     OR COALESCE(closed_at, archived_at, updated_at) >= ?)",
@@ -521,7 +567,7 @@ class TimelineService:
                     ph = ",".join("?" * len(chunk))
                     rows = await _fetchall(
                         conn,
-                        "SELECT id, task_id, event_type, from_status, "
+                        "SELECT rowid AS event_order, id, task_id, event_type, from_status, "
                         "to_status, actor_id, payload, created_at "
                         f"FROM task_events WHERE task_id IN ({ph}) "
                         "AND created_at <= ? "
@@ -531,11 +577,11 @@ class TimelineService:
                     fetched.extend(dict(r) for r in rows)
                 if truncated:
                     fetched.sort(
-                        key=lambda d: (d["created_at"] or 0, d["id"]),
+                        key=lambda d: (d["created_at"] or 0, d["event_order"]),
                         reverse=True,
                     )
                     fetched = fetched[:limit]
-                fetched.sort(key=lambda d: (d["created_at"] or 0, d["id"]))
+                fetched.sort(key=lambda d: (d["created_at"] or 0, d["event_order"]))
                 for d in fetched:
                     events_by_task.setdefault(d["task_id"], []).append(d)
 
@@ -621,6 +667,7 @@ class TimelineService:
         return {
             "agents": [dict(r) for r in agent_rows],
             "task_segments": segments,
+            "task_events": self._recent_team_events(tasks, fetched, eff_since),
             "active_assignments": assignments,
             "window": {"since": eff_since, "until": until_ms},
             "max_event_ts": global_max,
@@ -735,6 +782,8 @@ class TimelineService:
                 "assignee_id": assignee,
                 "creator_id": task.get("creator_id"),
                 "reviewer_id": task.get("reviewer_id"),
+                "workspace_mode": task.get("workspace_mode", "isolated"),
+                "acceptance_status": task.get("acceptance_status") if calibrate and end is None else None,
                 "status": status,
                 "started_at": s,
                 "ended_at": clipped_end,

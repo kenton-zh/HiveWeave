@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from .db import _execute, _query
+from .workspace_runtime import managed, requires_receipt
 from .acceptance import (
     acceptance_coverage_kinds,
     assess_acceptance_coverage_verified,
@@ -113,7 +114,7 @@ class SubmitMixin:
         - ``submitted → submitted`` 且**证据指纹相同**（commit / files_changed
           / attestation id 集，见 :func:`evidence_fingerprint_changed`）= 幂等
           成功：返回 ``{"idempotent": True, ...}``，不改状态 / 不覆盖既有
-          evidence / 不重建义务 / 不重跑门禁（不产生新凭证要求）——不再抛
+          evidence / 不重建义务，附加验收仍核对输入摘要。避免抛出
           ``Illegal transition`` 逼 agent 把任务移回 running 绕路。
         - 指纹**不同**（QA 反馈后修码重提）= 证据更新：状态保持 submitted，
           复用落库尾段写回新 evidence + 重激活 review 义务，并给 reviewer 发
@@ -157,16 +158,22 @@ class SubmitMixin:
         task = await self.get_task(project_id, task_id)
 
         # A4-1（D76）+ 批27-1 N1：submitted → submitted 重提，按证据分流。
-        # 指纹相同（并发双发/防抖）= 幂等成功，门禁判定整体跳过：首次提交
-        # 已验过一次，重复提交不产生新凭证要求。
+        # 相同指纹保留幂等，新规则仍需核对冻结输入。
         # 指纹不同（QA 反馈后修码重提）= 证据更新：状态保持 submitted
-        # （证据刷新不是状态迁移，不走 _transition/门禁），复用落库尾段把
+        # （重跑验收，不走 _transition），复用落库尾段把
         # 新 evidence 写回 + 给 reviewer 发一次 [TASK RESUBMITTED]——否则
         # 新 commit 无声丢失，approve 证据门核旧 files_changed 会自动推翻
         # 已有批准（d90：批准被推翻 + 33min 抖动）。
         if (task or {}).get("status") == "submitted":
             old_ev = parse_stored_evidence((task or {}).get("evidence"))
-            if not evidence_fingerprint_changed(old_ev, evidence):
+            changed = evidence_fingerprint_changed(old_ev, evidence)
+            receipt = None
+            if requires_receipt(task):
+                from .acceptance_gate import enforce
+                receipt = await enforce(self, project_id, task, evidence if changed else old_ev, "submit")
+                if not changed and receipt["inputDigest"] != (task.get("acceptance_result") or {}).get("inputDigest"):
+                    raise ValueError("Acceptance inputs changed. Resubmit with fresh evidence or request rework.")
+            if not changed:
                 log.info(
                     "submit_task_idempotent",
                     project_id=project_id,
@@ -179,13 +186,15 @@ class SubmitMixin:
                     "submitted_at": task.get("submitted_at"),
                     "note": "already submitted (idempotent)",
                 }
+            if task.get("contract_json"):
+                evidence = await self._check_slice_contract(project_id, task_id, task, evidence)
             log.info(
                 "submit_task_evidence_resubmit",
                 project_id=project_id,
                 task_id=task_id,
             )
             tail = await self._write_submission_evidence(
-                project_id, task_id, evidence
+                project_id, task_id, evidence, **({"receipt": receipt} if receipt else {})
             )
             # 通知信息随返回值带出，由 submit_task 在锁外发送
             # （trigger_coordinator 可能驱动 reviewer 整轮 turn，不可持锁）。
@@ -334,78 +343,92 @@ class SubmitMixin:
                         )
                 raise ValueError(msg)
 
-        # SUBMITTED MACHINE PRE-RUN (slice-driven L0)
         if task and task.get("contract_json"):
-            from hiveweave.services.task_contract import (
-                ensure_slice_status,
-                format_prerun_failure,
-                parse_contract,
-                run_machine_acceptance,
+            evidence = await self._check_slice_contract(project_id, task_id, task, evidence)
+
+        if task and requires_receipt(task):
+            await self._write_submission_evidence(project_id, task_id, evidence, initial_task=task)
+        else:
+            await self._transition(project_id, task_id, "submitted",
+                                   actor_id=(task or {}).get("assignee_id"))
+            await self._write_submission_evidence(project_id, task_id, evidence)
+        return {"idempotent": False, "task_id": task_id, "status": "submitted"}
+
+    async def _check_slice_contract(
+        self, project_id: str, task_id: str, task: dict, evidence: dict, *, approval: bool = False,
+    ) -> dict:
+        """Recheck file clauses at approval without restarting the service."""
+        from hiveweave.services.task_contract import (
+            ensure_slice_status,
+            format_prerun_failure,
+            parse_contract,
+            run_machine_acceptance,
+        )
+
+        contract = parse_contract(task.get("contract_json"))
+        if contract and (contract.get("acceptance") or contract.get("deliverables")):
+            ws_root = await self._resolve_evidence_workspace(
+                project_id, task, strict=True
             )
-
-            contract = parse_contract(task.get("contract_json"))
-            if contract:
-                ws_root = await self._resolve_evidence_workspace(
-                    project_id, task
-                )
-                prerun = run_machine_acceptance(
-                    contract, workspace_root=ws_root
-                )
-                contract = dict(contract)
-                # s3-clone_07 GAP：service_smoke 异步条款——同步文件条款通过后，
-                # 启动服务跑交付级冒烟（真协议客户端）。失败 = 拒绝提交。
-                # 这是 07 轮 0/22 事故的对应门：内部门禁全绿 ≠ 交付物可用。
-                smoke_clause = None
-                for _c in contract.get("acceptance") or []:
-                    if isinstance(_c, dict) and _c.get("type") == "service_smoke":
-                        smoke_clause = _c
-                        break
-                if smoke_clause and prerun.passed:
-                    from hiveweave.services.smoke_gate import (
-                        run_service_smoke_clause,
-                    )
-
-                    smoke_result, smoke_freeze = await run_service_smoke_clause(
-                        smoke_clause,
-                        workspace_root=str(ws_root),
-                        frozen=contract.get("smoke_freeze"),
-                    )
-                    prerun.results.append(smoke_result)
-                    prerun.passed = prerun.passed and smoke_result.passed
-                    if smoke_freeze:
-                        contract["smoke_freeze"] = smoke_freeze
-                contract["machine_pre_run"] = {
-                    **prerun.to_dict(),
-                    "at_ms": int(time.time() * 1000),
-                    "workspace": str(ws_root),
-                }
+            if not ws_root:
+                raise ValueError("Contract workspace unavailable")
+            prerun = await asyncio.to_thread(run_machine_acceptance, contract, workspace_root=ws_root)
+            if approval:
                 if not prerun.passed:
-                    await self._persist_contract_json(
-                        project_id, task_id, contract
-                    )
                     raise ValueError(format_prerun_failure(prerun))
-                contract = ensure_slice_status(contract, "submitted")
+                return evidence
+            contract = dict(contract)
+            # s3-clone_07 GAP：service_smoke 异步条款——同步文件条款通过后，
+            # 启动服务跑交付级冒烟（真协议客户端）。失败 = 拒绝提交。
+            # 这是 07 轮 0/22 事故的对应门：内部门禁全绿 ≠ 交付物可用。
+            smoke_clause = None
+            for _c in contract.get("acceptance") or []:
+                if isinstance(_c, dict) and _c.get("type") == "service_smoke":
+                    smoke_clause = _c
+                    break
+            if smoke_clause and prerun.passed:
+                from hiveweave.services.smoke_gate import (
+                    run_service_smoke_clause,
+                )
+
+                smoke_result, smoke_freeze = await run_service_smoke_clause(
+                    smoke_clause,
+                    workspace_root=str(ws_root),
+                    frozen=contract.get("smoke_freeze"),
+                )
+                prerun.results.append(smoke_result)
+                prerun.passed = prerun.passed and smoke_result.passed
+                if smoke_freeze:
+                    contract["smoke_freeze"] = smoke_freeze
+            contract["machine_pre_run"] = {
+                **prerun.to_dict(),
+                "at_ms": int(time.time() * 1000),
+                "workspace": str(ws_root),
+            }
+            if not prerun.passed:
                 await self._persist_contract_json(
                     project_id, task_id, contract
                 )
-                if isinstance(evidence, dict):
-                    evidence = dict(evidence)
-                    evidence["machine_pre_run"] = contract["machine_pre_run"]
-
-        await self._transition(project_id, task_id, "submitted",
-                               actor_id=(task or {}).get("assignee_id"))
-        await self._write_submission_evidence(project_id, task_id, evidence)
-        return {"idempotent": False, "task_id": task_id, "status": "submitted"}
+                raise ValueError(format_prerun_failure(prerun))
+            contract = ensure_slice_status(contract, "submitted")
+            await self._persist_contract_json(
+                project_id, task_id, contract
+            )
+            if isinstance(evidence, dict):
+                evidence = dict(evidence)
+                evidence["machine_pre_run"] = contract["machine_pre_run"]
+        return evidence
 
     async def _write_submission_evidence(
-        self, project_id: str, task_id: str, evidence: dict
+        self, project_id: str, task_id: str, evidence: dict, *, receipt: dict | None = None,
+        initial_task: dict | None = None,
     ) -> dict:
         """提交落库尾段（首提 / submitted 态证据更新重提共用）。
 
         批27-1 N1：从 ``_submit_task_locked`` 尾段原样抽出（行为不变）——
         门禁连拒清零 + merged_by/审计溯源键保护 + reviewer 钉定 +
         evidence/submitted_at 写回 + ``submitted`` 事件 + review 义务激活。
-        重提路径不重走 ``_transition``/门禁（状态已是 submitted），但落库与
+        重提路径不重走 ``_transition``（状态已是 submitted），但落库与
         义务语义必须与首提一致（reviewer 看到的必须是新证据）。
 
         Returns ``{"agent_id", "reviewer_id", "submitted_at"}``（重提通知
@@ -415,7 +438,6 @@ class SubmitMixin:
         # 才累计；出口护栏见 services/tasks/gate_reject_guard.py）。
         from .gate_reject_guard import reset_gate_rejections
 
-        reset_gate_rejections(project_id, task_id)
         # T18 bug1/bug2：SYSTEM AUDIT 卡判别/reviewer 解析/溯源键保护
         # （懒 import 防环，与本文件其余 services 间引用同风格）。
         from .audit_dispatch import (
@@ -513,7 +535,30 @@ class SubmitMixin:
                 reviewer_id = str(evidence["reviewer_id"])
             else:
                 reviewer_id = creator_id
-        if reviewer_id:
+        if initial_task:
+            await self._transition(
+                project_id, task_id, "submitted", actor_id=initial_task.get("assignee_id"),
+                submission_evidence=evidence, submission_reviewer_id=reviewer_id,
+            )
+        elif receipt:
+            from .acceptance_rules import encode
+            from .db import _execute_tx, build_task_event_insert, publish_task_event
+            if agent_id != receipt["assigneeId"]:
+                raise ValueError("Assignee changed during acceptance. Refresh the task and retry.")
+            event, ts, _ = build_task_event_insert(
+                project_id, task_id, "task.acceptance_updated", "submitted", "submitted",
+                actor_id=agent_id, payload={"acceptance": receipt},
+            )
+            await _execute_tx(project_id, [
+                ("UPDATE tasks SET evidence=?, submitted_at=?, reviewer_id=COALESCE(?,reviewer_id), "
+                 "updated_at=?, acceptance_result=? WHERE id=? AND status='submitted' "
+                 "AND assignee_id IS ? AND workspace_revision=?",
+                 [json.dumps(evidence), now_ms, reviewer_id, now_ms, encode(receipt), task_id, agent_id,
+                  receipt["workspaceRevision"]]),
+                event,
+            ], require_first_match=True)
+            await publish_task_event(project_id, task_id, "task.acceptance_updated", "submitted", ts)
+        elif reviewer_id:
             await _execute(
                 project_id,
                 "UPDATE tasks SET evidence = ?, submitted_at = ?, "
@@ -527,6 +572,7 @@ class SubmitMixin:
                 "WHERE id = ?",
                 [json.dumps(evidence), now_ms, now_ms, task_id],
             )
+        reset_gate_rejections(project_id, task_id)
         await self.emit_task_event(
             project_id,
             task_id,
@@ -663,12 +709,18 @@ class SubmitMixin:
             return False
 
     async def _resolve_evidence_workspace(
-        self, project_id: str, task: dict
+        self, project_id: str, task: dict, *, strict: bool = False
     ) -> str:
-        """Prefer assignee write worktree; fall back to project root."""
+        """Strict checks never substitute main for a missing worktree."""
         from hiveweave.db import meta as meta_db
 
         project_ws = await meta_db.get_project_workspace(project_id) or ""
+        if managed(task):
+            from .workspace_files import workspace_root
+
+            if not project_ws:
+                return ""
+            return workspace_root(project_ws, task)
         assignee_id = task.get("assignee_id")
         if not assignee_id:
             return project_ws
@@ -677,12 +729,36 @@ class SubmitMixin:
 
             agent = await OrgService().get_agent(str(assignee_id))
             wt = (agent or {}).get("workspace_path") or ""
+            if strict:
+                from pathlib import Path
+
+                from hiveweave.services.git_worktree.ensure import agent_gets_write_worktree
+                from hiveweave.services.git_worktree.paths import (
+                    _has_git, _is_bound_worktree_basename, _worktree_binding_under_project,
+                )
+
+                if not project_ws or (agent and agent.get("project_id", project_id) != project_id):
+                    return ""
+                if agent and agent_gets_write_worktree(agent):
+                    short_id = agent.get("short_id") or ""
+                    if not (wt and _worktree_binding_under_project(wt, project_ws)
+                            and _is_bound_worktree_basename(Path(wt).name, short_id)
+                            and _has_git(wt)):
+                        return ""
+                elif wt and Path(wt).resolve() != Path(project_ws).resolve():
+                    return ""
+                if not agent and task.get("acceptance_rules"):
+                    return ""
             if wt:
                 from pathlib import Path
 
                 if Path(wt).is_dir():
                     return wt
+                if strict:
+                    return ""
         except Exception as e:
+            if strict:
+                return ""
             log.debug(
                 "evidence_workspace_fallback",
                 task_id=(task.get("id") or "")[:12],

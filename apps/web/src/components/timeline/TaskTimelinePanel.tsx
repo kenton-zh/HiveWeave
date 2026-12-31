@@ -23,6 +23,7 @@ import {
 } from "./utils";
 import { copyText } from "./delivery";
 import DeliveryCard from "./DeliveryCard";
+import { modes, verdict } from "../flow/labels";
 
 // ── 游戏日分组 ─────────────────────────────────────────────────
 
@@ -170,6 +171,7 @@ function MetaCard({
         <span className="font-mono text-g-fg-4">{t.id.slice(0, 8)}</span>
         {assignee && <span>负责人 {assignee}</span>}
         {reviewer && <span>评审人 {reviewer}</span>}
+        {t.workspace_mode && <span>工作区 · {modes[t.workspace_mode] ?? t.workspace_mode}</span>}
         {creator && <span>创建者 {creator}</span>}
         {typeof t.progress === "number" && <span>进度 {Math.round(t.progress)}%</span>}
       </div>
@@ -370,6 +372,17 @@ export default function TaskTimelinePanel() {
             </div>
           )}
           <div className="flex-1 overflow-y-auto px-4 py-3">
+            {data.task.acceptance_result?.status && (
+              <details className="mb-3 rounded-gm border border-g-border p-2 text-xs text-g-fg-2">
+                <summary className="cursor-pointer">
+                  程序化验收 · {verdict[data.task.acceptance_result.status] ?? data.task.acceptance_result.status}
+                </summary>
+                {data.task.acceptance_result.results?.map((r, i) =>
+                  <div key={i} className="mt-2 break-words">
+                    {r.warning && "提醒 · "}{r.id} · {verdict[r.status] ?? r.status} {r.focus || r.reason}
+                  </div>)}
+              </details>
+            )}
             {data.events.length === 0 ? (
               <div className="py-8 flex flex-col items-center justify-center gap-1.5 text-center">
                 <span className="text-2xl">📭</span>

@@ -47,6 +47,14 @@ from .reconcile import _try_reattach_worktree
 log = structlog.get_logger(__name__)
 
 
+async def _branch_changed_files(workspace_path: str, target_branch: str, branch: str) -> list[str]:
+    """Keep exact repo-relative paths for receipt matching, including CJK names."""
+    ok, paths = await _git(
+        ["diff", "--name-only", "-z", f"{target_branch}...{branch}"], workspace_path,
+    )
+    return [path for path in paths.split("\0") if path] if ok else []
+
+
 def _quarantine_stamps(workspace_path: str) -> set[str]:
     """Snapshot of existing merge-quarantine stamp dirs (TEST_DSH_32 P8).
 
@@ -851,13 +859,7 @@ class MergeMixin:
             )
 
         # Capture files covered by this branch before merge mutates history
-        ok_f, files_out = await _git(
-            ["diff", "--name-only", f"{target_branch}...{branch}"],
-            workspace_path,
-        )
-        branch_files = [
-            f.strip() for f in (files_out or "").split("\n") if f.strip()
-        ] if ok_f else []
+        branch_files = await _branch_changed_files(workspace_path, target_branch, branch)
 
         ok, merge_out = await _git(["merge", branch, "--no-edit", "--no-ff"], workspace_path)
         if not ok:
@@ -974,7 +976,7 @@ class MergeMixin:
                 f"outcome=merged: Branch {branch} already on {target_branch} "
                 f"(no new commits) — treated as merged. "
                 "The merge is COMPLETE — do not call git_worktree_merge "
-                "again; the task auto-closes after the grace period."
+                "again. Check the task receipt for its ledger status."
             )
         if cleanup_note:
             result["cleanup_warning"] = cleanup_note.strip()
@@ -1160,13 +1162,7 @@ class MergeMixin:
                             branch=branch, output=reb_out[:200])
 
         # Capture files covered by this branch before merge
-        ok_f, files_out = await _git(
-            ["diff", "--name-only", f"{target_branch}...{branch}"],
-            workspace_path,
-        )
-        branch_files = [
-            f.strip() for f in (files_out or "").split("\n") if f.strip()
-        ] if ok_f else []
+        branch_files = await _branch_changed_files(workspace_path, target_branch, branch)
 
         # Step 2: Merge with target_branch
         ok, merge_out = await _git(["merge", branch, "--no-edit", "--no-ff"], workspace_path)
@@ -1405,7 +1401,7 @@ class MergeMixin:
                 f"outcome=merged: Branch {branch} already on {target_branch} "
                 f"(no new commits) — treated as merged. "
                 "The merge is COMPLETE — do not call git_worktree_merge "
-                "again; the task auto-closes after the grace period."
+                "again. Check the task receipt for its ledger status."
             )
         if cleanup_note:
             result["cleanup_warning"] = cleanup_note.strip()

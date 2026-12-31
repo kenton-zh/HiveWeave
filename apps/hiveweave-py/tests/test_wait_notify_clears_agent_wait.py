@@ -128,6 +128,46 @@ def _active_by_kind(waits: list[dict]) -> dict[str, list[dict]]:
 
 
 @pytest.mark.asyncio
+async def test_new_verifier_result_reaches_waiter_inside_chat_cooldown(env):
+    await _seed_team(env)
+    pid = env["project_id"]
+    await _park_agent_and_bash_waits(pid, QINGWU_ID)
+    await apply_wake_admit_wait_clear(
+        pid, WAITER_ID, source="message_from_ref", from_agent_id=QINGWU_ID
+    )
+    await _park_agent_and_bash_waits(pid, QINGWU_NAME)
+    waits = await wait_contract_service.list_active(pid, WAITER_ID)
+    started = next(w["createdAt"] for w in waits if w["kind"] == "agent")
+    inbox = InboxService()
+
+    async def report(key, **kwargs):
+        return await inbox.send_message(
+            from_agent_id=QINGWU_ID, to_agent_id=WAITER_ID, message="progress",
+            message_type="normal", idempotency_key=key, **kwargs,
+        )
+
+    async def verdict(key, caller, completed):
+        await execute_by_project(
+            pid, "INSERT INTO verifier_sessions (id,project_id,caller_id,status,scope,"
+                 "created_at,updated_at,completed_at) VALUES (?,?,?,'passed','module',?,?,?)",
+            [key, pid, caller, started-1000, completed, completed],
+        )
+
+    await verdict("old", QINGWU_ID, started - 1)
+    await verdict("other", OTHER_ID, started)
+    assert not (await report("still-fold"))["should_wake"]
+    await verdict("new", QINGWU_ID, started)
+    assert not (await report("background", wake=False))["should_wake"]
+    assert (await report("after-verdict"))["should_wake"]
+    assert not (await report("duplicate"))["should_wake"]
+    await apply_wake_admit_wait_clear(
+        pid, WAITER_ID, source="message_from_ref", from_agent_id=QINGWU_ID
+    )
+    remaining = await wait_contract_service.list_active(pid, WAITER_ID)
+    assert [w["ref"] for w in remaining] == [BASH_REF]
+
+
+@pytest.mark.asyncio
 async def test_notify_wakes_and_admit_clears_only_kind_agent_wait(env):
     """Notify without replyTo wakes; admit clears agent wait, not bg-bash."""
     await _seed_team(env)

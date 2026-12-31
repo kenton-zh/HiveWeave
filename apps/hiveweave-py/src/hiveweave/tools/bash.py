@@ -975,10 +975,8 @@ def _maybe_append_test_hints(command: str, error_msg: str) -> str:
     """shell 失败后的处方**唯一链**（顺序：可写锚点 → node 管道边界 → spawn
     EPERM 边界 → 内联脚本）。
 
-    ⚠ 链只能有一份：两个调用点（`execute_bash` / `run_command` 的错误出口）都走
-    这里 —— 否则加第三条提示时又会长成"每处各列一份清单"（本仓在事实位白名单上
-    栽过两次）。链首命名沿用 `_maybe_append_test_hints`（历史名，勿重命名以免
-    牵动调用点与守卫），实际承载**全部** shell 失败处方。
+    两个 shell 入口共享 `_command_failure_result`。已定位到命名管道对象时直接
+    给对应处方，其余错误再走这里，避免每处各列一份清单。
     """
     return _maybe_append_inline_eval_hint(
         command,
@@ -2015,6 +2013,53 @@ def _error_tail(text: str) -> str:
     tail = encoded[-ERROR_TAIL_BYTES:].decode("utf-8", errors="replace")
     dropped = len(encoded) - ERROR_TAIL_BYTES
     return f"... [{dropped} earlier bytes omitted, showing last {ERROR_TAIL_BYTES} bytes]\n{tail}"
+
+
+def _command_failure_result(
+    result: dict, command: str, workspace: str | None, exit_code: int,
+    *, output: str, output_empty: bool, truncated: bool,
+) -> dict[str, Any]:
+    """统一两个 shell 入口的非零退出归因，保留真实退出码和两路输出尾部。"""
+    from hiveweave.services.acl_sandbox.integration import (
+        NAMED_PIPE_REMEDY,
+        acl_node_test_remedy,
+    )
+
+    error_msg = f"Command exited with code {exit_code}"
+    for stream in ("stdout", "stderr"):
+        tail = _error_tail(result.get(stream, ""))
+        if tail:
+            error_msg += f"\n[{stream} tail]\n{tail}"
+
+    remedy: str | None
+    if result.get("denied_by") == "named_pipe":
+        # 退出码属于 shell。管道前的操作可能已有副作用，不能报整条命令
+        # 未执行，也不能当作程序断言未通过。提示限频和 native 路由均需处方。
+        if NAMED_PIPE_REMEDY not in error_msg:
+            error_msg += f"\n\n{NAMED_PIPE_REMEDY}"
+        fact = "outcome_unknown"
+        remedy = NAMED_PIPE_REMEDY
+    else:
+        fact = "command_failed"
+        error_msg = _maybe_append_venv_hint(workspace, error_msg)
+        error_msg = _maybe_append_test_hints(command, error_msg)
+        remedy = acl_node_test_remedy(
+            command, denied_by=result.get("denied_by"), error_text=error_msg
+        )
+        if remedy and "[Sandbox pipe boundary]" not in error_msg:
+            error_msg += NODE_TEST_ISOLATION_NOTE
+
+    return finalize_fact_dict({
+        "success": False,
+        "output": output,
+        "error": error_msg,
+        "exit_code": exit_code,
+        "output_empty": output_empty,
+        "truncated": truncated,
+        "fact": fact,
+        **({"remedy": remedy} if remedy else {}),
+        **_fact_stamp(result),
+    })
 
 
 def _update_cwd_failure_streak(agent_id: str, cwd: str, success: bool) -> str:
@@ -3500,44 +3545,11 @@ async def execute_bash(
                 **_fact_stamp(result)}
 
     body = output if output.strip() else "(no output)"
-    # P2-1 fix: 失败时把 stdout/stderr 各自的尾部 4KB 放进 error 字段。
-    # 真正的报错（编译错误、堆栈、缺失依赖）几乎总在输出末尾，此前只回首行
-    # 导致 agent 看不到原因而盲目重试。_error_tail 同时剥离 ANSI 转义序列。
-    stdout_tail = _error_tail(result.get("stdout", ""))
-    stderr_tail = _error_tail(result.get("stderr", ""))
-    detail_parts: list[str] = []
-    if stdout_tail:
-        detail_parts.append(f"[stdout tail]\n{stdout_tail}")
-    if stderr_tail:
-        detail_parts.append(f"[stderr tail]\n{stderr_tail}")
-    detail = "\n".join(detail_parts)
-    error_msg = f"Command exited with code {exit_code}"
-    if detail:
-        error_msg = f"{error_msg}\n{detail}"
-    error_msg = _maybe_append_venv_hint(ws, error_msg)
-    error_msg = _maybe_append_test_hints(command, error_msg)
-    from hiveweave.services.acl_sandbox.integration import acl_node_test_remedy
-
-    _node_remedy = acl_node_test_remedy(
-        command, denied_by=result.get("denied_by"), error_text=error_msg
+    return _command_failure_result(
+        result, command, ws, exit_code,
+        output=f"{body}\n\n{cwd_hint}\nExit code: {exit_code}",
+        output_empty=_output_empty, truncated=_truncated,
     )
-    if _node_remedy and "[Sandbox pipe boundary]" not in error_msg:
-        error_msg = error_msg + NODE_TEST_ISOLATION_NOTE
-    # ⚠️ 必须经漏斗：`command_failed` 已是**派生键**，裸写它会被
-    # `finalize_fact_dict` 当作陈旧值 pop 掉（权威是 `fact`）。这是全平台
-    # **流量最大**的失败出口 —— 漏了它等于「普通非零退出」永远拿不到事实位。
-    return finalize_fact_dict({
-        "success": False,  # non-zero exit is not success
-        "output": f"{body}\n\n{cwd_hint}\nExit code: {exit_code}",
-        "error": error_msg,
-        "exit_code": exit_code,
-        "output_empty": _output_empty,
-        "truncated": _truncated,
-        # F4：命令执行了但失败（非零退出 = command_failed，不是 runner 失败）
-        "fact": "command_failed",
-        **({"remedy": _node_remedy} if _node_remedy else {}),
-        **_fact_stamp(result),
-    })
 
 
 @with_cwd_display
@@ -3694,40 +3706,11 @@ async def execute_run_command(
                 **_fact_stamp(result)}
 
     body = output if output.strip() else "(no output)"
-    # P2-1 fix: 同 execute_bash — 失败时返回 stdout/stderr 各自尾部 4KB。
-    stdout_tail = _error_tail(result.get("stdout", ""))
-    stderr_tail = _error_tail(result.get("stderr", ""))
-    detail_parts: list[str] = []
-    if stdout_tail:
-        detail_parts.append(f"[stdout tail]\n{stdout_tail}")
-    if stderr_tail:
-        detail_parts.append(f"[stderr tail]\n{stderr_tail}")
-    detail = "\n".join(detail_parts)
-    error_msg = f"Command exited with code {exit_code}"
-    if detail:
-        error_msg = f"{error_msg}\n{detail}"
-    error_msg = _maybe_append_venv_hint(ws, error_msg)
-    error_msg = _maybe_append_test_hints(command, error_msg)
-    from hiveweave.services.acl_sandbox.integration import acl_node_test_remedy
-
-    _node_remedy_rc = acl_node_test_remedy(
-        command, denied_by=result.get("denied_by"), error_text=error_msg
+    return _command_failure_result(
+        result, command, ws, exit_code,
+        output=f"{body}\n\nExit code: {exit_code}",
+        output_empty=_output_empty, truncated=_truncated,
     )
-    if _node_remedy_rc and "[Sandbox pipe boundary]" not in error_msg:
-        error_msg = error_msg + NODE_TEST_ISOLATION_NOTE
-    # 同上：`run_command` 的普通非零退出，同样必须经漏斗。
-    return finalize_fact_dict({
-        "success": False,
-        "output": f"{body}\n\nExit code: {exit_code}",
-        "error": error_msg,
-        "exit_code": exit_code,
-        "output_empty": _output_empty,
-        "truncated": _truncated,
-        # F4：命令执行了但失败（非零退出 = command_failed）
-        "fact": "command_failed",
-        **({"remedy": _node_remedy_rc} if _node_remedy_rc else {}),
-        **_fact_stamp(result),
-    })
 
 
 # ── Pydantic models + @tool registration (Phase 2 migration) ──────

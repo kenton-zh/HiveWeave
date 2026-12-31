@@ -876,6 +876,7 @@ async def git_worktree_merge_tool(
     # （未 approved）时 merge，git 会成功但账本义务在 approve 时才生成——
     # 先合后批会把 merge 义务留在账上，事后 MERGE PENDING 循环催办、
     # 重试只会 dry-run/no-op。此处当场报错，把顺序讲清楚。
+    _mt = None
     if params.task_id:
         try:
             from hiveweave.services.task import TaskService
@@ -911,6 +912,27 @@ async def git_worktree_merge_tool(
         target_branch = (
             await _resolve_base_branch(workspace_path) or "main"
         )
+    # A reusable hw/<sid>/work branch may already carry a different job.
+    # A retry with an existing receipt must never merge that job under the old ID.
+    if _mt and not params.dry_run and _mt.get("status") in ("approved", "verifying", "closed"):
+        from hiveweave.services.tasks.merge_settlement import (
+            current_merge_receipt, settle_receipted_merge,
+        )
+
+        receipt = await current_merge_receipt(project_id, _mt)
+        if receipt and receipt.get("target_branch") == target_branch:
+            state = _mt["status"]
+            if state == "approved":
+                try:
+                    if await settle_receipted_merge(TaskService(), project_id, _mt):
+                        state = "closed"
+                except Exception as exc:
+                    log.warning("merge_retry_settlement_failed", task_id=_mt["id"], error=str(exc))
+            return ToolResult.ok(
+                f"Existing task merge receipt {receipt['merge_commit']} on {target_branch}. "
+                f"Task {_mt['id']} is {state}. No new work was merged.",
+                task_status=state, merge_commit=receipt["merge_commit"],
+            )
     merged_branch: str | None = None
     merged_short: str | None = None
     merge_call: Any = None  # 延迟执行 —— 自有分支门通过后才真正 merge
@@ -967,26 +989,13 @@ async def git_worktree_merge_tool(
             workspace_path, branch_name, target_branch
         )
         if early is not None:
-            # P0-1 改法要点 4（2026-11-05）：**verified 的「已合并」必须结算
-            # merge 义务** —— 早退不等于没合过（与下面 no-op 那条同一纪律：
-            # 07 实测 3 条义务僵尸 4.5h 的最可能路径就是「早退 → 从不 fulfill」）。
-            # 弱证据（无活树、只靠历史文案）**不结算**：那是推测，不能拿它清账。
-            if getattr(early, "success", False) and getattr(early, "extra", {}).get("verified"):
+            if (not params.dry_run and not params.task_id
+                    and getattr(early, "success", False) and getattr(early, "extra", {}).get("verified")):
                 try:
-                    await _settle_merge_obligations_after_merge(
-                        project_id,
-                        agent_id,
-                        task_id=params.task_id,
-                        branches=[branch_name],
-                        merge_commit=None,
-                    )
-                    await _supersede_merge_pending_after_merge(
-                        project_id,
-                        agent_id,
-                        task_id=params.task_id,
-                        branches=[branch_name],
-                    )
-                except Exception as e:  # noqa: BLE001 — 结算失败不改写回执
+                    from hiveweave.tools.tasks.verify_merge import replay_branch_receipts
+
+                    await replay_branch_receipts(project_id, branch_name)
+                except Exception as e:
                     log.warning("merge_early_settle_failed", error=str(e))
             return early
         merged_short = branch_name
@@ -1238,31 +1247,33 @@ async def git_worktree_merge_tool(
             result.get("files") if isinstance(result.get("files"), list) else None
         )
         if result.get("already_up_to_date") and not branch_files:
-            # 事实短路（07 报告 #4）：no-op merge（分支已在 main）也必须结算
-            # merge 义务——这是 07 实测 3 条义务僵尸 4.5h 的最可能路径
-            # （no-op 早退 → 从不 fulfill → 只能等 dwell 超时）。
-            try:
-                await _settle_merge_obligations_after_merge(
-                    project_id,
-                    agent_id,
-                    task_id=params.task_id,
-                    branches=[branch, branch_name],
-                    merge_commit=result.get("hash"),
+            if _mt and _mt.get("status") == "approved":
+                # No receipt for this approval. Zero ahead alone proves nothing.
+                return ToolResult.ok(
+                    result.get("message", "No new commits.")
+                    + " No matching task merge receipt. Task remains approved.",
+                    task_status="approved",
                 )
-            except Exception as e:
-                log.warning("merge_obligation_fulfill_failed", error=str(e))
+            # An already-up-to-date response need not reflect a merge. Only
+            # previously receipted tasks are eligible for this recovery path.
+            closed = []
+            if not params.task_id and short:
+                try:
+                    from hiveweave.tools.tasks.verify_merge import replay_branch_receipts
+
+                    closed = await replay_branch_receipts(project_id, short)
+                except Exception as exc:
+                    log.warning("merge_replay_failed", error=str(exc))
+            if not result.get("already_merged"):
+                return ToolResult.ok(
+                    result.get("message", "No new commits."), closed_task_ids=closed,
+                )
 
             auto_titles = await _auto_submit_merged_running_tasks(
                 project_id, workspace_path,
                 branch=branch or branch_name, short_id=short,
                 merged_by=agent_id, merge_commit=result.get("hash"),
             )
-            try:
-                from hiveweave.services.task import TaskService
-
-                await TaskService().migrate_orphan_approved(project_id)
-            except Exception as mig_err:
-                log.warning("orphan_migrate_after_merge_failed", error=str(mig_err))
             msg = result.get(
                 "message",
                 "Branch already on main (no new commits) — merge noop.",
@@ -1340,6 +1351,7 @@ async def git_worktree_merge_tool(
                 project_id,
                 agent_id,
                 merged_short_id=short,
+                merged_task_id=(_mt or {}).get("id") or params.task_id,
                 merged_branch=branch,
                 merged_files=files if isinstance(files, list) else None,
                 merge_commit=result.get("hash"),
@@ -1380,7 +1392,19 @@ async def git_worktree_merge_tool(
                 f"per leaf merge; coordinators dispatch one MAIN VERIFY "
                 f"via milestoneVerify."
             )
-        return ToolResult.ok(msg)
+        task_status = None
+        if _mt and _mt.get("id"):
+            try:
+                from hiveweave.services.task import TaskService
+
+                latest = await TaskService().get_task(project_id, _mt["id"])
+                task_status = (latest or {}).get("status")
+                msg += f" Task {_mt['id']} status: {task_status}."
+                if task_status == "approved":
+                    msg += " Settlement is pending. Check the receipt and worktree before retrying this task ID."
+            except Exception as exc:
+                log.warning("merge_status_refresh_failed", error=str(exc))
+        return ToolResult.ok(msg, task_status=task_status, merge_commit=result.get("hash"))
 
     # Conflict: auto-rework only for real content conflicts.
     # untracked_on_target / merge_failed are MAIN hygiene or unknown — do NOT rework.

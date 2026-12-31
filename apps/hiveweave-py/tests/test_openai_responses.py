@@ -11,10 +11,10 @@ from __future__ import annotations
 from hiveweave.api.models import _normalize_models_probe_base
 from hiveweave.llm.openai_responses import (
     OpenAIResponsesHandler,
-    looks_like_responses_endpoint,
     rewrite_to_responses_url,
 )
 from hiveweave.llm.provider import ApiFormat, ProviderFactory
+from hiveweave.llm.wire_endpoint import looks_like_responses_endpoint
 
 
 ZEN_CHAT = "https://opencode.ai/zen/go/v1/chat/completions"

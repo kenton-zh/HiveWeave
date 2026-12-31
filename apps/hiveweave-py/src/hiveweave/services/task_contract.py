@@ -3,8 +3,8 @@
 A task with ``contract_json`` is a slice. Platform owns slice_status transitions
 up to ``submitted``; auditor-owned verified/failed land in P1.
 
-P0 machine clause types: ``file_exists``, ``content_contains``,
-``min_lines`` (via deliverables), ``manual_review`` (deferred — not blocking).
+Manual review is deferred to an auditor. Service smoke runs asynchronously
+at submission. Other machine clauses must complete successfully.
 """
 
 from __future__ import annotations
@@ -41,12 +41,38 @@ _MACHINE_TYPES = frozenset({
     "file_exists",
     "content_contains",
     "min_lines",
-    "hash_match",  # reserved; not fully implemented in P0
-    "test_command",  # reserved P2
-    "json_schema",  # reserved P2
+    "hash_match",
     "service_smoke",  # s3-clone_07 GAP：交付级冒烟——启动服务+真协议客户端探主链路
     "manual_review",
 })
+
+_MIGRATION = {
+    "test_command": (
+        'test_command 不执行命令。请发单人用 acceptanceRules={"checks":'
+        '[{"id":"tests","type":"attestation","kind":"test_run"}]} 重新建单，'
+        '执行者运行测试并提交本任务的 test_run 凭证。'
+    ),
+    "json_schema": (
+        'json_schema 未实现。请发单人按业务条件改写后重新建单，例如 '
+        'acceptanceRules={"checks":[{"id":"status","type":"json","path":"state.json",'
+        '"assert":"value[\'ok\'] == True","passSample":{"ok":true},"failSample":{"ok":false}}]}'
+    ),
+}
+
+
+def _hash_checks(clauses: list) -> list[dict]:
+    # Legacy ids are optional and need not be unique. Key the shared file
+    # snapshot by clause position so each hash is compared independently.
+    checks = [
+        {"id": str(i), "type": "file", "path": c.get("path"), "sha256": c.get("sha256")}
+        for i, c in enumerate(clauses)
+        if isinstance(c, dict) and str(c.get("type")).strip() == "hash_match"
+    ]
+    if checks:
+        from .tasks.acceptance_rules import validate_rules
+
+        validate_rules({"checks": checks})
+    return checks
 
 
 @dataclass
@@ -114,7 +140,7 @@ def validate_contract(contract: dict[str, Any]) -> str | None:
     # 指纹表；需求上单探针脚本可承载全部断言，无多条款场景）
     smoke_clauses = [
         c for c in acceptance
-        if isinstance(c, dict) and (c.get("type") or "").strip() == "service_smoke"
+        if isinstance(c, dict) and str(c.get("type")).strip() == "service_smoke"
     ]
     if len(smoke_clauses) > 1:
         return (
@@ -124,9 +150,11 @@ def validate_contract(contract: dict[str, Any]) -> str | None:
     for i, clause in enumerate(acceptance):
         if not isinstance(clause, dict):
             return f"acceptance[{i}] must be an object"
-        ctype = (clause.get("type") or "").strip()
+        ctype = str(clause.get("type") or "").strip()
         if not ctype:
             return f"acceptance[{i}] missing type"
+        if ctype in _MIGRATION:
+            return f"acceptance[{i}] {_MIGRATION[ctype]}"
         if ctype not in _MACHINE_TYPES:
             return (
                 f"acceptance[{i}] unknown type '{ctype}'. "
@@ -148,6 +176,10 @@ def validate_contract(contract: dict[str, Any]) -> str | None:
                     f"acceptance[{i}] service_smoke requires startCommand "
                     "(service boot command, supports {port}/{python} placeholders)"
                 )
+    try:
+        _hash_checks(acceptance)
+    except ValueError as exc:
+        return f"hash_match requires path and sha256. {exc}"
     return None
 
 
@@ -315,11 +347,24 @@ def run_machine_acceptance(
         if isinstance(min_lines, int) and min_lines > 0:
             results.append(_check_min_lines(f"{cid}-lines", path, min_lines, root))
 
-    for clause in contract.get("acceptance") or []:
+    clauses = contract.get("acceptance") or []
+    hash_error = ""
+    hashes: dict[str, dict] = {}
+    try:
+        checks = _hash_checks(clauses)
+    except ValueError as exc:
+        hash_error = f"hash_match requires path and sha256. {exc}"
+    else:
+        if checks:
+            from .tasks.acceptance_runner import inspect_artifacts
+
+            hashes = inspect_artifacts(str(workspace_root), checks)
+
+    for i, clause in enumerate(clauses):
         if not isinstance(clause, dict):
             continue
         cid = str(clause.get("id") or "AC?")
-        ctype = (clause.get("type") or "").strip()
+        ctype = str(clause.get("type") or "").strip()
         if ctype == "manual_review":
             results.append(
                 ClauseResult(
@@ -363,16 +408,16 @@ def run_machine_acceptance(
                 )
             )
             continue
-        if ctype in ("hash_match", "test_command", "json_schema"):
-            results.append(
-                ClauseResult(
-                    id=cid,
-                    type=ctype,
-                    passed=True,
-                    deferred=True,
-                    message=f"{ctype} not executed in P0 (deferred).",
-                )
-            )
+        if ctype == "hash_match":
+            row = hashes.get(str(i), {})
+            results.append(ClauseResult(
+                cid, ctype, row.get("status") == "PASSED",
+                message=hash_error or row.get("reason", "ok"),
+                evidence=row.get("sha256"),
+            ))
+            continue
+        if ctype in _MIGRATION:
+            results.append(ClauseResult(cid, ctype, False, message=_MIGRATION[ctype]))
             continue
         results.append(
             ClauseResult(

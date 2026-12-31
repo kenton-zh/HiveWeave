@@ -5,6 +5,9 @@
 
 /** 统一事件 schema（task_events / handoffs / inbox / work_logs 归并）。 */
 export interface TimelineEvent {
+  workspace_mode?: string | null;
+  acceptance_status?: string | null;
+  task_title?: string;
   id: string;
   /** 现实毫秒时间戳 */
   ts: number;
@@ -24,6 +27,10 @@ export interface TimelineEvent {
 }
 
 export interface TaskSummary {
+  workspace_mode?: string | null;
+  acceptance_result?: { status?: string; stage?: string; results?: Array<{
+    id: string; status: string; focus?: string; reason?: string; warning?: boolean;
+  }> } | null;
   id: string;
   title: string;
   description?: string | null;
@@ -64,6 +71,8 @@ export interface TaskTimelineResponse {
 
 /** 泳道段（端点 2 task_segments 元素，v4 §4.5 输出）。 */
 export interface TaskSegment {
+  workspace_mode?: string | null;
+  acceptance_status?: string | null;
   task_id: string;
   title: string;
   assignee_id?: string | null;
@@ -96,6 +105,7 @@ export interface TeamAgent {
 
 /** 端点 2：GET /projects/{pid}/timeline/activity 的完整响应。 */
 export interface TeamActivityResponse {
+  task_events?: TimelineEvent[];
   agents: TeamAgent[];
   task_segments: TaskSegment[];
   active_assignments: ActiveAssignment[];

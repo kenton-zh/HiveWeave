@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from hiveweave.services import task as _task_svc
 from hiveweave.services.tasks.review import ReworkPrescriptionAbsent
+from hiveweave.services.tasks.workspace_runtime import managed
 from hiveweave.services.worktree_review import (
     REWORK_PRESCRIPTION_KINDS,
     rework_prescription_problem,
@@ -641,7 +642,7 @@ async def review_task_tool(
             # (1) Force worktree context for code tasks — VERIFY stays on MAIN
             # (audit P0-1: do not ensure personal write tree for VERIFY).
             ensure_error: dict[str, Any] | None = None
-            if task.get("assignee_id") and not ts._is_verify_task(task):
+            if task.get("assignee_id") and not managed(task) and not ts._is_verify_task(task):
                 try:
                     from hiveweave.services.git_worktree import ensure_executor_worktree
 
@@ -953,7 +954,9 @@ async def review_task_tool(
                     assignee_row = await OrgService().get_agent(assignee_id)
                     family = infer_role_family(assignee_row or {})
                     title = task_after.get('title', '')[:60]
-                    if family in ("coordinator", "ceo"):
+                    if managed(task_after):
+                        msg = f"[TASK APPROVED] 工单《{title}》已通过工作区验收，无需合并独立分支。"
+                    elif family in ("coordinator", "ceo"):
                         # TEST18 NEW-2: single merge owner = reviewer (MERGE
                         # PENDING). Assignee waits — do not dual-assign.
                         msg = (
@@ -1031,6 +1034,10 @@ async def review_task_tool(
         # forced_rework（approve 被 service 强制转 rework）→ 跳过合并/关闭
         # 收尾：任务仍在返修中，不注入 merge pending（E2 修复配套）。
         if decision == "approve" and not forced_rework:
+            if managed(task_after or task):
+                await ts.close_task(project_id, params.task_id)
+                return ToolResult.ok("已通过工作区验收并关闭工单。", task_id=params.task_id,
+                                     decision="approve", status="closed")
             # tool_failure 自批放行 → 每条 approve 回执明示豁免类型与依据。
             tf_note = (
                 "\n[waiver] tool_failure 自批放行：工具失败类豁免，发起人保留"
@@ -1121,7 +1128,7 @@ async def review_task_tool(
             from hiveweave.services.worktree_review import (
                 _rel_paths,
                 effective_delivery,
-                evidence_has_merge_fact,
+                evidence_merge_waived,
             )
             from hiveweave.services.task import MergeRequiredError
 
@@ -1135,7 +1142,9 @@ async def review_task_tool(
             dirty = int((delivery or {}).get("dirty_count") or 0)
 
             if ahead == 0 and not has_claimed_files and dirty == 0:
-                if evidence_has_merge_fact(evidence_after) or (
+                # A submitted SHA or merged_by is not a platform receipt. A
+                # fresh approval starts a new merge cycle, even after rework.
+                if evidence_merge_waived(evidence_after) or (
                     evidence_after.get("no_code_change") is True
                     or evidence_after.get("noCodeChange") is True
                 ):
@@ -1231,6 +1240,13 @@ async def review_task_tool(
                                 ctx=None,
                             )
                         if merge_res.success:
+                            receipt = merge_res.extra
+                            if receipt.get("task_status") == "approved":
+                                return ToolResult.ok(
+                                    f"VERDICT: APPROVE. Task {params.task_id} remains open. "
+                                    f"{merge_res.output}" + tf_note,
+                                    **receipt,
+                                )
                             log.info(
                                 "approve_auto_merge_succeeded",
                                 task_id=params.task_id,
@@ -1244,7 +1260,8 @@ async def review_task_tool(
                                 "platform — no manual git_worktree_merge "
                                 "needed.\n"
                                 f"Merge receipt: {merge_res.output}"
-                                + tf_note
+                                + tf_note,
+                                **receipt,
                             )
                         auto_merge_note = (
                             f"\n[auto-merge fallback] Platform auto-merge did "

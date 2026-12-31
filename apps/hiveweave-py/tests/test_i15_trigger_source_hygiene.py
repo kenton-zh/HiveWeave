@@ -194,8 +194,13 @@ def test_user_entry_points_declare_chat_source():
     assert '"source": "chat"' in chat_api, "REST 用户直聊缺显式 source"
 
     channels = (_SRC / "realtime" / "channels.py").read_text(encoding="utf-8")
-    assert channels.count('agent.chat(message, {"source": "chat"})') >= 2, (
-        "两条 WS 用户直聊路径都必须显式报 source"
+    assert channels.count("_ws_chat_opts(images) if images else") >= 2, (
+        "两条 WS 用户直聊路径都必须经统一 opts 入口"
+    )
+    from hiveweave.realtime.channels import _ws_chat_opts
+
+    assert _ws_chat_opts(None).get("source") == "chat", (
+        "WS 统一 opts 入口必须显式报 source=chat"
     )
 
     user_msg = (_SRC / "services" / "user_message.py").read_text(encoding="utf-8")

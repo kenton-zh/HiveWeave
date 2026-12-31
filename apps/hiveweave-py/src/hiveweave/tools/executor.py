@@ -55,6 +55,11 @@ from hiveweave.tools.bash import (
     BashParams,
 )
 from hiveweave.tools.base import ToolDef
+from hiveweave.services.tasks.acceptance_rules import RULE_SCHEMA
+from hiveweave.services.tasks.workspace_policy import WORKSPACE_MODE_SCHEMA
+from hiveweave.tools.workspace_policy_tools import DESCRIPTION as WORKSPACE_POLICY_DESCRIPTION, ManageWorkspacePolicyParams
+from hiveweave.tools.workspace_files import WORKSPACE_FILE_DESCRIPTION, WorkspaceFileParams
+from hiveweave.tools.acceptance_tools import DESCRIPTION as ACCEPTANCE_DESCRIPTION
 from hiveweave.tools.org_tools import (
     DISMISS_AGENT_TOOL_DESCRIPTION,
     DismissAgentParams,
@@ -1364,6 +1369,27 @@ TOOL_PARAM_SCHEMAS: dict[str, dict] = {
         },
         "required": ["message"],
     },
+    "manage_workspace_policy": {
+        "description": WORKSPACE_POLICY_DESCRIPTION,
+        **_schema_fields_from_pydantic(ManageWorkspacePolicyParams),
+    },
+    "workspace_file": {
+        "description": WORKSPACE_FILE_DESCRIPTION,
+        **_schema_fields_from_pydantic(WorkspaceFileParams),
+    },
+    "manage_acceptance": {
+        "description": ACCEPTANCE_DESCRIPTION,
+        "properties": {
+            "action": {"type": "string", "enum": ["list", "set", "clear", "revise"]},
+            "scope": {"type": "string", "enum": ["project", "team"]},
+            "submitGate": {"type": "string", "aliases": ["submit_gate"]},
+            "taskId": {"type": "string", "aliases": ["task_id"]},
+            "expectedDigest": {"type": "string", "aliases": ["expected_digest"]},
+            "reason": {"type": "string"},
+            "rules": {k: v for k, v in RULE_SCHEMA.items() if k != "aliases"},
+        },
+        "required": ["action"],
+    },
     "dispatch_task": {
         "description": (
             "Assign work now: ledger + inbox. Always pass submitGate "
@@ -1464,6 +1490,8 @@ TOOL_PARAM_SCHEMAS: dict[str, dict] = {
                     "not this list."
                 ),
             },
+            "acceptanceRules": dict(RULE_SCHEMA),
+            "workspaceMode": dict(WORKSPACE_MODE_SCHEMA),
             "acceptanceCriteria": {
                 "type": "array",
                 "items": {"type": "string"},
@@ -1681,6 +1709,8 @@ TOOL_PARAM_SCHEMAS: dict[str, dict] = {
             "dueAt": {"type": "integer", "aliases": ["due_at", "deadline"],
                 "description": "Optional due time as epoch milliseconds."},
             "assigneeId": {"type": "string", "aliases": ["assignee_id", "assignee"]},
+            "acceptanceRules": dict(RULE_SCHEMA),
+            "workspaceMode": dict(WORKSPACE_MODE_SCHEMA),
             "acceptanceCriteria": {"type": "array", "items": {"type": "string"},
                 "aliases": ["acceptance_criteria"]},
             "parentTaskId": {"type": "string", "aliases": ["parent_task_id", "parent"]},

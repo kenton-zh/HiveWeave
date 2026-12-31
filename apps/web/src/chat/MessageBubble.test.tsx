@@ -21,6 +21,14 @@ function mkMsg(segments: MsgSegment[], over: Partial<ChatMessage> = {}): ChatMes
   };
 }
 
+it("交付消息区分发送时快照与后续完工状态", () => {
+  const body: MsgSegment[] = [{ type: "text", content: "交付报告" }];
+  const view = render(<MessageBubble msg={mkMsg(body, { deliveryBadge: { state: "blocked" } })} />);
+  expect(screen.getByTestId("delivery-badge")).toHaveTextContent("发送时尚未标记完工");
+  view.rerender(<MessageBubble msg={mkMsg(body, { id: "a2", deliveryBadge: { state: "complete" } })} />);
+  expect(screen.getByTestId("delivery-badge")).toHaveTextContent("发送时已核验完成");
+});
+
 describe("MessageBubble round_boundary 渲染（live==persisted）", () => {
   it("持久化 segments：round_boundary 渲染为带轮号标签的分隔线", () => {
     render(

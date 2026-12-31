@@ -377,6 +377,26 @@ def is_foldable_wait_message(message_type: str | None) -> bool:
     return (message_type or "").strip().lower() in FOLDABLE_WAIT_MESSAGE_TYPES
 
 
+async def _new_verifier_result(
+    project_id: str, sender: str, recipient: str, matched_waits: list[dict],
+) -> bool:
+    """Fallback for an awaited result that was not relayed directly."""
+    starts = [w["createdAt"] for w in matched_waits if w.get("createdAt") is not None]
+    if not starts:
+        return False
+    row = await project_db.query_one(
+        recipient,
+        "SELECT 1 FROM verifier_sessions v WHERE v.project_id=? AND v.caller_id=? "
+        "AND v.completed_at >= ? AND v.status IN ('passed','failed','escalated') "
+        "AND NOT EXISTS (SELECT 1 FROM inbox i WHERE i.to_agent_id=? AND i.from_agent_id=? "
+        "AND i.delivered=1 AND (i.idempotency_key='verifier-result:'||v.id||':'||i.to_agent_id "
+        "OR (i.created_at>=v.completed_at AND i.message_type IN ('normal','chat')))) "
+        "LIMIT 1",
+        [project_id, sender, min(starts), recipient, sender],
+    )
+    return row is not None
+
+
 class InboxService:
     """Agent inbox — message delivery with priority, wake flag, read tracking."""
 
@@ -395,6 +415,7 @@ class InboxService:
         recipient_disposition: str | None = None,
         reply_to: str | None = None,
         trusted_platform: bool = False,
+        platform_signal: str | None = None,
     ) -> dict:
         """Send a message. Returns dict including ``should_wake``.
 
@@ -441,8 +462,12 @@ class InboxService:
         except Exception as e:
             log.warning("inbox_archived_check_failed", error=str(e))
 
-        # No category taxonomy — wake always (unless caller passes wake=False).
-        category = "message"
+        if platform_signal is not None and (
+            not trusted_platform or message_type != "task"
+            or platform_signal not in {"verifier_result", "ship_ready"}
+        ):
+            raise ValueError("Invalid platform task signal")
+        category = platform_signal or "message"
         wake_flag = bool(wake) if wake is not None else should_wake()
 
         # TEST13 P2-2: open task_id + explicit wake=False → force wake.
@@ -797,7 +822,7 @@ class InboxService:
             try:
                 from hiveweave.services.wait_contract import (
                     WAIT_FOLD_COOLDOWN_MS,
-                    kind_agent_wait_matches_sender,
+                    matching_kind_agent_waits,
                     project_id_for_agent,
                     wait_contract_service,
                 )
@@ -807,16 +832,19 @@ class InboxService:
                     waits = await wait_contract_service.list_active(
                         pid, to_agent_id
                     )
-                    if await kind_agent_wait_matches_sender(
+                    matched = await matching_kind_agent_waits(
                         pid, waits, from_agent_id=from_agent_id
-                    ):
+                    )
+                    if matched:
                         # 等待 ref 可能是花名而非 UUID：解析发送者名字一起交给
                         # wait-contract 的变体匹配（否则 ref=花名 的等待永远折不了）。
                         from_agent_name: str | None = None
+                        from_short_id = ""
                         try:
                             from hiveweave.db import meta as meta_db
 
                             _sender = await meta_db.get_agent_by_id(from_agent_id)
+                            from_short_id = str((_sender or {}).get("short_id") or "")
                             from_agent_name = (
                                 str((_sender or {}).get("name") or "") or None
                             )
@@ -829,9 +857,12 @@ class InboxService:
                         recent = await wait_contract_service.has_recent_cleared_agent_wait(
                             pid,
                             to_agent_id,
-                            [from_agent_id, str(from_agent_name or "")],
+                            [from_agent_id, str(from_agent_name or ""), from_short_id,
+                             *(str(w["ref"]) for w in matched)],
                         )
-                        if recent:
+                        if recent and not await _new_verifier_result(
+                            pid, from_agent_id, to_agent_id, matched,
+                        ):
                             wake_flag = False
                             log.info(
                                 "inbox_wait_wake_folded",
@@ -859,8 +890,8 @@ class InboxService:
                 "INSERT INTO inbox (id, from_agent_id, to_agent_id, message, read, "
                 "created_at, message_type, expect_report, priority, task_id, "
                 "wake, idempotency_key, delivered, wake_category, "
-                "reply_contract_id, reply_to) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "reply_contract_id, reply_to, delivery_state) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [
                     msg_id,
                     from_agent_id,
@@ -878,6 +909,7 @@ class InboxService:
                     category,
                     contract_id,
                     reply_to,
+                    "delivered" if delivered_int else "pending",
                 ],
             )
         except Exception as e:
@@ -1025,7 +1057,7 @@ class InboxService:
         placeholders = ", ".join(["?"] * len(message_ids))
         await project_db.execute(
             agent_id,
-            f"UPDATE inbox SET read = 1, delivered = 1, wake = 0 "
+            f"UPDATE inbox SET read = 1, delivered = 1, wake = 0, delivery_state = 'acked' "
             f"WHERE to_agent_id = ? AND id IN ({placeholders})",
             [agent_id] + message_ids,
         )
@@ -1050,7 +1082,7 @@ class InboxService:
         await _ensure_schema(agent_id)
         await project_db.execute(
             agent_id,
-            "UPDATE inbox SET read = 1, delivered = 1, wake = 0 "
+            "UPDATE inbox SET read = 1, delivered = 1, wake = 0, delivery_state = 'acked' "
             "WHERE to_agent_id = ? AND read = 0",
             [agent_id],
         )
@@ -1770,9 +1802,9 @@ class InboxService:
                     "INSERT INTO inbox (id, from_agent_id, to_agent_id, message, "
                     "read, created_at, message_type, expect_report, priority, "
                     "task_id, wake, idempotency_key, delivered, wake_category, "
-                    "reply_contract_id, reply_to) "
+                    "reply_contract_id, reply_to, delivery_state) "
                     "VALUES (?, ?, ?, ?, 1, ?, 'system', 0, 'normal', NULL, "
-                    "0, NULL, 0, NULL, NULL, ?)",
+                    "0, NULL, 0, NULL, NULL, ?, 'pending')",
                     [
                         msg_id,
                         agent_id,

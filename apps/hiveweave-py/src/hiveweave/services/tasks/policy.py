@@ -109,7 +109,7 @@ def submit_expectations(task: dict[str, Any] | None) -> dict[str, Any]:
     }
 
 
-def format_submit_expectations(task: dict[str, Any] | None) -> str:
+def format_submit_expectations(task: dict[str, Any] | None, *, include_rules: bool = True) -> str:
     """把 :func:`submit_expectations` 渲染成下发给 assignee 的提示块。
 
     无任何硬性期望时返回空串（调用方据此决定是否注入）。
@@ -117,10 +117,18 @@ def format_submit_expectations(task: dict[str, Any] | None) -> str:
     exp = submit_expectations(task)
     kinds = exp["attestation_kinds"]
     dc_fields = exp["delivery_contract_fields"]
-    if not kinds and not dc_fields and not exp["policy_unknown"]:
+    rules = (task or {}).get("acceptance_rules") if include_rules else None
+    mode = (task or {}).get("workspace_mode", "isolated")
+    if not kinds and not dc_fields and not exp["policy_unknown"] and not rules and mode == "isolated":
         return ""
 
     lines = [f"[SUBMIT CONTRACT] submitGate policy={exp['policy_id']}"]
+    if mode != "isolated":
+        from .workspace_policy import describe_workspace
+        lines.append(describe_workspace(mode, (task or {}).get("id")))
+    if rules:
+        from .acceptance_rules import describe
+        lines.append(describe(rules, (task or {}).get("id")))
     if kinds:
         how = "；".join(
             _KIND_SOURCE_TOOL.get(k, f"产出 {k} 凭证") for k in kinds

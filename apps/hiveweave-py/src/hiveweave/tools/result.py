@@ -32,8 +32,8 @@ from typing import Any, Literal
 #                     保留端口 / 参数非法。
 #                     ⇒ 归因必须落到「你自己的问题」（stall → tool_failed），
 #                     否则 agent 会收到「不是你的 bug」信号并反复重撞。
-#   outcome_unknown — **结果未知**：已记录该调用但完成结果未持久化
-#                     （孤儿步骤清扫）。可能已产生副作用 ⇒ 不许盲目重试。
+#   outcome_unknown — **结果未知**：如孤儿步骤，或 shell 已执行但管道故障
+#                     导致目标进程结果不可证。可能已产生副作用 ⇒ 不许盲目重试。
 FactKind = Literal[
     "runner_failed",
     "command_failed",
@@ -54,10 +54,10 @@ _BLOCKED_FACT_KINDS: frozenset[str] = frozenset(
 
 # ── P0-3：沙箱/ACL 拒绝的**成因**（DeniedBy）──────────────────
 #
-# `runner_failed` 是「命令从未执行」这一**格**；本枚举把其中最常见的
-# 「沙箱拒绝」再细分一层 —— 四类的**处方完全不同**：
+# 拒绝可能发生在启动前，也可能发生在 shell 启动后。不同成因有不同的处置方式。
 #
 #   outside_boundary — 目标确在授权树外 ⇒ 换落点，或 message_user 申请豁免
+#   named_pipe       — Windows 管道对象访问被拒，不能据此断定文件越界或测试失败
 #   sealed_git       — 命中平台封条（git 引导文件）⇒ **申请也没用**，别写那儿
 #   no_write_sid     — 路径在授权树内但没授写权（平台装配面，含 `.hiveweave`
 #                      这类 PROTECTED 子面）⇒ 报给协调者/换落点，别去申请豁免
@@ -83,9 +83,10 @@ _BLOCKED_FACT_KINDS: frozenset[str] = frozenset(
 #
 # ⚠ 为什么单独一个枚举而不是塞进 `FactKind`：`FactKind` 四格是**归因归属**
 # （谁的锅），本枚举是同一格内的**成因细分**（同样是"平台的锅"，但处方不同）。
-# 二者不许互相替代 —— 文案由本枚举驱动，事实位仍落 `runner_failed`。
+# 二者不许互相替代 —— 提示由本枚举驱动，事实位按执行情况另行判定。
 DeniedBy = Literal[
     "outside_boundary",
+    "named_pipe",
     "sealed_git",
     "no_write_sid",
     "unknown_acl",
@@ -96,6 +97,7 @@ DeniedBy = Literal[
 DENIED_BY_KINDS: frozenset[str] = frozenset(
     (
         "outside_boundary",
+        "named_pipe",
         "sealed_git",
         "no_write_sid",
         "unknown_acl",

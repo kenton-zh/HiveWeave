@@ -79,7 +79,8 @@ class CrudMixin:
         "acceptance_criteria, evidence, expected_modules, blocked_reason, source, "
         "retry_count, created_at, claimed_at, submitted_at, closed_at, updated_at, "
         "is_archived, due_at, wait_kind, wake_at, policy_id, reviewer_id, "
-        "contract_json, implementer_id, implementer_worktree, owner_parked, kind"
+        "contract_json, implementer_id, implementer_worktree, owner_parked, kind, "
+        "acceptance_rules, acceptance_result, workspace_mode, workspace_revision"
     )
 
     async def create_task(self, project_id: str, title: str, description: str,
@@ -95,7 +96,9 @@ class CrudMixin:
                           evidence: dict | None = None,
                           contract_json: dict | None = None,
                           policy_id: str | None = None,
-                          kind: str | None = None) -> str:
+                          kind: str | None = None,
+                          acceptance_rules: dict | None = None,
+                          workspace_mode: str | None = None) -> str:
         """Create a task. JSON-serializes list/dict fields. Returns task_id.
 
         ``kind``：任务**种类**（闭合枚举，非成员 ⇒ None）。普通任务留 None；
@@ -129,6 +132,21 @@ class CrudMixin:
         `misc_tools.py:346`）。不加豁免会把 VERIFY 自动建单挡掉。
         """
         await _ensure_schema(project_id)
+        from .acceptance_profiles import compose, defaults
+        from .acceptance_rules import digest, encode
+        from .workspace_policy import resolve_for_order
+
+        effective_mode = await resolve_for_order(project_id, creator_id, workspace_mode, source, kind)
+        # Strip platform-only tags before resolving the effective submit policy.
+        tags = _strip_platform_reserved_tags(tags, source=source, title=title)
+        policy_id = (policy_id or "").strip() or resolve_task_policy(title, tags, description)
+        from hiveweave.services.attestation import POLICY_REQUIRED_KINDS
+        if policy_id not in POLICY_REQUIRED_KINDS:
+            raise ValueError(f"unknown policy_id {policy_id!r}")
+        layers = await defaults(project_id, creator_id, policy_id)
+        inherited = [layer["rules"] for layer in layers]
+        acceptance_rules = compose([*inherited, *([acceptance_rules] if acceptance_rules is not None else [])])
+        rules_blob = encode(acceptance_rules) if acceptance_rules else None
         # P1-7 ②：唯一写口上的查重门（旁路也走这里）。
         if dedup_policy != "allow" and source == "agent" and kind is None:
             try:
@@ -150,6 +168,14 @@ class CrudMixin:
             if existing is not None:
                 existing_id = str(existing.get("id") or "")
                 if dedup_policy == "reuse" and existing_id:
+                    if rules_blob is not None or workspace_mode is not None:
+                        prior = await self.get_task(project_id, existing_id)
+                        if workspace_mode is not None and (prior or {}).get("workspace_mode") != effective_mode:
+                            raise ValueError("Similar task has a different frozen workspaceMode. "
+                                             "Use a distinct task or reuse its original mode.")
+                        if rules_blob is not None and (prior or {}).get("acceptance_rules") != acceptance_rules:
+                            raise ValueError("Similar task has different frozen acceptanceRules. "
+                                             "Use a distinct task or reuse its original rules.")
                     log.warning(
                         "task_create_reused_similar_open",
                         project_id=project_id,
@@ -179,19 +205,6 @@ class CrudMixin:
                     "（见 services/tasks/verify.py::VERIFY_KIND）"
                 )
             kind = _norm_kind({"kind": kind})
-
-        # VERIFY: 前缀 + 保留 tag 均为系统专属。agent/user 不得伪造。
-        tags = _strip_platform_reserved_tags(tags, source=source, title=title)
-
-        explicit_policy = (policy_id or "").strip() or None
-        if explicit_policy:
-            from hiveweave.services.attestation import POLICY_REQUIRED_KINDS
-
-            if explicit_policy not in POLICY_REQUIRED_KINDS:
-                raise ValueError(f"unknown policy_id {explicit_policy!r}")
-            policy_id = explicit_policy
-        else:
-            policy_id = resolve_task_policy(title, tags, description)
 
         # Normalize parent_task_id: agents may pass 8-char prefixes; always
         # store the full UUID so downstream queries (siblings, umbrella) match.
@@ -262,6 +275,12 @@ class CrudMixin:
             verr = validate_contract(parsed)
             if verr:
                 raise ValueError(verr)
+            if effective_mode != "isolated" and (
+                parsed.get("deps") or (isinstance(contract_json, dict) and contract_json.get("deps")) or any(
+                    clause.get("type") == "service_smoke" for clause in parsed.get("acceptance") or []
+                )
+            ):
+                raise ValueError("Dependency installation and service_smoke require workspaceMode=isolated.")
 
             async def _lookup_tid(tid: str):
                 return await self.get_task(project_id, tid)
@@ -307,6 +326,9 @@ class CrudMixin:
             "creator_id": creator_id,
             "assignee_id": assignee_id,
             "priority": priority,
+            "workspace_mode": effective_mode,
+            **({"acceptanceDefaults": inherited, "ruleDigest": digest(acceptance_rules)}
+               if acceptance_rules else {}),
         })
         (event_sql, event_params), event_ts, _event_id = build_task_event_insert(
             project_id, task_id, event_type, None, status,
@@ -317,9 +339,9 @@ class CrudMixin:
             "creator_id, status, priority, progress, tags, parent_task_id, depends_on, "
             "acceptance_criteria, evidence, expected_modules, blocked_reason, source, "
             "retry_count, created_at, claimed_at, submitted_at, closed_at, updated_at, "
-            "is_archived, due_at, wait_kind, policy_id, contract_json, kind) "
+            "is_archived, due_at, wait_kind, policy_id, contract_json, kind, acceptance_rules, workspace_mode) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, "
-            "0, ?, ?, NULL, NULL, ?, 0, ?, ?, ?, ?, ?)",
+            "0, ?, ?, NULL, NULL, ?, 0, ?, ?, ?, ?, ?, ?, ?)",
             [task_id, project_id, title, description, assignee_id, creator_id,
              status, priority, json.dumps(tags) if tags else None, parent_task_id,
              json.dumps(depends_on) if depends_on else None,
@@ -327,7 +349,7 @@ class CrudMixin:
              json.dumps(evidence) if evidence else None,
              json.dumps(expected_modules) if expected_modules else None,
              blocked_reason, source, now_ms, claimed_at, now_ms, due_at,
-             wait_kind, policy_id, contract_blob, kind]),
+             wait_kind, policy_id, contract_blob, kind, rules_blob, effective_mode]),
             (event_sql, event_params),
         ])
         await publish_task_event(project_id, task_id, event_type, status, event_ts)
@@ -869,7 +891,7 @@ class CrudMixin:
         d = dict(row)
         # JSON 反序列化
         for k in ("tags", "depends_on", "acceptance_criteria", "evidence",
-                  "expected_modules", "contract_json"):
+                  "expected_modules", "contract_json", "acceptance_rules", "acceptance_result"):
             v = d.get(k)
             if isinstance(v, str):
                 try:

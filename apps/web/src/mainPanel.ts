@@ -1,6 +1,6 @@
 import { lazy, type ComponentType } from "react";
 
-export type LeftPanelKind = "tree" | "timeline" | "token" | "token-empty" | "office";
+export type LeftPanelKind = "tree" | "flow" | "timeline" | "token" | "token-empty" | "office";
 
 /**
  * 办公室界面总开关（暂时关闭）。
@@ -21,6 +21,7 @@ export function resolveLeftPanel(
   projectId: string | null | undefined,
 ): LeftPanelKind {
   if (activeView === "timeline") return "timeline";
+  if (activeView === "flow") return "flow";
   if (activeView === "token") return projectId ? "token" : "token-empty";
   if (activeView === "office") return OFFICE_UI_ENABLED ? "office" : "tree";
   return "tree";
